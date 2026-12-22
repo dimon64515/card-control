@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CreditCard,
   FileSpreadsheet,
   LayoutDashboard,
   ListChecks,
   Menu,
+  RefreshCw,
   SlidersHorizontal,
   Upload,
   Users,
@@ -17,6 +18,8 @@ import {
   CardStatus,
   InspectorTarget,
   ReportDataset,
+  ShelfServerStatus,
+  ShelfSyncSettings,
   ShiftRecord,
   TimesheetState,
 } from './types/audit';
@@ -24,14 +27,22 @@ import { parseShelfCsvArrayBuffer } from './lib/csvParser';
 import { parseTimesheetFile } from './lib/xlsmParser';
 import { runAuditAnalysis } from './lib/auditEngine';
 import {
+  fetchLocalTimesheetFromServer,
+  fetchShelfReportFromServer,
+  fetchShelfStatus,
+  resolveShelfDateRange,
+} from './lib/shelfClient';
+import {
   loadActiveReportId,
   loadAuditRules,
   loadCardProfiles,
+  loadShelfSyncSettings,
   loadStoredReports,
   loadStoredTimesheet,
   saveActiveReportId,
   saveAuditRules,
   saveCardProfiles,
+  saveShelfSyncSettings,
   saveStoredReports,
   saveStoredTimesheet,
 } from './lib/storage';
@@ -70,53 +81,230 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [isInitializing, setIsInitializing] = useState(reports.length === 0);
-  const [initError, setInitError] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
 
+  const [shelfStatus, setShelfStatus] = useState<ShelfServerStatus | null>(null);
+  const [shelfSync, setShelfSync] = useState<ShelfSyncSettings>(() => loadShelfSyncSettings());
+  const [isSyncingShelf, setIsSyncingShelf] = useState(false);
+  const [isSyncingTimesheet, setIsSyncingTimesheet] = useState(false);
+
   const rawXlsmBufferRef = useRef<{ buffer: ArrayBuffer; fileName: string } | null>(null);
+  const quickCsvInputRef = useRef<HTMLInputElement>(null);
   const quickXlsmInputRef = useRef<HTMLInputElement>(null);
+  const syncInFlightRef = useRef(false);
+  const lastShiftSlotRef = useRef<string | null>(null);
+  const rulesRef = useRef(rules);
+  rulesRef.current = rules;
+  const shelfSyncRef = useRef(shelfSync);
+  shelfSyncRef.current = shelfSync;
+  const shelfStatusRef = useRef(shelfStatus);
+  shelfStatusRef.current = shelfStatus;
 
-  // Preload the user's attached Shelf CSV on first open if local history is empty
-  useEffect(() => {
-    if (reports.length > 0) {
-      setIsInitializing(false);
-      return;
-    }
+  const notifySuccess = useCallback((msg: string) => {
+    setUploadError(null);
+    setUploadSuccess(msg);
+    window.setTimeout(() => {
+      setUploadSuccess((curr) => (curr === msg ? null : curr));
+    }, 5000);
+  }, []);
 
-    let cancelled = false;
-    (async () => {
+  const handleUpdateShelfSync = useCallback((next: ShelfSyncSettings) => {
+    setShelfSync(next);
+    saveShelfSyncSettings(next);
+  }, []);
+
+  const handleSyncLocalTimesheet = useCallback(
+    async (silent = false) => {
+      setIsSyncingTimesheet(true);
+      if (!silent) setUploadError(null);
       try {
-        const res = await fetch(PRELOADED_CSV_URL);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const buffer = await res.arrayBuffer();
-        const dataset = parseShelfCsvArrayBuffer(buffer, PRELOADED_CSV_NAME, {
-          isPreloaded: true,
-          id: 'preloaded_2026_12_15',
-        });
-        if (cancelled) return;
-        const nextReports = [dataset];
-        setReports(nextReports);
-        setActiveReportId(dataset.id);
-        saveStoredReports(nextReports);
-        saveActiveReportId(dataset.id);
+        const { buffer, fileName } = await fetchLocalTimesheetFromServer();
+        rawXlsmBufferRef.current = { buffer, fileName };
+        const parsed = parseTimesheetFile(buffer, fileName, rulesRef.current);
+        setTimesheet(parsed);
+        saveStoredTimesheet(parsed);
+        if (!silent) {
+          notifySuccess(
+            `Табель «${fileName}» обновлён с диска: ${formatInt(parsed.shifts.length)} смен.`
+          );
+        }
       } catch (err) {
-        if (!cancelled) {
-          setInitError(
-            err instanceof Error
-              ? `Не удалось загрузить стартовый отчёт: ${err.message}`
-              : 'Не удалось загрузить стартовый отчёт.'
+        if (!silent) {
+          setUploadError(
+            err instanceof Error ? err.message : 'Не удалось загрузить табель с диска.'
           );
         }
       } finally {
+        setIsSyncingTimesheet(false);
+      }
+    },
+    [notifySuccess]
+  );
+
+  const handleSyncShelf = useCallback(
+    async (options?: { silent?: boolean; switchToOverview?: boolean }) => {
+      if (syncInFlightRef.current) return;
+      syncInFlightRef.current = true;
+      setIsSyncingShelf(true);
+      if (!options?.silent) setUploadError(null);
+
+      try {
+        const currentSync = shelfSyncRef.current;
+        const range = resolveShelfDateRange(currentSync);
+        const { buffer, fileName } = await fetchShelfReportFromServer(range);
+        const dataset = parseShelfCsvArrayBuffer(buffer, fileName);
+
+        setReports((prev) => {
+          const hadReports = prev.length > 0;
+          const nextReports = [
+            dataset,
+            ...prev.filter(
+              (r) =>
+                r.fileName !== fileName &&
+                !(
+                  r.metadata.periodStartMs === dataset.metadata.periodStartMs &&
+                  r.metadata.periodEndMs === dataset.metadata.periodEndMs &&
+                  r.receipts.length === dataset.receipts.length
+                )
+            ),
+          ].slice(0, 12);
+          saveStoredReports(nextReports);
+          if (!hadReports || options?.switchToOverview) {
+            setActiveView('overview');
+          }
+          return nextReports;
+        });
+        setActiveReportId(dataset.id);
+        saveActiveReportId(dataset.id);
+
+        const nextSyncState: ShelfSyncSettings = {
+          ...shelfSyncRef.current,
+          lastSyncedAt: new Date().toISOString(),
+        };
+        setShelfSync(nextSyncState);
+        saveShelfSyncSettings(nextSyncState);
+
+        // Refresh server status and optional local XLSM
+        const latestStatus = await fetchShelfStatus();
+        if (latestStatus) setShelfStatus(latestStatus);
+        if (
+          nextSyncState.autoReloadTimesheet &&
+          (latestStatus?.timesheetExists || shelfStatusRef.current?.timesheetExists)
+        ) {
+          await handleSyncLocalTimesheet(true);
+        }
+
+        if (!options?.silent) {
+          notifySuccess(
+            `Обновлено из Shelf («${fileName}»): ${formatInt(dataset.receipts.length)} чеков.`
+          );
+        }
+      } catch (err) {
+        if (!options?.silent) {
+          setUploadError(
+            err instanceof Error ? err.message : 'Ошибка автоматической загрузки из Shelf.'
+          );
+        }
+      } finally {
+        syncInFlightRef.current = false;
+        setIsSyncingShelf(false);
+      }
+    },
+    [handleSyncLocalTimesheet, notifySuccess]
+  );
+
+  // Check Shelf server status + preload sample CSV (or auto-pull from Shelf on configured local PC)
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const status = await fetchShelfStatus();
+      if (!cancelled && status) {
+        setShelfStatus(status);
+        shelfStatusRef.current = status;
+        if (status.timesheetExists && !loadStoredTimesheet()) {
+          void handleSyncLocalTimesheet(true);
+        }
+      }
+
+      if (loadStoredReports().length > 0) {
         if (!cancelled) setIsInitializing(false);
+        return;
+      }
+
+      try {
+        const res = await fetch(PRELOADED_CSV_URL);
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && !contentType.includes('text/html')) {
+          const buffer = await res.arrayBuffer();
+          const probeHead = new TextDecoder('utf-8')
+            .decode(new Uint8Array(buffer).subarray(0, 64))
+            .trim()
+            .toLowerCase();
+          if (!probeHead.startsWith('<!doctype') && !probeHead.startsWith('<html')) {
+            const dataset = parseShelfCsvArrayBuffer(buffer, PRELOADED_CSV_NAME, {
+              isPreloaded: true,
+              id: 'preloaded_2026_12_15',
+            });
+            if (!cancelled) {
+              const nextReports = [dataset];
+              setReports(nextReports);
+              setActiveReportId(dataset.id);
+              saveStoredReports(nextReports);
+              saveActiveReportId(dataset.id);
+              setIsInitializing(false);
+            }
+            return;
+          }
+        }
+      } catch {
+        // Sample CSV not bundled on local copy
+      }
+
+      if (!cancelled) {
+        if (status?.configured) {
+          await handleSyncShelf({ silent: false, switchToOverview: true });
+        } else {
+          setActiveView('files');
+        }
+        setIsInitializing(false);
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [reports.length]);
+  }, [handleSyncLocalTimesheet, handleSyncShelf]);
+
+  // Scheduled automatic Shelf refresh
+  useEffect(() => {
+    if (!shelfStatus?.configured || shelfSync.schedule === 'off') return;
+
+    if (shelfSync.schedule === '15m' || shelfSync.schedule === '60m') {
+      const intervalMs = shelfSync.schedule === '15m' ? 15 * 60 * 1000 : 60 * 60 * 1000;
+      const timer = window.setInterval(() => {
+        void handleSyncShelf({ silent: true });
+      }, intervalMs);
+      return () => window.clearInterval(timer);
+    }
+
+    // Shift-boundary mode: auto-pull at 08:05 and 20:05 local time
+    const shiftTimer = window.setInterval(() => {
+      const now = new Date();
+      const h = now.getHours();
+      const m = now.getMinutes();
+      const isMorningSlot = h === 8 && m >= 5 && m <= 14;
+      const isEveningSlot = h === 20 && m >= 5 && m <= 14;
+      if (!isMorningSlot && !isEveningSlot) return;
+
+      const dateKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}_${isMorningSlot ? 'day' : 'night'}`;
+      if (lastShiftSlotRef.current === dateKey) return;
+      lastShiftSlotRef.current = dateKey;
+      void handleSyncShelf({ silent: true });
+    }, 60_000);
+
+    return () => window.clearInterval(shiftTimer);
+  }, [shelfStatus?.configured, shelfSync.schedule, handleSyncShelf]);
 
   const activeReport = useMemo(() => {
     if (reports.length === 0) return null;
@@ -128,17 +316,10 @@ export default function App() {
     return runAuditAnalysis(activeReport, timesheet?.shifts ?? [], cardProfiles, rules);
   }, [activeReport, timesheet, cardProfiles, rules]);
 
-  const notifySuccess = (msg: string) => {
-    setUploadError(null);
-    setUploadSuccess(msg);
-    window.setTimeout(() => {
-      setUploadSuccess((curr) => (curr === msg ? null : curr));
-    }, 5000);
-  };
-
   const handleUploadCsv = async (file: File) => {
     setUploadError(null);
     try {
+      const hadReports = reports.length > 0;
       const buffer = await file.arrayBuffer();
       const dataset = parseShelfCsvArrayBuffer(buffer, file.name);
       const nextReports = [dataset, ...reports.filter((r) => r.fileName !== file.name)];
@@ -146,6 +327,9 @@ export default function App() {
       setActiveReportId(dataset.id);
       saveStoredReports(nextReports);
       saveActiveReportId(dataset.id);
+      if (!hadReports) {
+        setActiveView('overview');
+      }
       notifySuccess(
         `Загружен отчёт «${file.name}»: ${formatInt(dataset.receipts.length)} чеков (${dataset.metadata.encodingUsed}).`
       );
@@ -408,6 +592,16 @@ export default function App() {
       {/* Quiet Loaded Data Context */}
       <div className="p-4 border-t border-[#E2E8F0] text-[11px] text-[#64748B] space-y-1.5 shrink-0">
         <div className="flex items-center justify-between gap-2">
+          <span>Shelf:</span>
+          <span
+            className={`font-medium truncate max-w-[130px] ${
+              shelfStatus?.configured ? 'text-[#16A34A]' : 'text-[#64748B]'
+            }`}
+          >
+            {shelfStatus?.configured ? 'Подключён' : 'Ручной CSV'}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-2">
           <span>Табель XLSM:</span>
           <span className={`font-medium truncate max-w-[130px] ${timesheet ? 'text-[#16A34A]' : 'text-[#D97706]'}`}>
             {timesheet ? `${timesheet.shifts.length} смен` : 'Не загружен'}
@@ -425,7 +619,18 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex">
-      {/* Hidden quick XLSM picker triggered from Overview / Fillers */}
+      {/* Hidden quick pickers */}
+      <input
+        ref={quickCsvInputRef}
+        type="file"
+        accept=".csv,text/csv"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void handleUploadCsv(file);
+          e.target.value = '';
+        }}
+      />
       <input
         ref={quickXlsmInputRef}
         type="file"
@@ -508,14 +713,26 @@ export default function App() {
 
           {/* Zone 3: 1 Primary Action Button */}
           <div className="shrink-0">
-            <button
-              type="button"
-              onClick={() => setActiveView('files')}
-              className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0F172A] rounded-lg hover:bg-[#1E293B] transition-colors whitespace-nowrap shrink-0"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              Загрузить файлы
-            </button>
+            {shelfStatus?.configured ? (
+              <button
+                type="button"
+                disabled={isSyncingShelf}
+                onClick={() => void handleSyncShelf()}
+                className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0F172A] rounded-lg hover:bg-[#1E293B] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingShelf ? 'animate-spin' : ''}`} />
+                {isSyncingShelf ? 'Обновление...' : 'Обновить с Shelf'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setActiveView('files')}
+                className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0F172A] rounded-lg hover:bg-[#1E293B] transition-colors whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Загрузить файлы
+              </button>
+            )}
           </div>
         </header>
 
@@ -546,18 +763,69 @@ export default function App() {
                 Декодирование Windows-1251 и расчёт повторов дисконтных карт
               </p>
             </div>
-          ) : initError && !activeReport ? (
-            <div className="bg-white border border-[#E2E8F0] rounded-lg p-10 text-center space-y-4">
-              <p className="text-sm font-semibold text-[#DC2626]">{initError}</p>
-              <button
-                type="button"
-                onClick={() => setActiveView('files')}
-                className="px-4 py-2 text-xs font-semibold text-white bg-[#0F172A] rounded-lg"
-              >
-                Загрузить CSV вручную
-              </button>
+          ) : activeView === 'files' ? (
+            <FilesTimesheetView
+              reports={reports}
+              activeReport={activeReport}
+              analysis={analysis}
+              timesheet={timesheet}
+              rules={rules}
+              xlsmHasRawBuffer={rawXlsmBufferRef.current !== null}
+              uploadError={uploadError}
+              uploadSuccess={uploadSuccess}
+              shelfStatus={shelfStatus}
+              shelfSync={shelfSync}
+              isSyncingShelf={isSyncingShelf}
+              isSyncingTimesheet={isSyncingTimesheet}
+              onUpdateShelfSync={handleUpdateShelfSync}
+              onSyncShelf={() => handleSyncShelf()}
+              onSyncLocalTimesheet={() => handleSyncLocalTimesheet(false)}
+              onUploadCsv={handleUploadCsv}
+              onUploadXlsm={handleUploadXlsm}
+              onChangeXlsmSheet={handleChangeXlsmSheet}
+              onSelectReport={handleSelectReport}
+              onDeleteReport={handleDeleteReport}
+              onClearTimesheet={handleClearTimesheet}
+              onAddManualShift={handleAddManualShift}
+              onDeleteShift={handleDeleteShift}
+            />
+          ) : activeView === 'rules' ? (
+            <RulesWhitelistView
+              rules={rules}
+              cardProfiles={cardProfiles}
+              onUpdateRules={handleUpdateRules}
+              onUpdateCardProfile={handleUpdateCardProfile}
+              onDeleteCardProfile={handleDeleteCardProfile}
+              onInspect={setInspectorTarget}
+            />
+          ) : !activeReport || !analysis ? (
+            <div className="bg-white border border-[#E2E8F0] rounded-lg p-10 text-center space-y-4 max-w-xl mx-auto mt-6">
+              <h2 className="text-base font-semibold text-[#0F172A]">
+                Загрузите отчёт Shelf GasStation для начала анализа
+              </h2>
+              <p className="text-xs text-[#64748B] leading-relaxed">
+                Выберите выгрузку «Документы по дисконтным картам» (.csv) и, при необходимости, табель смен «Журнал показателей» (.xlsm). Все данные обрабатываются и сохраняются локально на вашем компьютере.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => quickCsvInputRef.current?.click()}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#0F172A] rounded-lg hover:bg-[#1E293B] transition-colors"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Загрузить CSV-отчёт
+                </button>
+                <button
+                  type="button"
+                  onClick={() => quickXlsmInputRef.current?.click()}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#0F172A] bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg hover:bg-[#F1F5F9] transition-colors"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  Загрузить табель XLSM
+                </button>
+              </div>
             </div>
-          ) : activeReport && analysis ? (
+          ) : (
             <>
               {activeView === 'overview' && (
                 <OverviewView
@@ -589,40 +857,8 @@ export default function App() {
               {activeView === 'receipts' && (
                 <ReceiptsView analysis={analysis} onInspect={setInspectorTarget} />
               )}
-
-              {activeView === 'files' && (
-                <FilesTimesheetView
-                  reports={reports}
-                  activeReport={activeReport}
-                  analysis={analysis}
-                  timesheet={timesheet}
-                  rules={rules}
-                  xlsmHasRawBuffer={rawXlsmBufferRef.current !== null}
-                  uploadError={uploadError}
-                  uploadSuccess={uploadSuccess}
-                  onUploadCsv={handleUploadCsv}
-                  onUploadXlsm={handleUploadXlsm}
-                  onChangeXlsmSheet={handleChangeXlsmSheet}
-                  onSelectReport={handleSelectReport}
-                  onDeleteReport={handleDeleteReport}
-                  onClearTimesheet={handleClearTimesheet}
-                  onAddManualShift={handleAddManualShift}
-                  onDeleteShift={handleDeleteShift}
-                />
-              )}
-
-              {activeView === 'rules' && (
-                <RulesWhitelistView
-                  rules={rules}
-                  cardProfiles={cardProfiles}
-                  onUpdateRules={handleUpdateRules}
-                  onUpdateCardProfile={handleUpdateCardProfile}
-                  onDeleteCardProfile={handleDeleteCardProfile}
-                  onInspect={setInspectorTarget}
-                />
-              )}
             </>
-          ) : null}
+          )}
         </main>
       </div>
 

@@ -1,4 +1,30 @@
-import { AuditRules, CardProfile, ReportDataset, TimesheetState } from '../types/audit';
+import {
+  AuditRules,
+  CardProfile,
+  ReportDataset,
+  ShelfSyncSettings,
+  TimesheetState,
+} from '../types/audit';
+
+function localIsoDate(offsetDays = 0): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export const DEFAULT_SHELF_SYNC_SETTINGS: ShelfSyncSettings = {
+  schedule: 'off',
+  preset: '7d',
+  customDateBegin: localIsoDate(-6),
+  customTimeBegin: '00:00',
+  customDateEnd: localIsoDate(0),
+  customTimeEnd: '23:59',
+  autoReloadTimesheet: true,
+  lastSyncedAt: null,
+};
 
 export const DEFAULT_AUDIT_RULES: AuditRules = {
   dayStartTime: '08:00',
@@ -23,6 +49,7 @@ const KEYS = {
   timesheet: 'limon_audit_timesheet_v1',
   cardProfiles: 'limon_audit_card_profiles_v1',
   rules: 'limon_audit_rules_v1',
+  shelfSync: 'limon_audit_shelf_sync_v1',
 };
 
 function safeRead<T>(key: string, fallback: T): T {
@@ -96,4 +123,13 @@ export function loadAuditRules(): AuditRules {
 
 export function saveAuditRules(rules: AuditRules): void {
   safeWrite(KEYS.rules, rules);
+}
+
+export function loadShelfSyncSettings(): ShelfSyncSettings {
+  const saved = safeRead<Partial<ShelfSyncSettings>>(KEYS.shelfSync, {});
+  return { ...DEFAULT_SHELF_SYNC_SETTINGS, ...saved };
+}
+
+export function saveShelfSyncSettings(settings: ShelfSyncSettings): void {
+  safeWrite(KEYS.shelfSync, settings);
 }

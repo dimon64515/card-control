@@ -287,3 +287,29 @@ export type InspectorTarget =
   | { type: 'filler'; fillerName: string }
   | { type: 'shift'; shiftKey: string }
   | null;
+
+export interface ShelfServerStatus {
+  configured: boolean;
+  baseUrl: string;
+  hasActiveSession: boolean;
+  timesheetConfigured: boolean;
+  timesheetExists: boolean;
+  timesheetFileName: string | null;
+  timesheetMtime: string | null;
+}
+
+export type ShelfSyncSchedule = 'off' | '15m' | '60m' | 'shift';
+
+export type ShelfPeriodPreset = 'today' | 'yesterday' | '7d' | '14d' | 'month' | 'custom';
+
+export interface ShelfSyncSettings {
+  schedule: ShelfSyncSchedule;
+  preset: ShelfPeriodPreset;
+  customDateBegin: string;
+  customTimeBegin: string;
+  customDateEnd: string;
+  customTimeEnd: string;
+  autoReloadTimesheet: boolean;
+  lastSyncedAt: string | null;
+}
+

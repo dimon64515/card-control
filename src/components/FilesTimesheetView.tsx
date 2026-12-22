@@ -1,9 +1,22 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { FileSpreadsheet, FileText, Plus, Search, Trash2, Upload } from 'lucide-react';
+import {
+  FileSpreadsheet,
+  FileText,
+  HardDrive,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import {
   AuditAnalysis,
   AuditRules,
   ReportDataset,
+  ShelfPeriodPreset,
+  ShelfServerStatus,
+  ShelfSyncSchedule,
+  ShelfSyncSettings,
   ShiftRecord,
   TimesheetState,
 } from '../types/audit';
@@ -17,17 +30,25 @@ import {
   toIsoDateFromUtcMs,
 } from '../lib/formatters';
 import { buildShiftIntervalMs } from '../lib/xlsmParser';
+import { presetRangeSummary, resolveShelfDateRange } from '../lib/shelfClient';
 import { shiftTypeRuLabel } from './StatusText';
 
 interface FilesTimesheetViewProps {
   reports: ReportDataset[];
-  activeReport: ReportDataset;
-  analysis: AuditAnalysis;
+  activeReport: ReportDataset | null;
+  analysis: AuditAnalysis | null;
   timesheet: TimesheetState | null;
   rules: AuditRules;
   xlsmHasRawBuffer: boolean;
   uploadError: string | null;
   uploadSuccess: string | null;
+  shelfStatus: ShelfServerStatus | null;
+  shelfSync: ShelfSyncSettings;
+  isSyncingShelf: boolean;
+  isSyncingTimesheet: boolean;
+  onUpdateShelfSync: (next: ShelfSyncSettings) => void;
+  onSyncShelf: () => Promise<void>;
+  onSyncLocalTimesheet: () => Promise<void>;
   onUploadCsv: (file: File) => Promise<void>;
   onUploadXlsm: (file: File) => Promise<void>;
   onChangeXlsmSheet: (sheetName: string) => void;
@@ -36,6 +57,16 @@ interface FilesTimesheetViewProps {
   onClearTimesheet: () => void;
   onAddManualShift: (shift: ShiftRecord) => void;
   onDeleteShift: (shiftId: string) => void;
+}
+
+const PRESETS: ShelfPeriodPreset[] = ['today', 'yesterday', '7d', '14d', 'month', 'custom'];
+
+function formatSyncTimestamp(iso: string | null): string {
+  if (!iso) return 'ещё не выполнялась';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 export function FilesTimesheetView({
@@ -47,6 +78,13 @@ export function FilesTimesheetView({
   xlsmHasRawBuffer,
   uploadError,
   uploadSuccess,
+  shelfStatus,
+  shelfSync,
+  isSyncingShelf,
+  isSyncingTimesheet,
+  onUpdateShelfSync,
+  onSyncShelf,
+  onSyncLocalTimesheet,
   onUploadCsv,
   onUploadXlsm,
   onChangeXlsmSheet,
@@ -61,12 +99,16 @@ export function FilesTimesheetView({
 
   const [csvDragging, setCsvDragging] = useState(false);
   const [xlsmDragging, setXlsmDragging] = useState(false);
-  const [showAllDates, setShowAllDates] = useState(false);
+  const [showAllDates, setShowAllDates] = useState(!activeReport);
   const [shiftSearch, setShiftSearch] = useState('');
+
+  const resolvedRange = useMemo(() => resolveShelfDateRange(shelfSync), [shelfSync]);
 
   // Inline manual shift override form
   const [manualDate, setManualDate] = useState(() =>
-    toIsoDateFromUtcMs(activeReport.metadata.periodStartMs)
+    activeReport
+      ? toIsoDateFromUtcMs(activeReport.metadata.periodStartMs)
+      : new Date().toISOString().slice(0, 10)
   );
   const [manualShiftRaw, setManualShiftRaw] = useState('день');
   const [manualFiller, setManualFiller] = useState('');
@@ -138,11 +180,11 @@ export function FilesTimesheetView({
   const visibleShifts = useMemo(() => {
     if (!timesheet) return [];
     const q = shiftSearch.trim().toLowerCase();
-    const minMs = activeReport.metadata.periodStartMs - 24 * 60 * 60 * 1000;
-    const maxMs = activeReport.metadata.periodEndMs + 24 * 60 * 60 * 1000;
+    const minMs = activeReport ? activeReport.metadata.periodStartMs - 24 * 60 * 60 * 1000 : null;
+    const maxMs = activeReport ? activeReport.metadata.periodEndMs + 24 * 60 * 60 * 1000 : null;
 
     return timesheet.shifts.filter((s) => {
-      if (!showAllDates && (s.endMs < minMs || s.startMs > maxMs)) {
+      if (!showAllDates && minMs !== null && maxMs !== null && (s.endMs < minMs || s.startMs > maxMs)) {
         return false;
       }
       if (!q) return true;
@@ -168,6 +210,213 @@ export function FilesTimesheetView({
         </div>
       )}
 
+      {/* Automated Shelf GasStation Sync */}
+      <section className="bg-white border border-[#E2E8F0] rounded-lg p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-[#0F172A]">
+              Автоматическая загрузка из Shelf GasStation
+            </h2>
+            <p className="text-xs text-[#64748B] mt-0.5">
+              Прямое скачивание отчёта «Документы по дисконтным картам» с{' '}
+              <span className="font-mono text-[#0F172A]">
+                {shelfStatus?.baseUrl ?? 'https://kabinet.gaz-limon.crazedns.ru'}
+              </span>{' '}
+              через локальный сервер
+            </p>
+          </div>
+          <div className="text-xs font-medium whitespace-nowrap shrink-0">
+            {shelfStatus === null ? (
+              <span className="text-[#64748B]">Локальный сервер не обнаружен</span>
+            ) : shelfStatus.configured ? (
+              <span className="text-[#16A34A]">Подключено (.env)</span>
+            ) : (
+              <span className="text-[#D97706]">Требуется настройка .env</span>
+            )}
+          </div>
+        </div>
+
+        {shelfStatus && !shelfStatus.configured && (
+          <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-md px-4 py-3 text-xs text-[#475569] space-y-1.5">
+            <p className="font-medium text-[#0F172A]">
+              Логин и пароль хранятся только локально на вашем компьютере в файле{' '}
+              <span className="font-mono">.env</span>:
+            </p>
+            <p>
+              1. В окне Windows CLI-монитора нажмите <span className="font-mono font-semibold text-[#0F172A]">[E]</span> (или скопируйте{' '}
+              <span className="font-mono">.env.example</span> в <span className="font-mono">.env</span>).
+            </p>
+            <p>
+              2. Укажите <span className="font-mono text-[#0F172A]">SHELF_LOGIN</span>,{' '}
+              <span className="font-mono text-[#0F172A]">SHELF_PASSWORD</span> и при желании путь к табелю{' '}
+              <span className="font-mono text-[#0F172A]">TIMESHEET_FILE_PATH</span>.
+            </p>
+            <p>
+              3. Нажмите <span className="font-mono font-semibold text-[#0F172A]">[R]</span> в CLI-мониторе для перезапуска сервера и обновите страницу.
+            </p>
+          </div>
+        )}
+
+        {/* Period Presets & Action Controls */}
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 pt-1">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-[#F1F5F9] rounded-lg w-fit">
+            {PRESETS.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => onUpdateShelfSync({ ...shelfSync, preset })}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  shelfSync.preset === preset
+                    ? 'bg-white text-[#0F172A] shadow-xs'
+                    : 'text-[#64748B] hover:text-[#0F172A]'
+                }`}
+              >
+                {presetRangeSummary(preset)}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <label className="inline-flex items-center gap-2 text-xs text-[#64748B]">
+              <span>Автообновление:</span>
+              <select
+                aria-label="Расписание автообновления Shelf"
+                value={shelfSync.schedule}
+                onChange={(e) =>
+                  onUpdateShelfSync({
+                    ...shelfSync,
+                    schedule: e.target.value as ShelfSyncSchedule,
+                  })
+                }
+                className="px-2.5 py-1.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-md text-[#0F172A]"
+              >
+                <option value="off">Вручную</option>
+                <option value="15m">Каждые 15 мин</option>
+                <option value="60m">Каждый час</option>
+                <option value="shift">После пересменки (08:05 / 20:05)</option>
+              </select>
+            </label>
+
+            <button
+              type="button"
+              disabled={!shelfStatus?.configured || isSyncingShelf}
+              onClick={() => void onSyncShelf()}
+              className={`inline-flex items-center gap-2 px-4 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                shelfStatus?.configured && !isSyncingShelf
+                  ? 'bg-[#0F172A] text-white hover:bg-[#1E293B]'
+                  : 'bg-[#E2E8F0] text-[#94A3B8] cursor-not-allowed'
+              }`}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingShelf ? 'animate-spin' : ''}`} />
+              {isSyncingShelf ? 'Загрузка с Shelf...' : 'Загрузить с Shelf'}
+            </button>
+          </div>
+        </div>
+
+        {/* Custom Date/Time Range Inputs */}
+        {shelfSync.preset === 'custom' && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-[#E2E8F0]">
+            <div>
+              <label className="block text-[11px] font-medium text-[#64748B] mb-1">Дата с</label>
+              <input
+                type="date"
+                value={shelfSync.customDateBegin}
+                onChange={(e) =>
+                  onUpdateShelfSync({ ...shelfSync, customDateBegin: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-md font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#64748B] mb-1">Время с</label>
+              <input
+                type="time"
+                value={shelfSync.customTimeBegin}
+                onChange={(e) =>
+                  onUpdateShelfSync({ ...shelfSync, customTimeBegin: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-md font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#64748B] mb-1">Дата по</label>
+              <input
+                type="date"
+                value={shelfSync.customDateEnd}
+                onChange={(e) =>
+                  onUpdateShelfSync({ ...shelfSync, customDateEnd: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-md font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#64748B] mb-1">Время по</label>
+              <input
+                type="time"
+                value={shelfSync.customTimeEnd}
+                onChange={(e) =>
+                  onUpdateShelfSync({ ...shelfSync, customTimeEnd: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-md font-mono"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Quiet Sync Metadata & Optional Local Disk XLSM Bar */}
+        <div className="pt-3 border-t border-[#E2E8F0] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#64748B]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>
+              Период запроса:{' '}
+              <span className="font-mono tabular-nums text-[#0F172A]">
+                {isoToRuDate(resolvedRange.dateBegin)} {resolvedRange.timeBegin} —{' '}
+                {isoToRuDate(resolvedRange.dateEnd)} {resolvedRange.timeEnd}
+              </span>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              Последняя синхронизация:{' '}
+              <span className="font-mono tabular-nums text-[#0F172A]">
+                {formatSyncTimestamp(shelfSync.lastSyncedAt)}
+              </span>
+            </span>
+          </div>
+
+          {shelfStatus?.timesheetConfigured && (
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-1.5 text-xs text-[#475569] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={shelfSync.autoReloadTimesheet}
+                  onChange={(e) =>
+                    onUpdateShelfSync({ ...shelfSync, autoReloadTimesheet: e.target.checked })
+                  }
+                  className="rounded border-[#CBD5E1]"
+                />
+                <span>Обновлять табель с диска</span>
+              </label>
+              <button
+                type="button"
+                disabled={!shelfStatus.timesheetExists || isSyncingTimesheet}
+                onClick={() => void onSyncLocalTimesheet()}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                  shelfStatus.timesheetExists && !isSyncingTimesheet
+                    ? 'border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A] hover:bg-[#F1F5F9]'
+                    : 'border-[#E2E8F0] text-[#94A3B8] cursor-not-allowed'
+                }`}
+              >
+                <HardDrive className="w-3.5 h-3.5" />
+                {isSyncingTimesheet
+                  ? 'Чтение...'
+                  : shelfStatus.timesheetExists
+                    ? `Обновить ${shelfStatus.timesheetFileName}`
+                    : `Файл ${shelfStatus.timesheetFileName} не найден`}
+              </button>
+            </div>
+          )}
+        </div>
+      </section>
+
       {/* Dual Upload Zones */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
         {/* Shelf CSV Upload */}
@@ -176,7 +425,7 @@ export function FilesTimesheetView({
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-sm font-semibold text-[#0F172A]">
-                  1. Отчёт Shelf GasStation (.csv)
+                  1. Отчёт Shelf GasStation (.csv) — вручную
                 </h2>
                 <p className="text-xs text-[#64748B] mt-0.5">
                   Выгрузка «Документы по дисконтным картам». Кодировка Windows-1251 и UTF-8 определяется автоматически.
@@ -220,29 +469,35 @@ export function FilesTimesheetView({
             </div>
           </div>
 
-          <div className="pt-3 border-t border-[#E2E8F0] text-xs space-y-1 text-[#64748B]">
-            <div className="flex items-center justify-between">
-              <span>Активный файл:</span>
-              <span className="font-mono text-[#0F172A] truncate max-w-[260px]">
-                {activeReport.fileName}
-              </span>
+          {activeReport ? (
+            <div className="pt-3 border-t border-[#E2E8F0] text-xs space-y-1 text-[#64748B]">
+              <div className="flex items-center justify-between">
+                <span>Активный файл:</span>
+                <span className="font-mono text-[#0F172A] truncate max-w-[260px]">
+                  {activeReport.fileName}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span>Период / Чеков:</span>
+                <span className="font-mono tabular-nums text-[#0F172A]">
+                  {formatDateFromUtcMs(activeReport.metadata.periodStartMs)} —{' '}
+                  {formatDateFromUtcMs(activeReport.metadata.periodEndMs)} ·{' '}
+                  {formatInt(activeReport.receipts.length)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span>Кодировка / Сформировал:</span>
+                <span className="text-[#0F172A]">
+                  {activeReport.metadata.encodingUsed}
+                  {activeReport.metadata.generatedBy ? ` · ${activeReport.metadata.generatedBy}` : ''}
+                </span>
+              </div>
             </div>
-            <div className="flex items-center justify-between">
-              <span>Период / Чеков:</span>
-              <span className="font-mono tabular-nums text-[#0F172A]">
-                {formatDateFromUtcMs(activeReport.metadata.periodStartMs)} —{' '}
-                {formatDateFromUtcMs(activeReport.metadata.periodEndMs)} ·{' '}
-                {formatInt(activeReport.receipts.length)}
-              </span>
+          ) : (
+            <div className="pt-3 border-t border-[#E2E8F0] text-xs text-[#64748B]">
+              Отчёт Shelf ещё не загружен. Выберите выгрузку <span className="font-mono text-[#0F172A]">.csv</span> из личного кабинета GasStation.
             </div>
-            <div className="flex items-center justify-between">
-              <span>Кодировка / Сформировал:</span>
-              <span className="text-[#0F172A]">
-                {activeReport.metadata.encodingUsed}
-                {activeReport.metadata.generatedBy ? ` · ${activeReport.metadata.generatedBy}` : ''}
-              </span>
-            </div>
-          </div>
+          )}
         </section>
 
         {/* XLSM Timesheet Upload */}
@@ -328,22 +583,24 @@ export function FilesTimesheetView({
                   {timesheet.nightShiftsCount} · 00–08: {timesheet.customShiftsCount})
                 </span>
               </div>
-              <div className="flex items-center justify-between">
-                <span>Покрытие активного отчёта:</span>
-                <span
-                  className={`font-mono tabular-nums font-semibold ${
-                    analysis.kpis.matchedReceiptsPct >= 95
-                      ? 'text-[#16A34A]'
-                      : analysis.kpis.matchedReceiptsPct > 0
-                        ? 'text-[#D97706]'
-                        : 'text-[#DC2626]'
-                  }`}
-                >
-                  {formatInt(analysis.kpis.matchedReceiptsCount)} из{' '}
-                  {formatInt(analysis.kpis.totalReceipts)} чеков (
-                  {formatPct(analysis.kpis.matchedReceiptsPct, 1)})
-                </span>
-              </div>
+              {analysis && (
+                <div className="flex items-center justify-between">
+                  <span>Покрытие активного отчёта:</span>
+                  <span
+                    className={`font-mono tabular-nums font-semibold ${
+                      analysis.kpis.matchedReceiptsPct >= 95
+                        ? 'text-[#16A34A]'
+                        : analysis.kpis.matchedReceiptsPct > 0
+                          ? 'text-[#D97706]'
+                          : 'text-[#DC2626]'
+                    }`}
+                  >
+                    {formatInt(analysis.kpis.matchedReceiptsCount)} из{' '}
+                    {formatInt(analysis.kpis.totalReceipts)} чеков (
+                    {formatPct(analysis.kpis.matchedReceiptsPct, 1)})
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between pt-1">
                 <span>Диапазон дат в табеле: {timesheet.dateRangeStart} — {timesheet.dateRangeEnd}</span>
                 <button
@@ -374,74 +631,80 @@ export function FilesTimesheetView({
           </p>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#64748B]">
-                <th className="py-2.5 px-5">Файл</th>
-                <th className="py-2.5 px-3">Период</th>
-                <th className="py-2.5 px-3 text-right">Чеков</th>
-                <th className="py-2.5 px-3 text-right">Сумма скидок</th>
-                <th className="py-2.5 px-3">Кодировка</th>
-                <th className="py-2.5 px-5 text-right">Действие</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#E2E8F0] text-xs">
-              {reports.map((rep) => {
-                const isActive = rep.id === activeReport.id;
-                const totalDisc =
-                  rep.metadata.reportedTotalDiscount ??
-                  rep.receipts.reduce((acc, r) => acc + r.estimatedDiscount, 0);
-                return (
-                  <tr key={rep.id} className={isActive ? 'bg-[#F8FAFC]' : 'hover:bg-[#F8FAFC]'}>
-                    <td className="py-2.5 px-5 font-mono text-[#0F172A]">
-                      {rep.fileName}
-                      {isActive && (
-                        <span className="ml-2 font-sans text-[#16A34A] font-semibold">
-                          · Активный
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 font-mono tabular-nums text-[#64748B] whitespace-nowrap">
-                      {formatDateFromUtcMs(rep.metadata.periodStartMs)} —{' '}
-                      {formatDateFromUtcMs(rep.metadata.periodEndMs)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#0F172A]">
-                      {formatInt(rep.receipts.length)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#0F172A]">
-                      {formatMoney(totalDisc)}
-                    </td>
-                    <td className="py-2.5 px-3 text-[#64748B]">{rep.metadata.encodingUsed}</td>
-                    <td className="py-2.5 px-5 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-3">
-                        {!isActive && (
-                          <button
-                            type="button"
-                            onClick={() => onSelectReport(rep.id)}
-                            className="font-semibold text-[#0F172A] hover:text-[#CA8A04]"
-                          >
-                            Открыть
-                          </button>
+        {reports.length === 0 ? (
+          <div className="px-5 py-8 text-center text-xs text-[#64748B]">
+            Загруженных отчётов пока нет. Добавьте первый CSV-файл в блоке выше.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#64748B]">
+                  <th className="py-2.5 px-5">Файл</th>
+                  <th className="py-2.5 px-3">Период</th>
+                  <th className="py-2.5 px-3 text-right">Чеков</th>
+                  <th className="py-2.5 px-3 text-right">Сумма скидок</th>
+                  <th className="py-2.5 px-3">Кодировка</th>
+                  <th className="py-2.5 px-5 text-right">Действие</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E8F0] text-xs">
+                {reports.map((rep) => {
+                  const isActive = activeReport?.id === rep.id;
+                  const totalDisc =
+                    rep.metadata.reportedTotalDiscount ??
+                    rep.receipts.reduce((acc, r) => acc + r.estimatedDiscount, 0);
+                  return (
+                    <tr key={rep.id} className={isActive ? 'bg-[#F8FAFC]' : 'hover:bg-[#F8FAFC]'}>
+                      <td className="py-2.5 px-5 font-mono text-[#0F172A]">
+                        {rep.fileName}
+                        {isActive && (
+                          <span className="ml-2 font-sans text-[#16A34A] font-semibold">
+                            · Активный
+                          </span>
                         )}
-                        {reports.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => onDeleteReport(rep.id)}
-                            className="text-[#64748B] hover:text-[#DC2626]"
-                            title="Удалить отчёт"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                      </td>
+                      <td className="py-2.5 px-3 font-mono tabular-nums text-[#64748B] whitespace-nowrap">
+                        {formatDateFromUtcMs(rep.metadata.periodStartMs)} —{' '}
+                        {formatDateFromUtcMs(rep.metadata.periodEndMs)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#0F172A]">
+                        {formatInt(rep.receipts.length)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#0F172A]">
+                        {formatMoney(totalDisc)}
+                      </td>
+                      <td className="py-2.5 px-3 text-[#64748B]">{rep.metadata.encodingUsed}</td>
+                      <td className="py-2.5 px-5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-3">
+                          {!isActive && (
+                            <button
+                              type="button"
+                              onClick={() => onSelectReport(rep.id)}
+                              className="font-semibold text-[#0F172A] hover:text-[#CA8A04]"
+                            >
+                              Открыть
+                            </button>
+                          )}
+                          {reports.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteReport(rep.id)}
+                              className="text-[#64748B] hover:text-[#DC2626]"
+                              title="Удалить отчёт"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       {/* Manual Shift Override & Recognized XLSM Schedule */}
