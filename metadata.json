@@ -1,0 +1,6 @@
+{
+  "name": "АГНКС «Лимон» — Контроль дисконтных карт",
+  "description": "Локальный аналитический дашборд контроля дисконтных карт АГНКС «Лимон»: анализ выгрузок Shelf GasStation, привязка к наполнителям по табелю XLSM и выявление злоупотреблений.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
