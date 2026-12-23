@@ -251,6 +251,8 @@ function readShelfEnvStatus() {
     hasShelfCreds: Boolean(envMap.SHELF_LOGIN && envMap.SHELF_PASSWORD),
     hasTimesheetPath: Boolean(envMap.TIMESHEET_FILE_PATH),
     hasGithubRepo: Boolean(cliRepoArg || envMap.GITHUB_REPO || process.env.GITHUB_REPO),
+    hasTelegram: Boolean(envMap.TELEGRAM_BOT_TOKEN && envMap.TELEGRAM_CHAT_ID),
+    hasExternalBackup: Boolean(envMap.EXTERNAL_BACKUP_DIR),
   };
 }
 
@@ -979,9 +981,16 @@ function renderDashboard() {
 
   const memMb = (process.memoryUsage().rss / (1024 * 1024)).toFixed(1);
   const envState = readShelfEnvStatus();
-  const shelfStr = envState.hasShelfCreds
-    ? `${C.green}Shelf НАСТРОЕН (.env)${C.reset}${envState.hasTimesheetPath ? `  |  ${C.green}Табель с диска: ОК${C.reset}` : ''}`
-    : `${C.yellow}Не настроена — нажмите [E], чтобы указать логин/пароль в .env${C.reset}`;
+  const shelfParts = [];
+  shelfParts.push(
+    envState.hasShelfCreds
+      ? `${C.green}Shelf: ОК${C.reset}`
+      : `${C.yellow}Shelf: не настроен [E]${C.reset}`
+  );
+  if (envState.hasTimesheetPath) shelfParts.push(`${C.green}Табель: ОК${C.reset}`);
+  if (envState.hasTelegram) shelfParts.push(`${C.green}Telegram: ОК${C.reset}`);
+  if (envState.hasExternalBackup) shelfParts.push(`${C.green}Внешн. бэкап: ОК${C.reset}`);
+  const shelfStr = shelfParts.join('  |  ');
 
   process.stdout.write('\x1b[2J\x1b[H');
   const lines = [
@@ -993,7 +1002,7 @@ function renderDashboard() {
     `  Локальный URL  : ${C.bold}${C.cyan}${localUrl}${C.reset}`,
     ...(lanUrl ? [`  Сеть (Wi-Fi)   : ${C.cyan}${lanUrl}${C.reset}`] : []),
     `  Проверка HTTP  : ${healthStr}`,
-    `  Автовыгрузка   : ${shelfStr}`,
+    `  Интеграции     : ${shelfStr}`,
     `  Обновления     : ${formatUpdateStatusLine()}`,
     `  PID / Аптайм   : ${state.pid ?? '—'}  |  ${formatUptime(state.startedAt)}  |  CLI ОЗУ: ${memMb} МБ  |  Перезапусков: ${state.restartCount}`,
     `  Лог-файл       : ${C.gray}${path.basename(LOG_FILE)}${C.reset}`,
@@ -1220,7 +1229,10 @@ async function runDiagnostics() {
   console.log(`dist (build)   : ${hasDist ? 'Собран' : 'Не собран'}`);
   console.log(`Порт ${targetPort}      : ${portFree ? 'Свободен' : 'Занят (при запуске выберется соседний)'}`);
   console.log(`Локальный IP   : ${lanIp ?? 'не определён'}`);
+  const envState = readShelfEnvStatus();
   console.log(`GitHub repo    : ${ghCfg.ok ? `${ghCfg.repo} (ветка ${ghCfg.branch})` : 'Не задан (укажите GITHUB_REPO в .env)'}`);
+  console.log(`Telegram-сводка: ${envState.hasTelegram ? 'Настроена (.env)' : 'Не настроена'}`);
+  console.log(`Внешний бэкап  : ${envState.hasExternalBackup ? 'Настроен (.env)' : 'Только локальная папка data/backups'}`);
   console.log(`Версия (SHA)   : ${localVer.shortSha ?? 'не зафиксирована'}`);
   process.exit(0);
 }

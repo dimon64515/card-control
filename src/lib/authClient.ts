@@ -50,15 +50,19 @@ export const ROLE_LABELS_RU: Record<UserRole, string> = {
 export const ROLE_DESCRIPTIONS_RU: Record<UserRole, string> = {
   admin: 'Полный доступ: управление пользователями и ролями, контроль карт, все дни журнала, бэкапы, журнал действий',
   manager: 'Контроль карт, редактирование всех дней в журнале показателей, импорт Excel, бэкапы, журнал действий',
-  operator: 'Активен по умолчанию без входа: редактирование только сегодняшнего дня в журнале показателей (без доступа к разделу «Карты»)',
+  operator: 'Активен по умолчанию без входа: редактирование сегодняшних смен и вчерашней ночной смены до 10:00 (без доступа к разделу «Карты»)',
 };
 
-// Keep session Bearer token strictly in JS memory (never in localStorage or sessionStorage)
+// Keep session Bearer token strictly in JS memory; server also sets HttpOnly cookie for F5 persistence
 let inMemoryToken: string | null = null;
+let isAuthenticatedSession = false;
 let onUnauthorizedHandler: (() => void) | null = null;
 
 export function setAuthToken(token: string | null): void {
   inMemoryToken = token;
+  if (token) {
+    isAuthenticatedSession = true;
+  }
 }
 
 export function getAuthToken(): string | null {
@@ -90,20 +94,48 @@ export async function authFetch(input: RequestInfo | URL, init?: RequestInit): P
   }
   const res = await fetch(input, {
     ...init,
+    credentials: 'same-origin',
     headers: incomingHeaders,
   });
-  if (res.status === 401 && inMemoryToken) {
+  if (res.status === 401 && (inMemoryToken || isAuthenticatedSession)) {
     inMemoryToken = null;
+    isAuthenticatedSession = false;
     if (onUnauthorizedHandler) onUnauthorizedHandler();
   }
   return res;
+}
+
+export async function restoreSession(): Promise<AuthUser | null> {
+  try {
+    const res = await fetch('/api/auth/me', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: getAuthHeaders(),
+    });
+    if (!res.ok) {
+      isAuthenticatedSession = false;
+      return null;
+    }
+    const json = await res.json().catch(() => ({}));
+    if (json?.user && typeof json.user === 'object' && !json.user.isDefaultOperator) {
+      isAuthenticatedSession = true;
+      return json.user as AuthUser;
+    }
+    isAuthenticatedSession = false;
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchAuthStatus(): Promise<{
   needsBootstrap: boolean;
   hasEnvAdmin: boolean;
 }> {
-  const res = await fetch('/api/auth/status', { cache: 'no-store' });
+  const res = await fetch('/api/auth/status', {
+    cache: 'no-store',
+    credentials: 'same-origin',
+  });
   if (!res.ok) {
     throw new Error('Сервер авторизации недоступен.');
   }
@@ -117,6 +149,7 @@ export async function bootstrapAdminAccount(input: {
 }): Promise<{ token: string; user: AuthUser }> {
   const res = await fetch('/api/auth/bootstrap', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
       'X-Requested-With': 'fetch',
@@ -137,6 +170,7 @@ export async function loginWithPassword(
 ): Promise<{ token: string; user: AuthUser }> {
   const res = await fetch('/api/auth/login', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
       'X-Requested-With': 'fetch',
@@ -153,16 +187,18 @@ export async function loginWithPassword(
 
 export async function logoutSession(): Promise<void> {
   try {
-    if (inMemoryToken) {
+    if (inMemoryToken || isAuthenticatedSession) {
       await fetch('/api/auth/logout', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: getAuthHeaders(),
       });
     }
   } catch {
     // Ignore network error on logout
   } finally {
-    setAuthToken(null);
+    inMemoryToken = null;
+    isAuthenticatedSession = false;
   }
 }
 

@@ -28,12 +28,74 @@ export const DEFAULT_OPERATOR_USER: PublicUser = {
 };
 
 const VALID_CLIENT_MODULES = new Set<ActivityModule>(['cards', 'equipment', 'system']);
+const SESSION_COOKIE_NAME = 'limon_session';
+const SESSION_COOKIE_MAX_AGE_SEC = 12 * 60 * 60;
 
 export function extractBearerToken(req: Request): string | null {
   const header = req.headers.authorization;
   if (!header || typeof header !== 'string') return null;
   const match = /^Bearer\s+([A-Za-z0-9._-]+)$/i.exec(header.trim());
   return match ? match[1] : null;
+}
+
+export function extractSessionCookie(req: Request): string | null {
+  const raw = req.headers.cookie;
+  if (!raw || typeof raw !== 'string') return null;
+  const parts = raw.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const name = part.slice(0, idx).trim();
+    if (name !== SESSION_COOKIE_NAME) continue;
+    const val = part.slice(idx + 1).trim();
+    if (/^[A-Za-z0-9._-]{16,512}$/.test(val)) {
+      return val;
+    }
+  }
+  return null;
+}
+
+export function extractSessionToken(req: Request): string | null {
+  return extractBearerToken(req) || extractSessionCookie(req);
+}
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const fwdProto = req.headers['x-forwarded-proto'];
+  if (typeof fwdProto === 'string' && fwdProto.split(',')[0].trim().toLowerCase() === 'https') {
+    return true;
+  }
+  return false;
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=${token}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${SESSION_COOKIE_MAX_AGE_SEC}`,
+  ];
+  if (isHttpsRequest(req)) {
+    attrs.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+  ];
+  if (isHttpsRequest(req)) {
+    attrs.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', attrs.join('; '));
 }
 
 export function getClientIp(req: Request): string {
@@ -46,13 +108,16 @@ export function getClientIp(req: Request): string {
 
 export function createAuthMiddleware(authStore: AuthStore) {
   const requireAuth = (req: Request, res: Response, next: NextFunction): void => {
-    const token = extractBearerToken(req);
+    const token = extractSessionToken(req);
     if (!token) {
       res.status(401).json({ error: 'Требуется авторизация в системе.' });
       return;
     }
     const verified = authStore.verifySessionToken(token);
     if (!verified) {
+      if (extractSessionCookie(req)) {
+        clearSessionCookie(req, res);
+      }
       res.status(401).json({ error: 'Сессия недействительна или истекла. Выполните вход снова.' });
       return;
     }
@@ -80,30 +145,45 @@ export function createAuthMiddleware(authStore: AuthStore) {
       next();
     };
 
-  // Resolves signed-in Bearer user if Authorization header is sent; otherwise defaults to station Operator.
-  // If an invalid/expired Bearer token IS sent, returns 401 so the client transitions cleanly back to Operator.
+  // Resolves signed-in user from Bearer header or HttpOnly session cookie; otherwise defaults to station Operator.
+  // If an explicit invalid Bearer token IS sent, returns 401 so the client transitions cleanly back to Operator.
+  // If a stale session cookie is present (e.g. after server restart), clears it and falls back cleanly to Operator.
   const resolveActorOrOperator = (req: Request, res: Response, next: NextFunction): void => {
     const authHeader = req.headers.authorization;
     const authReq = req as AuthenticatedRequest;
-    if (!authHeader || (typeof authHeader === 'string' && !authHeader.trim())) {
-      authReq.authUser = DEFAULT_OPERATOR_USER;
-      authReq.authToken = undefined;
+
+    if (authHeader && typeof authHeader === 'string' && authHeader.trim()) {
+      const bearer = extractBearerToken(req);
+      if (!bearer) {
+        res.status(401).json({ error: 'Некорректный формат токена авторизации.' });
+        return;
+      }
+      const verified = authStore.verifySessionToken(bearer);
+      if (!verified) {
+        clearSessionCookie(req, res);
+        res.status(401).json({ error: 'Сессия истекла. Переключение в режим Оператора.' });
+        return;
+      }
+      authReq.authUser = verified.user;
+      authReq.authToken = bearer;
       next();
       return;
     }
 
-    const token = extractBearerToken(req);
-    if (!token) {
-      res.status(401).json({ error: 'Некорректный формат токена авторизации.' });
-      return;
+    const cookieToken = extractSessionCookie(req);
+    if (cookieToken) {
+      const verified = authStore.verifySessionToken(cookieToken);
+      if (verified) {
+        authReq.authUser = verified.user;
+        authReq.authToken = cookieToken;
+        next();
+        return;
+      }
+      clearSessionCookie(req, res);
     }
-    const verified = authStore.verifySessionToken(token);
-    if (!verified) {
-      res.status(401).json({ error: 'Сессия истекла. Переключение в режим Оператора.' });
-      return;
-    }
-    authReq.authUser = verified.user;
-    authReq.authToken = token;
+
+    authReq.authUser = DEFAULT_OPERATOR_USER;
+    authReq.authToken = undefined;
     next();
   };
 
@@ -160,6 +240,7 @@ export function createAuthAndAdminRouter(
         password: req.body?.password,
       });
       const token = authStore.issueSessionToken(user);
+      setSessionCookie(req, res, token);
       activityLog.append({
         userId: user.id,
         username: user.username,
@@ -179,7 +260,7 @@ export function createAuthAndAdminRouter(
     }
   });
 
-  // Login with username & password -> returns Bearer token
+  // Login with username & password -> sets HttpOnly cookie and returns Bearer token
   router.post('/auth/login', (req: Request, res: Response) => {
     if (!isSameOriginOrFetchHeader(req)) {
       res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
@@ -214,6 +295,7 @@ export function createAuthAndAdminRouter(
 
     clearFailure(ip);
     const token = authStore.issueSessionToken(user);
+    setSessionCookie(req, res, token);
     activityLog.append({
       userId: user.id,
       username: user.username,
@@ -228,31 +310,38 @@ export function createAuthAndAdminRouter(
     res.json({ token, user });
   });
 
-  // Validate active session
+  // Validate active session (works via HttpOnly cookie or Bearer token)
   router.get('/auth/me', requireAuth, (req: Request, res: Response) => {
     const authReq = req as AuthenticatedRequest;
     res.setHeader('Cache-Control', 'no-store');
     res.json({ user: authReq.authUser });
   });
 
-  // Logout & revoke current token
-  router.post('/auth/logout', requireAuth, (req: Request, res: Response) => {
-    const authReq = req as AuthenticatedRequest;
-    if (authReq.authToken) {
-      authStore.revokeToken(authReq.authToken);
+  // Logout & revoke current token + clear HttpOnly cookie
+  router.post('/auth/logout', (req: Request, res: Response) => {
+    if (!isSameOriginOrFetchHeader(req)) {
+      res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+      return;
     }
-    if (authReq.authUser) {
+    const token = extractSessionToken(req);
+    const verified = token ? authStore.verifySessionToken(token) : null;
+    if (token) {
+      authStore.revokeToken(token);
+    }
+    clearSessionCookie(req, res);
+    if (verified?.user) {
       activityLog.append({
-        userId: authReq.authUser.id,
-        username: authReq.authUser.username,
-        displayName: authReq.authUser.displayName,
-        role: authReq.authUser.role,
+        userId: verified.user.id,
+        username: verified.user.username,
+        displayName: verified.user.displayName,
+        role: verified.user.role,
         module: 'auth',
         action: 'logout',
         summary: 'Выход из системы',
         ip: getClientIp(req),
       });
     }
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: true });
   });
 
@@ -272,6 +361,9 @@ export function createAuthAndAdminRouter(
       );
       const updated = authStore.findById(user.id);
       const newToken = updated ? authStore.issueSessionToken({ ...user }) : undefined;
+      if (newToken) {
+        setSessionCookie(req, res, newToken);
+      }
       activityLog.append({
         userId: user.id,
         username: user.username,

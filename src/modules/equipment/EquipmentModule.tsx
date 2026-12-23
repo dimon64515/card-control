@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, RefreshCw } from 'lucide-react';
 import {
   EquipmentJournalDocument,
   EquipmentSettings,
   EquipmentShiftEntry,
   EquipmentShiftKind,
   EquipmentSubView,
+  OperatorEditWindow,
   ParsedShelfShiftData,
 } from './types';
 import {
@@ -20,22 +22,23 @@ import {
   exportPivotSheetToXlsx,
   importEquipmentFromWorkbook,
 } from './excelAdapter';
-import { loadEquipmentJournal, persistEquipmentJournal } from './storageClient';
+import {
+  buildLocalOperatorWindow,
+  isShiftEditableByOperatorClient,
+  loadEquipmentJournal,
+  patchEquipmentShift,
+  persistEquipmentJournal,
+} from './storageClient';
 import { EquipmentGridView } from './components/EquipmentGridView';
 import { EquipmentAnalyticsView } from './components/EquipmentAnalyticsView';
 import { EquipmentSettingsView } from './components/EquipmentSettingsView';
 import { ShelfRealizationModal } from './components/ShelfRealizationModal';
+import { ShiftHandoffPanel } from './components/ShiftHandoffPanel';
 import {
   EquipmentPivotSheetsView,
   PivotSheetKind,
 } from './components/EquipmentPivotSheetsView';
 import { UserRole } from '../../lib/authClient';
-
-function getLocalTodayIso(): string {
-  const now = new Date();
-  const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-}
 
 export interface EquipmentModuleProps {
   activeSubView: EquipmentSubView;
@@ -51,13 +54,13 @@ export interface EquipmentModuleProps {
   }) => void;
 }
 
-const EXCEL_SHEET_TABS: { id: EquipmentSubView; label: string; accent?: string }[] = [
+const EXCEL_SHEET_TABS: { id: EquipmentSubView; label: string; managerOnly?: boolean }[] = [
   { id: 'journal', label: 'Журнал показателей' },
   { id: 'moto', label: 'Моточасы' },
   { id: 'balance', label: 'Баланс газа' },
   { id: 'kso', label: 'КСО' },
   { id: 'analytics', label: 'РеализацияДиаграмма' },
-  { id: 'settings', label: 'Служебный' },
+  { id: 'settings', label: 'Служебный', managerOnly: true },
 ];
 
 export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
@@ -70,12 +73,16 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
   onMetaChange,
 }) => {
   const [doc, setDoc] = useState<EquipmentJournalDocument | null>(null);
-  const [todayIso, setTodayIso] = useState<string>(() => getLocalTodayIso());
+  const [operatorWindow, setOperatorWindow] = useState<OperatorEditWindow>(() =>
+    buildLocalOperatorWindow()
+  );
   const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
   const [saveState, setSaveState] = useState<
     'idle' | 'saving' | 'saved_server' | 'saved_browser'
   >('idle');
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [conflictDoc, setConflictDoc] = useState<EquipmentJournalDocument | null>(null);
+  const [handoffOpen, setHandoffOpen] = useState(false);
   const [shelfModalOpen, setShelfModalOpen] = useState(false);
   const [shelfModalPreset, setShelfModalPreset] = useState<{
     isoDate: string;
@@ -83,8 +90,10 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
   } | null>(null);
 
   const saveTimerRef = useRef<number | null>(null);
+  const serverUpdatedAtRef = useRef<string | null>(null);
   const didHydrateRef = useRef(false);
   const canEditAllDays = userRole === 'admin' || userRole === 'manager';
+  const todayIso = operatorWindow.todayIso;
 
   const showNotice = useCallback((type: 'ok' | 'err', text: string) => {
     setNotice({ type, text });
@@ -94,9 +103,18 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
   }, []);
 
   const reloadFromServer = useCallback(async () => {
-    const { doc: loaded, storageMode, serverTodayIso } = await loadEquipmentJournal();
-    if (serverTodayIso) setTodayIso(serverTodayIso);
+    const {
+      doc: loaded,
+      storageMode,
+      operatorWindow: win,
+      serverUpdatedAt,
+    } = await loadEquipmentJournal();
+    setOperatorWindow(win);
+    if (serverUpdatedAt || loaded.updatedAt) {
+      serverUpdatedAtRef.current = serverUpdatedAt || loaded.updatedAt;
+    }
     setDoc(loaded);
+    setConflictDoc(null);
     setSaveState(storageMode === 'server' ? 'saved_server' : 'saved_browser');
     return loaded;
   }, []);
@@ -105,9 +123,17 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const { doc: loaded, storageMode, serverTodayIso } = await loadEquipmentJournal();
+      const {
+        doc: loaded,
+        storageMode,
+        operatorWindow: win,
+        serverUpdatedAt,
+      } = await loadEquipmentJournal();
       if (cancelled) return;
-      if (serverTodayIso) setTodayIso(serverTodayIso);
+      setOperatorWindow(win);
+      if (serverUpdatedAt || loaded.updatedAt) {
+        serverUpdatedAtRef.current = serverUpdatedAt || loaded.updatedAt;
+      }
       setDoc(loaded);
       if (loaded.entries.length > 90) {
         const months = Array.from(new Set(loaded.entries.map((e) => getMonthKey(e.isoDate)))).sort();
@@ -123,13 +149,20 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
     };
   }, []);
 
+  // If an Operator happens to be on 'settings', redirect cleanly to 'journal'
+  useEffect(() => {
+    if (!canEditAllDays && activeSubView === 'settings') {
+      onSelectSubView('journal');
+    }
+  }, [activeSubView, canEditAllDays, onSelectSubView]);
+
   // Automatically sync equipment entries up to App.tsx so Cards Check module pulls personnel live
   useEffect(() => {
     if (!doc || !onEntriesSync) return;
     onEntriesSync(doc.entries);
   }, [doc, onEntriesSync]);
 
-  // Debounced persistence on any edit
+  // Debounced full-document persistence (for settings, day add/delete, multi-shift Shelf apply)
   const scheduleSave = useCallback(
     (nextDoc: EquipmentJournalDocument) => {
       if (!didHydrateRef.current) return;
@@ -138,9 +171,21 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
         window.clearTimeout(saveTimerRef.current);
       }
       saveTimerRef.current = window.setTimeout(() => {
-        void persistEquipmentJournal(nextDoc).then(async (res) => {
+        void persistEquipmentJournal(nextDoc, {
+          expectedUpdatedAt: serverUpdatedAtRef.current,
+        }).then(async (res) => {
+          if (res.operatorWindow) setOperatorWindow(res.operatorWindow);
           if (res.savedOnServer) {
+            serverUpdatedAtRef.current = res.updatedAt;
+            setConflictDoc(null);
             setSaveState('saved_server');
+          } else if (res.conflict) {
+            setConflictDoc(res.latestDoc || null);
+            setSaveState('saved_browser');
+            showNotice(
+              'err',
+              res.error || 'Журнал был обновлён с другого ПК. Загрузите свежую версию.'
+            );
           } else if (res.forbidden) {
             showNotice('err', res.error || 'Недостаточно прав для сохранения этого изменения.');
             await reloadFromServer();
@@ -197,43 +242,90 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
     });
   }, [doc, saveState, onMetaChange]);
 
+  // Atomic single-shift save (used by both Grid cell edits and Shift Handoff form — zero lost updates!)
+  const persistSingleShift = useCallback(
+    async (nextEntry: EquipmentShiftEntry, showToast = false): Promise<boolean> => {
+      setSaveState('saving');
+      const res = await patchEquipmentShift(nextEntry, doc?.settings);
+      if (res.operatorWindow) setOperatorWindow(res.operatorWindow);
+      if (res.savedOnServer && res.doc) {
+        serverUpdatedAtRef.current = res.updatedAt || res.doc.updatedAt;
+        setDoc(res.doc);
+        setConflictDoc(null);
+        setSaveState('saved_server');
+        if (showToast) {
+          showNotice('ok', `Смена ${isoToRuDate(nextEntry.isoDate)} сохранена в журнале.`);
+        }
+        return true;
+      }
+      if (res.forbidden) {
+        showNotice('err', res.error || 'Недостаточно прав для сохранения этой смены.');
+        await reloadFromServer();
+        return false;
+      }
+      setSaveState('saved_browser');
+      if (res.error) showNotice('err', res.error);
+      return false;
+    },
+    [doc?.settings, reloadFromServer, showNotice]
+  );
+
   const handleUpdateEntry = useCallback(
     (entryId: string, patch: Partial<EquipmentShiftEntry>) => {
-      updateDoc((prev) => {
-        const target = prev.entries.find((e) => e.id === entryId);
-        if (!target) return prev;
-        if (!canEditAllDays && target.isoDate !== todayIso) {
-          showNotice(
-            'err',
-            `Оператор может редактировать только сегодняшний день (${isoToRuDate(todayIso)}).`
-          );
-          return prev;
-        }
+      if (!doc) return;
+      const target = doc.entries.find((e) => e.id === entryId);
+      if (!target) return;
+      if (!canEditAllDays && !isShiftEditableByOperatorClient(target.isoDate, target.shiftKind, operatorWindow)) {
+        showNotice(
+          'err',
+          operatorWindow.allowPrevNight
+            ? `Оператор может редактировать только ${isoToRuDate(todayIso)} и вчерашнюю ночь (${isoToRuDate(operatorWindow.yesterdayIso)}) до ${operatorWindow.prevNightUntilHour}:00.`
+            : `Оператор может редактировать только сегодняшний день (${isoToRuDate(todayIso)}).`
+        );
+        return;
+      }
 
-        const nextMachinists =
-          canEditAllDays && patch.machinist && !prev.settings.machinists.includes(patch.machinist)
-            ? [...prev.settings.machinists, patch.machinist].sort((a, b) =>
-                a.localeCompare(b, 'ru')
-              )
-            : prev.settings.machinists;
-        const nextFillers =
-          canEditAllDays && patch.filler && !prev.settings.fillers.includes(patch.filler)
-            ? [...prev.settings.fillers, patch.filler].sort((a, b) => a.localeCompare(b, 'ru'))
-            : prev.settings.fillers;
-
+      const updatedEntry: EquipmentShiftEntry = { ...target, ...patch };
+      // Optimistic local state update for snappy grid feel, then atomic PATCH to server
+      setDoc((prev) => {
+        if (!prev) return prev;
         return {
           ...prev,
-          settings: {
-            ...prev.settings,
-            machinists: nextMachinists,
-            fillers: nextFillers,
-          },
-          entries: prev.entries.map((e) => (e.id === entryId ? { ...e, ...patch } : e)),
+          entries: prev.entries.map((e) => (e.id === entryId ? updatedEntry : e)),
         };
       });
+      void persistSingleShift(updatedEntry, false);
     },
-    [canEditAllDays, showNotice, todayIso, updateDoc]
+    [canEditAllDays, doc, operatorWindow, persistSingleShift, showNotice, todayIso]
   );
+
+  const handleSaveHandoffShift = useCallback(
+    async (entry: EquipmentShiftEntry): Promise<boolean> => {
+      const ok = await persistSingleShift(entry, true);
+      if (ok) {
+        const nextMonth = getMonthKey(entry.isoDate);
+        if (selectedMonth !== 'ALL' && selectedMonth !== nextMonth) {
+          setSelectedMonth(nextMonth);
+        }
+      }
+      return ok;
+    },
+    [persistSingleShift, selectedMonth]
+  );
+
+  const handleForceOverwriteConflict = useCallback(async () => {
+    if (!doc || !canEditAllDays) return;
+    setSaveState('saving');
+    const res = await persistEquipmentJournal(doc, { force: true });
+    if (res.savedOnServer) {
+      serverUpdatedAtRef.current = res.updatedAt;
+      setConflictDoc(null);
+      setSaveState('saved_server');
+      showNotice('ok', 'Ваши изменения применены и сохранены на сервере.');
+    } else if (res.error) {
+      showNotice('err', res.error);
+    }
+  }, [canEditAllDays, doc, showNotice]);
 
   const handleAddNextDay = useCallback(() => {
     if (!canEditAllDays) {
@@ -283,6 +375,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
         ...prev,
         entries: prev.entries.filter((e) => e.isoDate !== isoDate),
       }));
+      showNotice('ok', `Сутки ${isoToRuDate(isoDate)} удалены из журнала.`);
     },
     [canEditAllDays, showNotice, updateDoc]
   );
@@ -313,6 +406,10 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
 
         setSaveState('saving');
         const saveRes = await persistEquipmentJournal(nextDoc, { backupReason: 'pre-import' });
+        if (saveRes.savedOnServer) {
+          serverUpdatedAtRef.current = saveRes.updatedAt;
+          setConflictDoc(null);
+        }
         setSaveState(saveRes.savedOnServer ? 'saved_server' : 'saved_browser');
 
         const importedMonths = Array.from(
@@ -348,6 +445,8 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
 
   const handleRestoreBackupDoc = useCallback(
     (restored: EquipmentJournalDocument, fileName: string) => {
+      serverUpdatedAtRef.current = restored.updatedAt;
+      setConflictDoc(null);
       setDoc(restored);
       setSaveState('saved_server');
       const months = Array.from(
@@ -396,16 +495,62 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
     (updates: ParsedShelfShiftData[]) => {
       const allowed = canEditAllDays
         ? updates
-        : updates.filter((u) => u.isoDate === todayIso);
+        : updates.filter((u) =>
+            isShiftEditableByOperatorClient(u.isoDate, u.shiftKind, operatorWindow)
+          );
       if (allowed.length === 0) {
         showNotice(
           'err',
-          `Оператор может применять данные Shelf только за сегодняшний день (${isoToRuDate(todayIso)}).`
+          operatorWindow.allowPrevNight
+            ? `Оператор может применять данные Shelf только за ${isoToRuDate(todayIso)} и вчерашнюю ночь (${isoToRuDate(operatorWindow.yesterdayIso)}).`
+            : `Оператор может применять данные Shelf только за сегодняшний день (${isoToRuDate(todayIso)}).`
         );
         return;
       }
 
       const nowIso = new Date().toISOString();
+      // If only 1 shift updated, save atomically via PATCH /shift!
+      if (allowed.length === 1 && doc) {
+        const u = allowed[0];
+        const existing = doc.entries.find(
+          (e) => e.isoDate === u.isoDate && e.shiftKind === u.shiftKind
+        );
+        const mergedEntry: EquipmentShiftEntry = existing
+          ? {
+              ...existing,
+              vehiclesCount: u.vehiclesCount,
+              soldCashM3: u.soldCashM3,
+              soldBankM3: u.soldBankM3,
+              soldFuelCardM3: u.soldFuelCardM3,
+              soldStatementM3: u.soldStatementM3,
+              realizationSource: 'shelf',
+              realizationSyncedAt: nowIso,
+            }
+          : {
+              id: `${u.isoDate}_${u.shiftKind === '00:00 - 08:00' ? '00-08' : u.shiftKind}`,
+              isoDate: u.isoDate,
+              shiftKind: u.shiftKind,
+              machinist: '',
+              filler: '',
+              ku1ReadingMin: null,
+              ku2ReadingMin: null,
+              ku3ReadingMin: null,
+              elecReading: null,
+              vehiclesCount: u.vehiclesCount,
+              soldCashM3: u.soldCashM3,
+              soldBankM3: u.soldBankM3,
+              soldFuelCardM3: u.soldFuelCardM3,
+              soldStatementM3: u.soldStatementM3,
+              uzgDirectM3: null,
+              realizationSource: 'shelf',
+              realizationSyncedAt: nowIso,
+            };
+        void persistSingleShift(mergedEntry, false).then((ok) => {
+          if (ok) showNotice('ok', `Обновлена реализация из Shelf за ${isoToRuDate(u.isoDate)}.`);
+        });
+        return;
+      }
+
       updateDoc((prev) => {
         const map = new Map<string, EquipmentShiftEntry>();
         for (const e of prev.entries) {
@@ -456,7 +601,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
       });
       showNotice('ok', `Обновлена реализация из Shelf по ${allowed.length} сменам.`);
     },
-    [canEditAllDays, showNotice, todayIso, updateDoc]
+    [canEditAllDays, doc, operatorWindow, persistSingleShift, showNotice, todayIso, updateDoc]
   );
 
   const handleUpdateSettings = useCallback(
@@ -485,6 +630,11 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
     showNotice('ok', 'Журнал очищен. Нажмите «+ Сутки» или «Импорт Excel / CSV» для начала работы.');
   }, [canEditAllDays, showNotice, updateDoc]);
 
+  const visibleTabs = useMemo(
+    () => EXCEL_SHEET_TABS.filter((t) => !t.managerOnly || canEditAllDays),
+    [canEditAllDays]
+  );
+
   if (!doc) {
     return (
       <div className="p-4 sm:p-6">
@@ -498,6 +648,37 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
   return (
     <div className="flex-1 flex flex-col min-h-0">
       <div className="flex-1 p-4 sm:p-6 space-y-3">
+        {conflictDoc && (
+          <div className="bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-[#121417] dark:text-[#F3F5F7]">
+              <AlertTriangle className="w-4 h-4 text-[#9A7B00] dark:text-[#E6C800] shrink-0" />
+              <span>
+                <strong>Конфликт версий:</strong> журнал был изменён с другого компьютера. Чтобы не
+                потерять чужие правки, загрузите свежую версию с сервера.
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void reloadFromServer()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md whitespace-nowrap"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Загрузить свежую версию
+              </button>
+              {canEditAllDays && (
+                <button
+                  type="button"
+                  onClick={() => void handleForceOverwriteConflict()}
+                  className="px-3 py-1.5 text-xs font-medium text-[#DC2626] dark:text-[#FCA5A5] bg-white dark:bg-[#1B1F24] border border-[#DC2626]/40 rounded-md hover:bg-[#FEF2F2] dark:hover:bg-[#2A1519] whitespace-nowrap"
+                >
+                  Перезаписать моими
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {notice && (
           <div
             className={`border rounded-lg px-4 py-2.5 text-xs font-medium ${
@@ -510,6 +691,21 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
           </div>
         )}
 
+        {activeSubView === 'journal' && handoffOpen && (
+          <ShiftHandoffPanel
+            doc={doc}
+            operatorWindow={operatorWindow}
+            userRole={userRole}
+            shelfConfigured={shelfConfigured}
+            onSaveShift={handleSaveHandoffShift}
+            onOpenFullShelfModal={(preset) => {
+              setShelfModalPreset(preset);
+              setShelfModalOpen(true);
+            }}
+            onClose={() => setHandoffOpen(false)}
+          />
+        )}
+
         {activeSubView === 'journal' && (
           <EquipmentGridView
             doc={doc}
@@ -519,7 +715,10 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
             shelfConfigured={shelfConfigured}
             userRole={userRole}
             todayIso={todayIso}
+            operatorWindow={operatorWindow}
             hasTodayEntries={hasTodayEntries}
+            handoffOpen={handoffOpen}
+            onToggleHandoff={() => setHandoffOpen((v) => !v)}
             onSelectMonth={setSelectedMonth}
             onUpdateEntry={handleUpdateEntry}
             onDeleteDay={handleDeleteDay}
@@ -558,7 +757,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
           />
         )}
 
-        {activeSubView === 'settings' && (
+        {activeSubView === 'settings' && canEditAllDays && (
           <EquipmentSettingsView
             doc={doc}
             shelfConfigured={shelfConfigured}
@@ -588,7 +787,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
         aria-label="Листы книги оборудования"
         className="sticky bottom-0 z-30 bg-[#ECEFF2] dark:bg-[#23282F] border-t border-[#D4DAE1] dark:border-[#3A414B] px-3 sm:px-4 pb-1.5 pt-0 flex items-start gap-1 overflow-x-auto shadow-[0_-2px_8px_rgba(18,20,23,0.06)] dark:shadow-[0_-2px_10px_rgba(0,0,0,0.35)]"
       >
-        {EXCEL_SHEET_TABS.map((tab) => {
+        {visibleTabs.map((tab) => {
           const isActive = activeSubView === tab.id;
           return (
             <button
@@ -615,6 +814,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
           shelfConfigured={shelfConfigured}
           userRole={userRole}
           todayIso={todayIso}
+          operatorWindow={operatorWindow}
           config={doc.settings.shelfConfig}
           entries={doc.entries}
           preset={shelfModalPreset}

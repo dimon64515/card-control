@@ -217,3 +217,13 @@ export interface ShelfRealizationParseResult {
   unmatchedLabels: string[];
   warnings: string[];
 }
+
+export interface OperatorEditWindow {
+  todayIso: string;
+  yesterdayIso: string;
+  tomorrowIso: string;
+  allowPrevNight: boolean;
+  prevNightUntilHour: number;
+  serverHour: number;
+}
+

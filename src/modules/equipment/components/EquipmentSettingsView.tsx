@@ -95,6 +95,8 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
   // Backups management state
   const [backups, setBackups] = useState<EquipmentBackupItem[]>([]);
   const [currentSizeBytes, setCurrentSizeBytes] = useState<number>(0);
+  const [externalBackupConfigured, setExternalBackupConfigured] = useState(false);
+  const [externalBackupAvailable, setExternalBackupAvailable] = useState(false);
   const [isLoadingBackups, setIsLoadingBackups] = useState(false);
   const [isCreatingBackup, setIsCreatingBackup] = useState(false);
   const [restoringFile, setRestoringFile] = useState<string | null>(null);
@@ -111,6 +113,8 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
       const res = await fetchEquipmentBackups();
       setBackups(res.backups);
       setCurrentSizeBytes(res.currentSizeBytes);
+      setExternalBackupConfigured(res.externalBackupConfigured);
+      setExternalBackupAvailable(res.externalBackupAvailable);
     } catch (err) {
       setBackupNotice({
         type: 'err',
@@ -356,7 +360,21 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
             <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA] mt-0.5">
               Журнал хранится на сервере в <span className="font-mono">data/equipment-journal.json</span>{' '}
               ({currentSizeBytes > 0 ? formatBytes(currentSizeBytes) : 'ещё не записан'}, лимит 20 МБ).
-              Копии складываются в <span className="font-mono">data/equipment-backups/</span>.
+              Копии складываются в <span className="font-mono">data/equipment-backups/</span>.{' '}
+              {externalBackupConfigured ? (
+                <span
+                  className={
+                    externalBackupAvailable
+                      ? 'text-[#2E8B3C] dark:text-[#46B958] font-medium'
+                      : 'text-[#DC2626] dark:text-[#F87171] font-medium'
+                  }
+                >
+                  · Внешнее зеркало (EXTERNAL_BACKUP_DIR):{' '}
+                  {externalBackupAvailable ? 'подключено' : 'папка недоступна'}
+                </span>
+              ) : (
+                <span>· Для копии на облако/флешку задайте EXTERNAL_BACKUP_DIR в .env</span>
+              )}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">

@@ -3,6 +3,7 @@ import { AlertTriangle, Check, CloudDownload, RefreshCw, X } from 'lucide-react'
 import {
   EquipmentShiftEntry,
   EquipmentShiftKind,
+  OperatorEditWindow,
   ParsedShelfShiftData,
   PaymentBucketKey,
   ShelfRealizationConfig,
@@ -22,6 +23,7 @@ interface ShelfRealizationModalProps {
   shelfConfigured: boolean;
   userRole: UserRole;
   todayIso: string;
+  operatorWindow: OperatorEditWindow;
   config: ShelfRealizationConfig;
   entries: EquipmentShiftEntry[];
   preset?: { isoDate: string; shiftKind?: EquipmentShiftKind } | null;
@@ -42,6 +44,7 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
   shelfConfigured,
   userRole,
   todayIso,
+  operatorWindow,
   config,
   entries,
   preset,
@@ -50,19 +53,21 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
   onApplyShifts,
 }) => {
   const isOperator = userRole === 'operator';
+  const operatorAllowsPresetPrevNight =
+    isOperator &&
+    operatorWindow.allowPrevNight &&
+    preset?.isoDate === operatorWindow.yesterdayIso &&
+    preset?.shiftKind === 'night';
+
   const defaultDate = isOperator
-    ? todayIso
-    : preset?.isoDate ||
-      entries[entries.length - 1]?.isoDate ||
-      todayIso;
+    ? operatorAllowsPresetPrevNight
+      ? operatorWindow.yesterdayIso
+      : todayIso
+    : preset?.isoDate || entries[entries.length - 1]?.isoDate || todayIso;
 
   const [dateBegin, setDateBegin] = useState(defaultDate);
   const [dateEnd, setDateEnd] = useState(
-    isOperator
-      ? todayIso
-      : preset?.shiftKind === 'night'
-        ? addDaysIso(defaultDate, 1)
-        : defaultDate
+    preset?.shiftKind === 'night' ? addDaysIso(defaultDate, 1) : defaultDate
   );
   const [timeBegin, setTimeBegin] = useState(
     preset?.shiftKind === 'day'
@@ -255,6 +260,62 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
                 <span className="font-mono">SHELF_LOGIN</span> /{' '}
                 <span className="font-mono">SHELF_PASSWORD</span>. Заполните их на ПК станции, чтобы
                 включить автоматическую загрузку реализации из Shelf.
+              </div>
+            )}
+
+            {isOperator && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-[#5B6470] dark:text-[#A7B0BA] font-medium">Быстрый выбор смены:</span>
+                {operatorWindow.allowPrevNight && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDateBegin(operatorWindow.yesterdayIso);
+                      setTimeBegin(config.nightStartTime || '20:00');
+                      setDateEnd(todayIso);
+                      setTimeEnd('07:59');
+                    }}
+                    className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
+                      dateBegin === operatorWindow.yesterdayIso
+                        ? 'bg-[#E6C800] text-[#121417] border-[#E6C800] font-semibold'
+                        : 'bg-white dark:bg-[#1B1F24] text-[#5B6470] dark:text-[#A7B0BA] border-[#BFC7D1] dark:border-[#3A414B]'
+                    }`}
+                  >
+                    Вчерашняя ночь ({isoToRuDate(operatorWindow.yesterdayIso)} 20:00 – {isoToRuDate(todayIso)} 07:59)
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDateBegin(todayIso);
+                    setTimeBegin(config.dayStartTime || '08:00');
+                    setDateEnd(todayIso);
+                    setTimeEnd('19:59');
+                  }}
+                  className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
+                    dateBegin === todayIso && dateEnd === todayIso
+                      ? 'bg-[#E6C800] text-[#121417] border-[#E6C800] font-semibold'
+                      : 'bg-white dark:bg-[#1B1F24] text-[#5B6470] dark:text-[#A7B0BA] border-[#BFC7D1] dark:border-[#3A414B]'
+                  }`}
+                >
+                  Сегодня день ({isoToRuDate(todayIso)})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDateBegin(todayIso);
+                    setTimeBegin(config.nightStartTime || '20:00');
+                    setDateEnd(addDaysIso(todayIso, 1));
+                    setTimeEnd('07:59');
+                  }}
+                  className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
+                    dateBegin === todayIso && dateEnd === addDaysIso(todayIso, 1)
+                      ? 'bg-[#E6C800] text-[#121417] border-[#E6C800] font-semibold'
+                      : 'bg-white dark:bg-[#1B1F24] text-[#5B6470] dark:text-[#A7B0BA] border-[#BFC7D1] dark:border-[#3A414B]'
+                  }`}
+                >
+                  Сегодня ночь ({isoToRuDate(todayIso)} 20:00 – завтра 07:59)
+                </button>
               </div>
             )}
 

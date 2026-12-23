@@ -1,8 +1,42 @@
-import { EquipmentBackupItem, EquipmentJournalDocument } from './types';
+import {
+  EquipmentBackupItem,
+  EquipmentJournalDocument,
+  EquipmentSettings,
+  EquipmentShiftEntry,
+  OperatorEditWindow,
+} from './types';
 import { createEmptyEquipmentJournal, DEFAULT_EQUIPMENT_SETTINGS } from './seedData';
 import { authFetch } from '../../lib/authClient';
 
 const LOCAL_STORAGE_KEY = 'limon_equipment_journal_v1';
+
+export function buildLocalOperatorWindow(now = new Date()): OperatorEditWindow {
+  const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+  const fmt = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const yest = new Date(now);
+  yest.setDate(yest.getDate() - 1);
+  const tom = new Date(now);
+  tom.setDate(tom.getDate() + 1);
+  const serverHour = now.getHours();
+  return {
+    todayIso: fmt(now),
+    yesterdayIso: fmt(yest),
+    tomorrowIso: fmt(tom),
+    allowPrevNight: serverHour < 10,
+    prevNightUntilHour: 10,
+    serverHour,
+  };
+}
+
+export function isShiftEditableByOperatorClient(
+  isoDate: string,
+  shiftKind: string,
+  win: OperatorEditWindow
+): boolean {
+  if (isoDate === win.todayIso) return true;
+  if (win.allowPrevNight && isoDate === win.yesterdayIso && shiftKind === 'night') return true;
+  return false;
+}
 
 export function mergeWithEquipmentDefaults(
   raw: Partial<EquipmentJournalDocument>
@@ -62,6 +96,8 @@ export async function loadEquipmentJournal(): Promise<{
   doc: EquipmentJournalDocument;
   storageMode: 'server' | 'browser' | 'empty';
   serverTodayIso?: string;
+  operatorWindow: OperatorEditWindow;
+  serverUpdatedAt?: string;
 }> {
   try {
     const res = await authFetch('/api/equipment/journal', {
@@ -70,14 +106,30 @@ export async function loadEquipmentJournal(): Promise<{
     });
     if (res.ok) {
       const json = await res.json();
+      const operatorWindow: OperatorEditWindow =
+        json?.operatorWindow && typeof json.operatorWindow.todayIso === 'string'
+          ? (json.operatorWindow as OperatorEditWindow)
+          : buildLocalOperatorWindow();
       const serverTodayIso =
-        typeof json?.serverTodayIso === 'string' ? json.serverTodayIso : undefined;
+        typeof json?.serverTodayIso === 'string' ? json.serverTodayIso : operatorWindow.todayIso;
+      const serverUpdatedAt = typeof json?.updatedAt === 'string' ? json.updatedAt : undefined;
       if (json?.exists && json?.data && Array.isArray(json.data.entries)) {
         const merged = mergeWithEquipmentDefaults(json.data);
         saveEquipmentToLocalStorage(merged);
-        return { doc: merged, storageMode: 'server', serverTodayIso };
+        return {
+          doc: merged,
+          storageMode: 'server',
+          serverTodayIso,
+          operatorWindow,
+          serverUpdatedAt: merged.updatedAt || serverUpdatedAt,
+        };
       }
-      return { doc: createEmptyEquipmentJournal(), storageMode: 'empty', serverTodayIso };
+      return {
+        doc: createEmptyEquipmentJournal(),
+        storageMode: 'empty',
+        serverTodayIso,
+        operatorWindow,
+      };
     }
   } catch {
     // Fall back to localStorage
@@ -85,49 +137,143 @@ export async function loadEquipmentJournal(): Promise<{
 
   const local = loadEquipmentFromLocalStorage();
   if (local) {
-    return { doc: local, storageMode: 'browser' };
+    return {
+      doc: local,
+      storageMode: 'browser',
+      operatorWindow: buildLocalOperatorWindow(),
+    };
   }
 
-  return { doc: createEmptyEquipmentJournal(), storageMode: 'empty' };
+  return {
+    doc: createEmptyEquipmentJournal(),
+    storageMode: 'empty',
+    operatorWindow: buildLocalOperatorWindow(),
+  };
+}
+
+export async function patchEquipmentShift(
+  entry: EquipmentShiftEntry,
+  defaultSettings?: EquipmentSettings
+): Promise<{
+  savedOnServer: boolean;
+  updatedAt?: string;
+  doc?: EquipmentJournalDocument;
+  operatorWindow?: OperatorEditWindow;
+  error?: string;
+  forbidden?: boolean;
+}> {
+  try {
+    const res = await authFetch('/api/equipment/shift', {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        entry,
+        createDayIfMissing: true,
+        defaultSettings,
+      }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (res.ok && json?.data) {
+      const merged = mergeWithEquipmentDefaults(json.data);
+      saveEquipmentToLocalStorage(merged);
+      return {
+        savedOnServer: true,
+        updatedAt: typeof json.updatedAt === 'string' ? json.updatedAt : merged.updatedAt,
+        doc: merged,
+        operatorWindow: json.operatorWindow as OperatorEditWindow | undefined,
+      };
+    }
+    return {
+      savedOnServer: false,
+      forbidden: res.status === 403 || res.status === 401,
+      error:
+        typeof json?.error === 'string'
+          ? json.error
+          : `Ошибка сохранения смены (HTTP ${res.status})`,
+    };
+  } catch {
+    return {
+      savedOnServer: false,
+      error: 'Нет связи с сервером. Изменения сохранены только локально в браузере.',
+    };
+  }
 }
 
 export async function persistEquipmentJournal(
   doc: EquipmentJournalDocument,
-  options?: { backupReason?: 'pre-import' }
-): Promise<{ savedOnServer: boolean; updatedAt: string; error?: string; forbidden?: boolean }> {
+  options?: {
+    backupReason?: 'pre-import';
+    expectedUpdatedAt?: string | null;
+    force?: boolean;
+  }
+): Promise<{
+  savedOnServer: boolean;
+  updatedAt: string;
+  error?: string;
+  forbidden?: boolean;
+  conflict?: boolean;
+  latestDoc?: EquipmentJournalDocument;
+  operatorWindow?: OperatorEditWindow;
+}> {
   const stamped: EquipmentJournalDocument = {
     ...doc,
     updatedAt: new Date().toISOString(),
   };
 
   try {
-    const qs = options?.backupReason
-      ? `?backupReason=${encodeURIComponent(options.backupReason)}`
-      : '';
+    const params = new URLSearchParams();
+    if (options?.backupReason) params.set('backupReason', options.backupReason);
+    if (options?.force) params.set('force', '1');
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (options?.expectedUpdatedAt && !options?.force) {
+      headers['X-Expected-Updated-At'] = options.expectedUpdatedAt;
+    }
+
     const res = await authFetch(`/api/equipment/journal${qs}`, {
       method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers,
       body: JSON.stringify(stamped),
     });
     if (res.ok) {
-      saveEquipmentToLocalStorage(stamped);
       const json = await res.json().catch(() => ({}));
+      const serverUpdatedAt =
+        typeof json.updatedAt === 'string' ? json.updatedAt : stamped.updatedAt;
+      saveEquipmentToLocalStorage({ ...stamped, updatedAt: serverUpdatedAt });
       return {
         savedOnServer: true,
-        updatedAt: typeof json.updatedAt === 'string' ? json.updatedAt : stamped.updatedAt,
+        updatedAt: serverUpdatedAt,
+        operatorWindow: json.operatorWindow as OperatorEditWindow | undefined,
       };
     }
     const errJson = await res.json().catch(() => ({}));
+    if (res.status === 409 && errJson?.conflict) {
+      return {
+        savedOnServer: false,
+        updatedAt: stamped.updatedAt,
+        conflict: true,
+        latestDoc: errJson.latestData ? mergeWithEquipmentDefaults(errJson.latestData) : undefined,
+        operatorWindow: errJson.operatorWindow as OperatorEditWindow | undefined,
+        error:
+          typeof errJson?.error === 'string'
+            ? errJson.error
+            : 'Журнал был обновлён с другого компьютера.',
+      };
+    }
     return {
       savedOnServer: false,
       updatedAt: stamped.updatedAt,
       forbidden: res.status === 403 || res.status === 401,
-      error: typeof errJson?.error === 'string' ? errJson.error : `Ошибка сохранения (HTTP ${res.status})`,
+      error:
+        typeof errJson?.error === 'string'
+          ? errJson.error
+          : `Ошибка сохранения (HTTP ${res.status})`,
     };
   } catch {
-    // Saved locally in browser as fallback when offline
     saveEquipmentToLocalStorage(stamped);
   }
 
@@ -137,6 +283,8 @@ export async function persistEquipmentJournal(
 export async function fetchEquipmentBackups(): Promise<{
   backups: EquipmentBackupItem[];
   currentSizeBytes: number;
+  externalBackupConfigured: boolean;
+  externalBackupAvailable: boolean;
 }> {
   const res = await authFetch('/api/equipment/backups', {
     method: 'GET',
@@ -150,6 +298,8 @@ export async function fetchEquipmentBackups(): Promise<{
   return {
     backups: Array.isArray(json.backups) ? json.backups : [],
     currentSizeBytes: typeof json.currentSizeBytes === 'number' ? json.currentSizeBytes : 0,
+    externalBackupConfigured: Boolean(json.externalBackupConfigured),
+    externalBackupAvailable: Boolean(json.externalBackupAvailable),
   };
 }
 

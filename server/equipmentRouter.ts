@@ -78,10 +78,71 @@ const TRACKED_SHIFT_FIELDS: { key: keyof RawShiftEntry; label: string; isMeter?:
   { key: 'uzgDirectM3', label: 'УЗГ м³' },
 ];
 
-export function getServerTodayIso(): string {
-  const now = new Date();
+export interface OperatorEditWindow {
+  todayIso: string;
+  yesterdayIso: string;
+  tomorrowIso: string;
+  allowPrevNight: boolean;
+  prevNightUntilHour: number;
+  serverHour: number;
+}
+
+const PREV_NIGHT_UNTIL_HOUR = 10;
+
+function formatLocalIsoDate(d: Date): string {
   const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+export function getServerTodayIso(): string {
+  return formatLocalIsoDate(new Date());
+}
+
+export function getOperatorEditWindow(now = new Date()): OperatorEditWindow {
+  const todayIso = formatLocalIsoDate(now);
+  const yest = new Date(now);
+  yest.setDate(yest.getDate() - 1);
+  const yesterdayIso = formatLocalIsoDate(yest);
+  const tom = new Date(now);
+  tom.setDate(tom.getDate() + 1);
+  const tomorrowIso = formatLocalIsoDate(tom);
+  const serverHour = now.getHours();
+  return {
+    todayIso,
+    yesterdayIso,
+    tomorrowIso,
+    allowPrevNight: serverHour < PREV_NIGHT_UNTIL_HOUR,
+    prevNightUntilHour: PREV_NIGHT_UNTIL_HOUR,
+    serverHour,
+  };
+}
+
+export function isShiftEditableByOperator(
+  isoDate: string,
+  shiftKind: string,
+  win: OperatorEditWindow
+): boolean {
+  if (isoDate === win.todayIso) return true;
+  if (win.allowPrevNight && isoDate === win.yesterdayIso && shiftKind === 'night') return true;
+  return false;
+}
+
+function getExternalBackupDir(): string | null {
+  const raw = (process.env.EXTERNAL_BACKUP_DIR || '').trim();
+  if (!raw) return null;
+  return path.resolve(raw);
+}
+
+export function readEquipmentJournalFromDisk(rootDir: string): Record<string, unknown> | null {
+  const journalFilePath = path.join(rootDir, 'data', 'equipment-journal.json');
+  if (!fs.existsSync(journalFilePath)) return null;
+  try {
+    const stat = fs.statSync(journalFilePath);
+    if (!stat.isFile() || stat.size > MAX_JOURNAL_JSON_BYTES) return null;
+    return JSON.parse(fs.readFileSync(journalFilePath, 'utf-8')) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
 }
 
 function isoToRu(iso: string): string {
@@ -140,10 +201,17 @@ function coreSettingsComparable(settings: unknown): string {
   });
 }
 
+function formatOperatorWindowRu(win: OperatorEditWindow): string {
+  if (win.allowPrevNight) {
+    return `${isoToRu(win.todayIso)} и ночную смену ${isoToRu(win.yesterdayIso)} (до ${win.prevNightUntilHour}:00)`;
+  }
+  return isoToRu(win.todayIso);
+}
+
 function validateOperatorJournalMutation(
   existingDoc: Record<string, unknown> | null,
   incomingDoc: Record<string, unknown>,
-  todayIso: string
+  win: OperatorEditWindow
 ): string | null {
   const existingEntries = Array.isArray(existingDoc?.entries)
     ? (existingDoc.entries as RawShiftEntry[])
@@ -176,23 +244,23 @@ function validateOperatorJournalMutation(
     if (e && typeof e.id === 'string') incomingById.set(e.id, e);
   }
 
-  // Verify no existing non-today entry was deleted or modified, and no existing today entry was deleted
+  // Verify no existing entry was deleted, and only allowed window entries were modified
   for (const [id, oldEntry] of existingById.entries()) {
     const newEntry = incomingById.get(id);
     if (!newEntry) {
       return `Оператор не может удалять смены из журнала (${isoToRu(oldEntry.isoDate)}).`;
     }
-    if (oldEntry.isoDate !== todayIso) {
+    if (!isShiftEditableByOperator(oldEntry.isoDate, oldEntry.shiftKind, win)) {
       if (normalizeEntryComparable(oldEntry) !== normalizeEntryComparable(newEntry)) {
-        return `Оператор может редактировать только сегодняшний день (${isoToRu(todayIso)}). Изменение за ${isoToRu(oldEntry.isoDate)} запрещено.`;
+        return `Оператор может редактировать только ${formatOperatorWindowRu(win)}. Изменение за ${isoToRu(oldEntry.isoDate)} (${shiftLabelRu(oldEntry.shiftKind)}) запрещено.`;
       }
     }
   }
 
-  // Verify no new entry for a non-today date was added
+  // Verify no new entry outside allowed window was added
   for (const [id, newEntry] of incomingById.entries()) {
-    if (!existingById.has(id) && newEntry.isoDate !== todayIso) {
-      return `Оператор может добавлять или редактировать смены только за сегодняшний день (${isoToRu(todayIso)}).`;
+    if (!existingById.has(id) && !isShiftEditableByOperator(newEntry.isoDate, newEntry.shiftKind, win)) {
+      return `Оператор может добавлять или редактировать только смены за ${formatOperatorWindowRu(win)}.`;
     }
   }
 
@@ -452,6 +520,19 @@ function createBackupFromDiskFile(
   fs.copyFileSync(journalFilePath, targetPath);
   pruneOldBackups(backupsDir, maxBackups);
 
+  // Optional mirror to external folder configured strictly via EXTERNAL_BACKUP_DIR in .env
+  const externalDir = getExternalBackupDir();
+  if (externalDir) {
+    try {
+      fs.mkdirSync(externalDir, { recursive: true });
+      const extTarget = path.join(externalDir, fileName);
+      fs.copyFileSync(journalFilePath, extTarget);
+      pruneOldBackups(externalDir, maxBackups);
+    } catch {
+      // Non-blocking: USB/network drive may be temporarily disconnected
+    }
+  }
+
   const stat = fs.statSync(targetPath);
   let shiftCount: number | null = null;
   try {
@@ -495,10 +576,11 @@ export function createEquipmentRouter(
   // Load saved local equipment journal JSON
   router.get('/journal', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
-    const serverTodayIso = getServerTodayIso();
+    const operatorWindow = getOperatorEditWindow();
+    const serverTodayIso = operatorWindow.todayIso;
     try {
       if (!fs.existsSync(journalFilePath)) {
-        res.status(200).json({ exists: false, data: null, serverTodayIso });
+        res.status(200).json({ exists: false, data: null, serverTodayIso, operatorWindow });
         return;
       }
       const stat = fs.statSync(journalFilePath);
@@ -510,8 +592,9 @@ export function createEquipmentRouter(
       const parsed = JSON.parse(raw);
       res.status(200).json({
         exists: true,
-        updatedAt: stat.mtime.toISOString(),
+        updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : stat.mtime.toISOString(),
         serverTodayIso,
+        operatorWindow,
         data: parsed,
       });
     } catch {
@@ -519,7 +602,233 @@ export function createEquipmentRouter(
     }
   });
 
-  // Save equipment journal JSON atomically to disk (+ RBAC enforcement + audit diff log + auto backups)
+  // Atomic single-shift upsert/patch (prevents lost updates between Operator and Manager PCs)
+  router.patch('/shift', (req: Request, res: Response) => {
+    if (!isSameOriginOrFetchHeader(req)) {
+      res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+      return;
+    }
+
+    const rawEntry = req.body?.entry;
+    if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+      res.status(400).json({ error: 'Некорректные данные смены.' });
+      return;
+    }
+
+    const isoDate = typeof rawEntry.isoDate === 'string' ? rawEntry.isoDate.trim() : '';
+    const shiftKind = typeof rawEntry.shiftKind === 'string' ? rawEntry.shiftKind.trim() : '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
+      res.status(400).json({ error: 'Некорректная дата смены (ожидается YYYY-MM-DD).' });
+      return;
+    }
+    if (shiftKind !== '00:00 - 08:00' && shiftKind !== 'day' && shiftKind !== 'night') {
+      res.status(400).json({ error: 'Некорректный тип смены.' });
+      return;
+    }
+
+    const actor = (req as AuthenticatedRequest).authUser!;
+    const operatorWindow = getOperatorEditWindow();
+    if (actor.role === 'operator' && !isShiftEditableByOperator(isoDate, shiftKind, operatorWindow)) {
+      res.status(403).json({
+        error: `Оператор может редактировать только ${formatOperatorWindowRu(operatorWindow)}. Изменение за ${isoToRu(isoDate)} (${shiftLabelRu(shiftKind)}) запрещено.`,
+      });
+      return;
+    }
+
+    const sanitizedNum = (v: unknown): number | null => {
+      if (v === null || v === undefined || v === '') return null;
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    };
+
+    const id =
+      typeof rawEntry.id === 'string' && rawEntry.id.trim()
+        ? rawEntry.id.trim().slice(0, 64)
+        : `${isoDate}_${shiftKind === '00:00 - 08:00' ? '00-08' : shiftKind}`;
+
+    const cleanEntry: RawShiftEntry = {
+      id,
+      isoDate,
+      shiftKind,
+      machinist: typeof rawEntry.machinist === 'string' ? rawEntry.machinist.trim().slice(0, 80) : '',
+      filler: typeof rawEntry.filler === 'string' ? rawEntry.filler.trim().slice(0, 80) : '',
+      ku1ReadingMin: sanitizedNum(rawEntry.ku1ReadingMin),
+      ku2ReadingMin: sanitizedNum(rawEntry.ku2ReadingMin),
+      ku3ReadingMin: sanitizedNum(rawEntry.ku3ReadingMin),
+      elecReading: sanitizedNum(rawEntry.elecReading),
+      vehiclesCount: sanitizedNum(rawEntry.vehiclesCount),
+      soldCashM3: sanitizedNum(rawEntry.soldCashM3),
+      soldBankM3: sanitizedNum(rawEntry.soldBankM3),
+      soldFuelCardM3: sanitizedNum(rawEntry.soldFuelCardM3),
+      soldStatementM3: sanitizedNum(rawEntry.soldStatementM3),
+      uzgDirectM3: sanitizedNum(rawEntry.uzgDirectM3),
+      realizationSource: rawEntry.realizationSource === 'shelf' ? 'shelf' : 'manual',
+      realizationSyncedAt:
+        typeof rawEntry.realizationSyncedAt === 'string'
+          ? rawEntry.realizationSyncedAt.slice(0, 40)
+          : undefined,
+    };
+
+    try {
+      fs.mkdirSync(dataDir, { recursive: true });
+      let existingDoc: Record<string, unknown> | null = null;
+      if (fs.existsSync(journalFilePath)) {
+        existingDoc = JSON.parse(fs.readFileSync(journalFilePath, 'utf-8')) as Record<
+          string,
+          unknown
+        >;
+      }
+
+      const baseDoc: Record<string, unknown> = existingDoc
+        ? { ...existingDoc }
+        : {
+            version: 1,
+            updatedAt: new Date().toISOString(),
+            baseline: null,
+            settings:
+              req.body?.defaultSettings && typeof req.body.defaultSettings === 'object'
+                ? req.body.defaultSettings
+                : {
+                    elecMultiplier: 200,
+                    dailyColNMode: 'excel_exact',
+                    imbalanceGreenMaxM3: -250,
+                    machinists: [],
+                    fillers: [],
+                  },
+            entries: [],
+          };
+
+      const oldEntries = Array.isArray(baseDoc.entries)
+        ? (baseDoc.entries as RawShiftEntry[])
+        : [];
+      const nextEntries = [...oldEntries];
+      const existingIdx = nextEntries.findIndex(
+        (e) => e.id === cleanEntry.id || (e.isoDate === isoDate && e.shiftKind === shiftKind)
+      );
+
+      if (existingIdx >= 0) {
+        nextEntries[existingIdx] = { ...nextEntries[existingIdx], ...cleanEntry };
+      } else {
+        // Ensure full day row structure exists (day + night, plus 00-08 on 1st of month)
+        const hasAnyForDate = nextEntries.some((e) => e.isoDate === isoDate);
+        if (!hasAnyForDate && req.body?.createDayIfMissing !== false) {
+          const kinds: string[] = isoDate.endsWith('-01')
+            ? ['00:00 - 08:00', 'day', 'night']
+            : ['day', 'night'];
+          for (const k of kinds) {
+            if (k === shiftKind) {
+              nextEntries.push(cleanEntry);
+            } else {
+              nextEntries.push({
+                id: `${isoDate}_${k === '00:00 - 08:00' ? '00-08' : k}`,
+                isoDate,
+                shiftKind: k,
+                machinist: '',
+                filler: '',
+                ku1ReadingMin: null,
+                ku2ReadingMin: null,
+                ku3ReadingMin: null,
+                elecReading: null,
+                vehiclesCount: null,
+                soldCashM3: null,
+                soldBankM3: null,
+                soldFuelCardM3: null,
+                soldStatementM3: null,
+                uzgDirectM3: null,
+                realizationSource: 'manual',
+              });
+            }
+          }
+        } else {
+          nextEntries.push(cleanEntry);
+        }
+      }
+
+      // Auto-register new names in settings lists if non-empty
+      const settingsObj =
+        baseDoc.settings && typeof baseDoc.settings === 'object'
+          ? { ...(baseDoc.settings as Record<string, unknown>) }
+          : {};
+      if (cleanEntry.machinist) {
+        const list = Array.isArray(settingsObj.machinists) ? [...(settingsObj.machinists as string[])] : [];
+        if (!list.includes(cleanEntry.machinist)) {
+          list.push(cleanEntry.machinist);
+          list.sort((a, b) => a.localeCompare(b, 'ru'));
+          settingsObj.machinists = list;
+        }
+      }
+      if (cleanEntry.filler) {
+        const list = Array.isArray(settingsObj.fillers) ? [...(settingsObj.fillers as string[])] : [];
+        if (!list.includes(cleanEntry.filler)) {
+          list.push(cleanEntry.filler);
+          list.sort((a, b) => a.localeCompare(b, 'ru'));
+          settingsObj.fillers = list;
+        }
+      }
+
+      const payload: Record<string, unknown> = {
+        ...baseDoc,
+        settings: settingsObj,
+        entries: nextEntries,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const backupCfg = extractBackupConfig(payload);
+      let backupCreated: string | null = null;
+      if (
+        fs.existsSync(journalFilePath) &&
+        backupCfg.enabled &&
+        shouldCreateAutoBackup(backupsDir, backupCfg.minIntervalMinutes)
+      ) {
+        const created = createBackupFromDiskFile(
+          journalFilePath,
+          backupsDir,
+          'auto',
+          backupCfg.maxBackups
+        );
+        backupCreated = created?.fileName ?? null;
+      }
+
+      const serialized = JSON.stringify(payload);
+      if (Buffer.byteLength(serialized, 'utf-8') > MAX_JOURNAL_JSON_BYTES) {
+        res.status(413).json({ error: 'Размер данных журнала превышает 20 МБ.' });
+        return;
+      }
+      const tmpPath = `${journalFilePath}.tmp`;
+      fs.writeFileSync(tmpPath, serialized, 'utf-8');
+      fs.renameSync(tmpPath, journalFilePath);
+
+      const diff = summarizeJournalDiff(existingDoc, payload, false);
+      if (diff) {
+        activityLog.append({
+          userId: actor.id,
+          username: actor.username,
+          displayName: actor.displayName,
+          role: actor.role,
+          module: 'equipment',
+          action: diff.action,
+          summary: diff.summary,
+          details: diff.details,
+          ip: getClientIp(req),
+        });
+      }
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json({
+        ok: true,
+        updatedAt: payload.updatedAt,
+        entry: cleanEntry,
+        data: payload,
+        backupCreated,
+        serverTodayIso: operatorWindow.todayIso,
+        operatorWindow,
+      });
+    } catch {
+      res.status(500).json({ error: 'Не удалось сохранить смену на диск.' });
+    }
+  });
+
+  // Save equipment journal JSON atomically to disk (+ RBAC enforcement + conflict check + audit diff log + auto backups)
   router.put('/journal', (req: Request, res: Response) => {
     if (!isSameOriginOrFetchHeader(req)) {
       res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
@@ -534,7 +843,13 @@ export function createEquipmentRouter(
     const actor = (req as AuthenticatedRequest).authUser!;
     const forceReason =
       req.query.backupReason === 'pre-import' ? ('pre-import' as const) : null;
-    const todayIso = getServerTodayIso();
+    const forceOverwrite = req.query.force === '1' && actor.role !== 'operator';
+    const expectedUpdatedAt =
+      typeof req.headers['x-expected-updated-at'] === 'string'
+        ? req.headers['x-expected-updated-at'].trim()
+        : '';
+    const operatorWindow = getOperatorEditWindow();
+    const todayIso = operatorWindow.todayIso;
 
     if (actor.role === 'operator' && forceReason === 'pre-import') {
       res.status(403).json({
@@ -555,9 +870,31 @@ export function createEquipmentRouter(
       }
     }
 
-    // Strict server-side RBAC: Operator may ONLY edit/add today's shifts
+    // Optimistic concurrency check: prevent silent overwrite when two PCs edit simultaneously
+    const existingUpdatedAt =
+      typeof existingDoc?.updatedAt === 'string' ? existingDoc.updatedAt : '';
+    if (
+      expectedUpdatedAt &&
+      existingUpdatedAt &&
+      existingUpdatedAt !== expectedUpdatedAt &&
+      !forceOverwrite &&
+      forceReason !== 'pre-import'
+    ) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(409).json({
+        error: 'Журнал был обновлён с другого компьютера. Загрузите свежую версию перед сохранением.',
+        conflict: true,
+        latestUpdatedAt: existingUpdatedAt,
+        latestData: existingDoc,
+        serverTodayIso: todayIso,
+        operatorWindow,
+      });
+      return;
+    }
+
+    // Strict server-side RBAC: Operator may ONLY edit/add shifts in the allowed edit window
     if (actor.role === 'operator') {
-      const violation = validateOperatorJournalMutation(existingDoc, req.body, todayIso);
+      const violation = validateOperatorJournalMutation(existingDoc, req.body, operatorWindow);
       if (violation) {
         res.status(403).json({ error: violation });
         return;
@@ -627,6 +964,7 @@ export function createEquipmentRouter(
         updatedAt: payload.updatedAt,
         backupCreated,
         serverTodayIso: todayIso,
+        operatorWindow,
       });
     } catch {
       res.status(500).json({ error: 'Не удалось сохранить журнал оборудования на диск.' });
@@ -642,7 +980,21 @@ export function createEquipmentRouter(
       if (fs.existsSync(journalFilePath)) {
         currentSizeBytes = fs.statSync(journalFilePath).size;
       }
-      res.status(200).json({ backups, currentSizeBytes });
+      const externalDir = getExternalBackupDir();
+      let externalBackupAvailable = false;
+      if (externalDir) {
+        try {
+          externalBackupAvailable = fs.existsSync(externalDir) && fs.statSync(externalDir).isDirectory();
+        } catch {
+          externalBackupAvailable = false;
+        }
+      }
+      res.status(200).json({
+        backups,
+        currentSizeBytes,
+        externalBackupConfigured: Boolean(externalDir),
+        externalBackupAvailable,
+      });
     } catch {
       res.status(500).json({ error: 'Не удалось получить список резервных копий.' });
     }
@@ -849,7 +1201,7 @@ export function createEquipmentRouter(
     }
   );
 
-  // Download realization/shift CSV report from Shelf (Operators restricted to today only)
+  // Download realization/shift CSV report from Shelf (Operators restricted to today + yesterday night until 10:00)
   router.post('/shelf/realization', async (req: Request, res: Response) => {
     if (!isSameOriginOrFetchHeader(req)) {
       res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
@@ -857,7 +1209,7 @@ export function createEquipmentRouter(
     }
 
     const actor = (req as AuthenticatedRequest).authUser!;
-    const todayIso = getServerTodayIso();
+    const win = getOperatorEditWindow();
 
     let baseUrl: string;
     let params;
@@ -871,14 +1223,21 @@ export function createEquipmentRouter(
       return;
     }
 
-    if (
-      actor.role === 'operator' &&
-      (params.dateBegin !== todayIso || params.dateEnd !== todayIso)
-    ) {
-      res.status(403).json({
-        error: `Оператор может выгружать реализацию из Shelf только за сегодняшний день (${isoToRu(todayIso)}).`,
-      });
-      return;
+    if (actor.role === 'operator') {
+      const isToday = params.dateBegin === win.todayIso && params.dateEnd === win.todayIso;
+      const isTodayNight =
+        params.dateBegin === win.todayIso && params.dateEnd === win.tomorrowIso;
+      const isPrevNight =
+        win.allowPrevNight &&
+        params.dateBegin === win.yesterdayIso &&
+        (params.dateEnd === win.todayIso || params.dateEnd === win.yesterdayIso);
+
+      if (!isToday && !isTodayNight && !isPrevNight) {
+        res.status(403).json({
+          error: `Оператор может выгружать реализацию из Shelf только за ${formatOperatorWindowRu(win)}.`,
+        });
+        return;
+      }
     }
 
     try {

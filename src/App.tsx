@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
+  ClipboardList,
   Clock,
   CreditCard,
   FileSpreadsheet,
@@ -10,6 +11,7 @@ import {
   Layers,
   LayoutDashboard,
   ListChecks,
+  Lock,
   LogIn,
   LogOut,
   Menu,
@@ -74,6 +76,7 @@ import { InspectorDrawer } from './components/InspectorDrawer';
 import { AuthGateView } from './components/AuthGateView';
 import { UsersRolesView } from './components/UsersRolesView';
 import { ActivityLogView } from './components/ActivityLogView';
+import { ShiftDigestView } from './components/ShiftDigestView';
 import { EquipmentModule } from './modules/equipment/EquipmentModule';
 import { EquipmentShiftEntry, EquipmentSubView } from './modules/equipment/types';
 import { shiftKindLabel } from './modules/equipment/formulaEngine';
@@ -86,8 +89,15 @@ import {
   fetchAuthStatus,
   logoutSession,
   recordActivityEvent,
+  restoreSession,
   setUnauthorizedHandler,
 } from './lib/authClient';
+import {
+  CardsAuditServerState,
+  loadCardsStateFromServer,
+  saveCardsStateToServer,
+  triggerServerCardsSync,
+} from './lib/cardsApi';
 
 const PRELOADED_CSV_URL = '/assets/aistudio/ReportDocumentDiscard-20261222094403_f6de4f8f.csv';
 const PRELOADED_CSV_NAME = 'ReportDocumentDiscard-20261222094403.csv';
@@ -135,7 +145,9 @@ export default function App() {
   const [pwError, setPwError] = useState<string | null>(null);
   const [pwSuccess, setPwSuccess] = useState<string | null>(null);
 
-  const [activeModule, setActiveModule] = useState<'audit' | 'equipment' | 'admin'>('equipment');
+  const [activeModule, setActiveModule] = useState<'digest' | 'audit' | 'equipment' | 'admin'>(
+    'equipment'
+  );
   const [adminSubView, setAdminSubView] = useState<'activity' | 'users'>('activity');
   const [equipmentSubView, setEquipmentSubView] = useState<EquipmentSubView>('journal');
   const [equipmentEntries, setEquipmentEntries] = useState<EquipmentShiftEntry[]>([]);
@@ -163,6 +175,7 @@ export default function App() {
 
   const [shelfStatus, setShelfStatus] = useState<ShelfServerStatus | null>(null);
   const [shelfSync, setShelfSync] = useState<ShelfSyncSettings>(() => loadShelfSyncSettings());
+  const [telegramDigestEnabled, setTelegramDigestEnabled] = useState(false);
   const [isSyncingShelf, setIsSyncingShelf] = useState(false);
   const [isSyncingTimesheet, setIsSyncingTimesheet] = useState(false);
 
@@ -170,7 +183,9 @@ export default function App() {
   const quickCsvInputRef = useRef<HTMLInputElement>(null);
   const quickXlsmInputRef = useRef<HTMLInputElement>(null);
   const syncInFlightRef = useRef(false);
-  const lastShiftSlotRef = useRef<string | null>(null);
+  const serverCardsHydratedRef = useRef(false);
+  const skipNextServerCardsSaveRef = useRef(false);
+  const cardsSaveTimerRef = useRef<number | null>(null);
   const sidebarHoverTimerRef = useRef<number | null>(null);
   const rulesRef = useRef(rules);
   rulesRef.current = rules;
@@ -199,8 +214,10 @@ export default function App() {
   }, []);
 
   const resetToOperatorMode = useCallback(() => {
+    serverCardsHydratedRef.current = false;
     setCurrentUser(DEFAULT_OPERATOR_USER);
     setActiveModule('equipment');
+    setEquipmentSubView('journal');
     setAdminSubView('activity');
     setPwModalOpen(false);
     setMobileNavOpen(false);
@@ -208,11 +225,19 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     setUnauthorizedHandler(() => {
       resetToOperatorMode();
     });
     void checkAuthBootstrapStatus();
+    void (async () => {
+      const restored = await restoreSession();
+      if (!cancelled && restored) {
+        setCurrentUser(restored);
+      }
+    })();
     return () => {
+      cancelled = true;
       setUnauthorizedHandler(null);
     };
   }, [checkAuthBootstrapStatus, resetToOperatorMode]);
@@ -221,10 +246,67 @@ export default function App() {
     if (currentUser.role !== 'admin' && activeModule === 'admin' && adminSubView === 'users') {
       setAdminSubView('activity');
     }
-    if (!canAccessCards && activeModule === 'audit') {
+    if (!canAccessCards && (activeModule === 'audit' || activeModule === 'digest')) {
       setActiveModule('equipment');
     }
-  }, [currentUser.role, canAccessCards, activeModule, adminSubView]);
+    if (currentUser.role === 'operator' && equipmentSubView === 'settings') {
+      setEquipmentSubView('journal');
+    }
+  }, [currentUser.role, canAccessCards, activeModule, adminSubView, equipmentSubView]);
+
+  const applyServerCardsState = useCallback((srv: CardsAuditServerState) => {
+    skipNextServerCardsSaveRef.current = true;
+    setRules(srv.rules);
+    saveAuditRules(srv.rules);
+    setCardProfiles(srv.cardProfiles);
+    saveCardProfiles(srv.cardProfiles);
+    setShelfSync(srv.shelfSync);
+    saveShelfSyncSettings(srv.shelfSync);
+    setReports(srv.reports);
+    saveStoredReports(srv.reports);
+    setActiveReportId(srv.activeReportId);
+    saveActiveReportId(srv.activeReportId);
+    setTelegramDigestEnabled(Boolean(srv.telegramDigestEnabled));
+  }, []);
+
+  // Debounced persistence of Cards Audit state to shared server disk store (Manager / Admin)
+  useEffect(() => {
+    if (!canAccessCards || !serverCardsHydratedRef.current) return;
+    if (skipNextServerCardsSaveRef.current) {
+      skipNextServerCardsSaveRef.current = false;
+      return;
+    }
+    if (cardsSaveTimerRef.current !== null) {
+      window.clearTimeout(cardsSaveTimerRef.current);
+    }
+    cardsSaveTimerRef.current = window.setTimeout(() => {
+      cardsSaveTimerRef.current = null;
+      void saveCardsStateToServer({
+        rules,
+        cardProfiles,
+        shelfSync,
+        reports,
+        activeReportId,
+        telegramDigestEnabled,
+      }).catch(() => {
+        // Non-blocking: localStorage fallback cache already holds changes
+      });
+    }, 600);
+    return () => {
+      if (cardsSaveTimerRef.current !== null) {
+        window.clearTimeout(cardsSaveTimerRef.current);
+        cardsSaveTimerRef.current = null;
+      }
+    };
+  }, [
+    canAccessCards,
+    rules,
+    cardProfiles,
+    shelfSync,
+    reports,
+    activeReportId,
+    telegramDigestEnabled,
+  ]);
 
   // Automatically load Equipment Journal shifts so Cards Audit pulls surnames immediately
   useEffect(() => {
@@ -286,6 +368,16 @@ export default function App() {
   const handleUpdateShelfSync = useCallback((next: ShelfSyncSettings) => {
     setShelfSync(next);
     saveShelfSyncSettings(next);
+    if (canAccessCards && serverCardsHydratedRef.current) {
+      void saveCardsStateToServer({ shelfSync: next }).catch(() => {
+        // Handled by debounced fallback
+      });
+    }
+  }, [canAccessCards]);
+
+  const handleToggleTelegramDigest = useCallback(async (enabled: boolean) => {
+    setTelegramDigestEnabled(enabled);
+    await saveCardsStateToServer({ telegramDigestEnabled: enabled });
   }, []);
 
   const handleSyncLocalTimesheet = useCallback(
@@ -317,7 +409,7 @@ export default function App() {
   );
 
   const handleSyncShelf = useCallback(
-    async (options?: { silent?: boolean; switchToOverview?: boolean }) => {
+    async (options?: { silent?: boolean; switchToOverview?: boolean; rethrow?: boolean }) => {
       if (syncInFlightRef.current) return;
       syncInFlightRef.current = true;
       setIsSyncingShelf(true);
@@ -325,6 +417,43 @@ export default function App() {
 
       try {
         const currentSync = shelfSyncRef.current;
+
+        // Prefer server-side atomic Shelf sync so report is immediately shared across all LAN PCs
+        if (canAccessCards) {
+          try {
+            await saveCardsStateToServer({ shelfSync: currentSync });
+            const synced = await triggerServerCardsSync();
+            applyServerCardsState(synced.state);
+            if (options?.switchToOverview) {
+              setActiveView('overview');
+            }
+            const latestStatus = await fetchShelfStatus();
+            if (latestStatus) setShelfStatus(latestStatus);
+            if (
+              currentSync.autoReloadTimesheet &&
+              (latestStatus?.timesheetExists || shelfStatusRef.current?.timesheetExists)
+            ) {
+              await handleSyncLocalTimesheet(true);
+            }
+            if (!options?.silent) {
+              notifySuccess(
+                `Обновлено из Shelf («${synced.fileName || 'отчёт'}»): ${formatInt(synced.receiptsCount ?? 0)} чеков.`
+              );
+            }
+            return;
+          } catch (serverErr) {
+            if (!options?.silent) {
+              setUploadError(
+                serverErr instanceof Error
+                  ? serverErr.message
+                  : 'Ошибка серверной выгрузки из Shelf.'
+              );
+            }
+            if (options?.rethrow) throw serverErr;
+            return;
+          }
+        }
+
         const range = resolveShelfDateRange(currentSync);
         const { buffer, fileName } = await fetchShelfReportFromServer(range);
         const dataset = parseShelfCsvArrayBuffer(buffer, fileName);
@@ -359,7 +488,6 @@ export default function App() {
         setShelfSync(nextSyncState);
         saveShelfSyncSettings(nextSyncState);
 
-        // Refresh server status and optional local XLSM
         const latestStatus = await fetchShelfStatus();
         if (latestStatus) setShelfStatus(latestStatus);
         if (
@@ -380,15 +508,16 @@ export default function App() {
             err instanceof Error ? err.message : 'Ошибка автоматической загрузки из Shelf.'
           );
         }
+        if (options?.rethrow) throw err;
       } finally {
         syncInFlightRef.current = false;
         setIsSyncingShelf(false);
       }
     },
-    [handleSyncLocalTimesheet, notifySuccess]
+    [applyServerCardsState, canAccessCards, handleSyncLocalTimesheet, notifySuccess]
   );
 
-  // Check Shelf server status + (for Manager/Admin) preload sample CSV or auto-pull from Shelf
+  // Check Shelf server status + (for Manager/Admin) hydrate shared Cards state from server disk
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -402,8 +531,49 @@ export default function App() {
       }
 
       if (!canAccessCards) {
+        serverCardsHydratedRef.current = false;
         if (!cancelled) setIsInitializing(false);
         return;
+      }
+
+      // 1. Load shared server state (data/cards-audit.json)
+      try {
+        const srvRes = await loadCardsStateFromServer();
+        if (cancelled) return;
+        if (srvRes.exists) {
+          applyServerCardsState(srvRes.state);
+          serverCardsHydratedRef.current = true;
+          if (srvRes.state.reports.length > 0) {
+            setIsInitializing(false);
+            return;
+          }
+        } else {
+          // One-time seamless migration of existing browser-local Cards data to server disk
+          const localReports = loadStoredReports();
+          const localRules = loadAuditRules();
+          const localProfiles = loadCardProfiles();
+          const localSync = loadShelfSyncSettings();
+          const localActiveId = loadActiveReportId();
+          serverCardsHydratedRef.current = true;
+          if (
+            localReports.length > 0 ||
+            Object.keys(localProfiles).length > 0
+          ) {
+            void saveCardsStateToServer({
+              rules: localRules,
+              cardProfiles: localProfiles,
+              shelfSync: localSync,
+              reports: localReports,
+              activeReportId: localActiveId,
+            }).catch(() => {
+              // Non-blocking migration
+            });
+            setIsInitializing(false);
+            return;
+          }
+        }
+      } catch {
+        serverCardsHydratedRef.current = true;
       }
 
       if (loadStoredReports().length > 0) {
@@ -453,37 +623,25 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [canAccessCards, handleSyncLocalTimesheet, handleSyncShelf]);
+  }, [applyServerCardsState, canAccessCards, handleSyncLocalTimesheet, handleSyncShelf]);
 
-  // Scheduled automatic Shelf refresh (Manager / Admin only)
+  // Lightweight background refresh from server store so open browser tabs receive server-scheduled Shelf syncs
   useEffect(() => {
     if (!canAccessCards || !shelfStatus?.configured || shelfSync.schedule === 'off') return;
-
-    if (shelfSync.schedule === '15m' || shelfSync.schedule === '60m') {
-      const intervalMs = shelfSync.schedule === '15m' ? 15 * 60 * 1000 : 60 * 60 * 1000;
-      const timer = window.setInterval(() => {
-        void handleSyncShelf({ silent: true });
-      }, intervalMs);
-      return () => window.clearInterval(timer);
-    }
-
-    // Shift-boundary mode: auto-pull at 08:05 and 20:05 local time
-    const shiftTimer = window.setInterval(() => {
-      const now = new Date();
-      const h = now.getHours();
-      const m = now.getMinutes();
-      const isMorningSlot = h === 8 && m >= 5 && m <= 14;
-      const isEveningSlot = h === 20 && m >= 5 && m <= 14;
-      if (!isMorningSlot && !isEveningSlot) return;
-
-      const dateKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}_${isMorningSlot ? 'day' : 'night'}`;
-      if (lastShiftSlotRef.current === dateKey) return;
-      lastShiftSlotRef.current = dateKey;
-      void handleSyncShelf({ silent: true });
-    }, 60_000);
-
-    return () => window.clearInterval(shiftTimer);
-  }, [canAccessCards, shelfStatus?.configured, shelfSync.schedule, handleSyncShelf]);
+    const timer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const srvRes = await loadCardsStateFromServer();
+          if (srvRes.exists && srvRes.state.reports.length > 0) {
+            applyServerCardsState(srvRes.state);
+          }
+        } catch {
+          // Non-blocking poll
+        }
+      })();
+    }, 3 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [applyServerCardsState, canAccessCards, shelfStatus?.configured, shelfSync.schedule]);
 
   const activeReport = useMemo(() => {
     if (reports.length === 0) return null;
@@ -878,7 +1036,7 @@ export default function App() {
     [rules.dayStartTime, rules.nightStartTime]
   );
 
-  const equipmentNavItems: {
+  const allEquipmentNavItems: {
     id: EquipmentSubView;
     label: string;
     icon: typeof Table2;
@@ -896,6 +1054,11 @@ export default function App() {
     { id: 'analytics', label: 'Сводка и графики', icon: BarChart3 },
     { id: 'settings', label: 'Служебные параметры', icon: Settings2 },
   ];
+
+  const equipmentNavItems =
+    currentUser.role === 'operator'
+      ? allEquipmentNavItems.filter((item) => item.id !== 'settings')
+      : allEquipmentNavItems;
 
   const clearSidebarHoverTimer = useCallback(() => {
     if (sidebarHoverTimerRef.current !== null) {
@@ -1066,6 +1229,22 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
+                  setActiveModule('digest');
+                  setMobileNavOpen(false);
+                }}
+                title="Сводка за смену"
+                aria-label="Сводка за смену"
+                className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
+                  activeModule === 'digest'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                }`}
+              >
+                <ClipboardList className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
                   setActiveModule('audit');
                   setMobileNavOpen(false);
                 }}
@@ -1097,37 +1276,54 @@ export default function App() {
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
+            <div className="space-y-1.5">
               <button
                 type="button"
                 onClick={() => {
-                  setActiveModule('audit');
+                  setActiveModule('digest');
                   setMobileNavOpen(false);
                 }}
-                className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                  activeModule === 'audit'
+                className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  activeModule === 'digest'
                     ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                    : 'bg-[#ECEFF2] dark:bg-[#121417] text-[#121417] dark:text-[#F3F5F7] hover:bg-[#E2E6EC] dark:hover:bg-[#1F242B]'
                 }`}
               >
-                <CreditCard className="w-3.5 h-3.5 shrink-0" />
-                Карты
+                <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+                Сводка за смену
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveModule('equipment');
-                  setMobileNavOpen(false);
-                }}
-                className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                  activeModule === 'equipment'
-                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-                }`}
-              >
-                <Gauge className="w-3.5 h-3.5 shrink-0" />
-                Оборудование
-              </button>
+              <div className="grid grid-cols-2 gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveModule('audit');
+                    setMobileNavOpen(false);
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    activeModule === 'audit'
+                      ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                  }`}
+                >
+                  <CreditCard className="w-3.5 h-3.5 shrink-0" />
+                  Карты
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveModule('equipment');
+                    setMobileNavOpen(false);
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    activeModule === 'equipment'
+                      ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                  }`}
+                >
+                  <Gauge className="w-3.5 h-3.5 shrink-0" />
+                  Оборудование
+                </button>
+              </div>
             </div>
           )
         ) : isCompact ? (
@@ -1164,7 +1360,7 @@ export default function App() {
           isCompact ? 'px-2 py-3 space-y-1.5 flex flex-col items-center' : 'px-3 py-4 space-y-1'
         }`}
       >
-        {!canAccessCards || activeModule !== 'audit'
+        {!canAccessCards || (activeModule !== 'audit' && activeModule !== 'digest')
           ? equipmentNavItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeModule === 'equipment' && equipmentSubView === item.id;
@@ -1534,7 +1730,7 @@ export default function App() {
                     Оператор
                   </div>
                   <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] truncate">
-                    Режим по умолчанию (сегодня)
+                    Сегодня + ночь до 10:00
                   </div>
                 </div>
               </div>
@@ -1697,28 +1893,34 @@ export default function App() {
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0 whitespace-nowrap">
               <span className="hidden sm:inline text-[#5B6470] dark:text-[#A7B0BA]">
-                {activeModule === 'audit'
-                  ? 'Контроль карт'
-                  : activeModule === 'equipment'
-                    ? 'Показатели оборудования'
-                    : 'Контроль и доступ'}
+                {activeModule === 'digest'
+                  ? 'Оперативный контроль'
+                  : activeModule === 'audit'
+                    ? 'Контроль карт'
+                    : activeModule === 'equipment'
+                      ? 'Показатели оборудования'
+                      : 'Контроль и доступ'}
               </span>
               <span className="hidden sm:inline text-[#BFC7D1] dark:text-[#3A414B]">/</span>
               <h1 className="font-semibold text-[#121417] dark:text-[#F3F5F7] truncate">
-                {activeModule === 'audit'
-                  ? VIEW_TITLES[activeView]
-                  : activeModule === 'equipment'
-                    ? EQUIPMENT_VIEW_TITLES[equipmentSubView]
-                    : adminSubView === 'users'
-                      ? 'Пользователи и роли'
-                      : 'Журнал действий'}
+                {activeModule === 'digest'
+                  ? 'Сводка за смену'
+                  : activeModule === 'audit'
+                    ? VIEW_TITLES[activeView]
+                    : activeModule === 'equipment'
+                      ? EQUIPMENT_VIEW_TITLES[equipmentSubView]
+                      : adminSubView === 'users'
+                        ? 'Пользователи и роли'
+                        : 'Журнал действий'}
               </h1>
             </div>
           </div>
 
           {/* Zone 2: Active Period Metadata (clean unboxed text or report selector) */}
           <div className="hidden md:flex items-center gap-2 text-xs text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap">
-            {activeModule === 'audit' ? (
+            {activeModule === 'digest' ? (
+              <span>Оборудование + Дисконтные карты</span>
+            ) : activeModule === 'audit' ? (
               activeReport && (
                 <>
                   {reports.length > 1 ? (
@@ -1764,9 +1966,30 @@ export default function App() {
             )}
           </div>
 
-          {/* Zone 3: 1 Primary Action Button */}
-          <div className="shrink-0">
-            {activeModule === 'admin' ? (
+          {/* Zone 3: Primary Action + Quick Operator Lock (for Manager/Admin) */}
+          <div className="flex items-center gap-2 shrink-0">
+            {!currentUser.isDefaultOperator && (
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                title="Заблокировать станцию и вернуться в режим Оператора"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">В режим Оператора</span>
+              </button>
+            )}
+
+            {activeModule === 'digest' ? (
+              <button
+                type="button"
+                onClick={() => setActiveModule('equipment')}
+                className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Table2 className="w-3.5 h-3.5" />
+                К журналу
+              </button>
+            ) : activeModule === 'admin' ? (
               <button
                 type="button"
                 onClick={() => setActiveModule('equipment')}
@@ -1848,6 +2071,26 @@ export default function App() {
             ) : (
               <ActivityLogView key={currentUser.id} />
             )
+          ) : activeModule === 'digest' && canAccessCards ? (
+            <ShiftDigestView
+              shelfConfigured={Boolean(shelfStatus?.configured)}
+              isSyncingShelf={isSyncingShelf}
+              onSyncShelfNow={() => handleSyncShelf({ silent: true, rethrow: true })}
+              onToggleTelegramDigest={handleToggleTelegramDigest}
+              onOpenEquipmentJournal={() => {
+                setActiveModule('equipment');
+                setEquipmentSubView('journal');
+              }}
+              onOpenCardsOverview={() => {
+                setActiveModule('audit');
+                setActiveView('overview');
+              }}
+              onInspectCard={(cardNumber) => {
+                setActiveModule('audit');
+                setActiveView('cards');
+                setInspectorTarget({ type: 'card', cardNumber });
+              }}
+            />
           ) : !canAccessCards || activeModule === 'equipment' ? (
             <EquipmentModule
               activeSubView={equipmentSubView}
@@ -2077,6 +2320,9 @@ export default function App() {
             setCurrentUser(user);
             setNeedsBootstrap(false);
             setLoginModalOpen(false);
+            if (user.role === 'admin' || user.role === 'manager') {
+              setActiveModule('digest');
+            }
           }}
         />
       )}

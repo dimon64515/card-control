@@ -17,6 +17,9 @@ import {
 import { createEquipmentRouter } from './server/equipmentRouter.ts';
 import { AuthStore } from './server/authStore.ts';
 import { ActivityLogStore } from './server/activityLog.ts';
+import { CardsAuditStore } from './server/cardsStore.ts';
+import { createCardsAndDigestRouter } from './server/cardsRouter.ts';
+import { startStationBackgroundScheduler } from './server/stationScheduler.ts';
 import {
   AuthenticatedRequest,
   createAuthAndAdminRouter,
@@ -45,16 +48,23 @@ async function createApp() {
 
   const authStore = new AuthStore(ROOT_DIR);
   const activityLog = new ActivityLogStore(ROOT_DIR);
+  const cardsStore = new CardsAuditStore(ROOT_DIR);
   const { resolveActorOrOperator, requireRole } = createAuthMiddleware(authStore);
 
   // Mount isolated Equipment Production Metrics module router before the 64kb parser
   // so multi-year JSON journals (up to 20 MB) save cleanly to disk.
   app.use('/api/equipment', createEquipmentRouter(ROOT_DIR, authStore, activityLog));
 
+  // Mount shared Cards Audit state & Shift Digest router before the 64kb parser (up to 25 MB)
+  app.use('/api', createCardsAndDigestRouter(ROOT_DIR, authStore, activityLog, cardsStore));
+
   app.use(express.json({ limit: '64kb' }));
 
   // Auth, RBAC users management, and activity audit log routes
   app.use('/api', createAuthAndAdminRouter(authStore, activityLog));
+
+  // Start server-side background scheduler (Shelf auto-sync + optional Telegram shift digest)
+  startStationBackgroundScheduler(ROOT_DIR, cardsStore, activityLog);
 
   // Status endpoint — used by CLI health probe and UI; never returns credentials, cookies, or full filesystem paths
   app.get('/api/shelf/status', (_req: Request, res: Response) => {
