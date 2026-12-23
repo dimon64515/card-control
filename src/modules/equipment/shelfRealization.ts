@@ -360,9 +360,9 @@ export function parseShelfRealizationCsv(
 }
 
 export async function discoverShelfReportsFromServer(): Promise<ShelfReportsDiscovery> {
-  const res = await fetch('/api/equipment/shelf/reports', {
+  const { authFetch } = await import('../../lib/authClient');
+  const res = await authFetch('/api/equipment/shelf/reports', {
     method: 'GET',
-    headers: { 'X-Requested-With': 'fetch' },
     cache: 'no-store',
   });
   const json = await res.json().catch(() => ({}));
@@ -385,11 +385,11 @@ export async function fetchShelfRealizationCsvFromServer(params: {
   product?: string;
   payment?: string;
 }): Promise<{ buffer: ArrayBuffer; fileName: string }> {
-  const res = await fetch('/api/equipment/shelf/realization', {
+  const { authFetch } = await import('../../lib/authClient');
+  const res = await authFetch('/api/equipment/shelf/realization', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'X-Requested-With': 'fetch',
     },
     body: JSON.stringify({
       reportCode: params.reportCode,

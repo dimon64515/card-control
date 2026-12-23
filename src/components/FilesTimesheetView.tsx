@@ -57,6 +57,7 @@ interface FilesTimesheetViewProps {
   onClearTimesheet: () => void;
   onAddManualShift: (shift: ShiftRecord) => void;
   onDeleteShift: (shiftId: string) => void;
+  equipmentSyncedShiftsCount?: number;
 }
 
 const PRESETS: ShelfPeriodPreset[] = ['today', 'yesterday', '7d', '14d', 'month', 'custom'];
@@ -93,6 +94,7 @@ export function FilesTimesheetView({
   onClearTimesheet,
   onAddManualShift,
   onDeleteShift,
+  equipmentSyncedShiftsCount = 0,
 }: FilesTimesheetViewProps) {
   const csvInputRef = useRef<HTMLInputElement>(null);
   const xlsmInputRef = useRef<HTMLInputElement>(null);
@@ -520,11 +522,16 @@ export function FilesTimesheetView({
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                  2. Табель смен — «Журнал показателей» (.xlsm / .xlsx)
+                  2. Табель смен — автоподтягивание из «Показателей оборудования» + XLSM
                 </h2>
                 <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA] mt-0.5">
-                  Колонки: Дата, Смена (день / ночь / 00:00 - 08:00), Фамилия машиниста, Фамилия наполнителя. Строки «сутки» пропускаются автоматически.
+                  Фамилии наполнителей и машинистов автоматически подтягиваются из модуля «Показатели оборудования». Дополнительно можно загрузить XLSM или внести ручные правки.
                 </p>
+                {equipmentSyncedShiftsCount > 0 && (
+                  <p className="text-[11px] font-medium text-[#2E8B3C] dark:text-[#46B958] mt-1">
+                    Автоматически подключено из журнала показателей: {formatInt(equipmentSyncedShiftsCount)} смен
+                  </p>
+                )}
               </div>
               <FileSpreadsheet className="w-5 h-5 text-[#2E8B3C] dark:text-[#46B958] shrink-0" />
             </div>
@@ -899,17 +906,25 @@ export function FilesTimesheetView({
                       {s.machinistName || '—'}
                     </td>
                     <td className="py-2 px-3 text-[#5B6470] dark:text-[#A7B0BA]">
-                      {s.source === 'manual' ? 'Ручная правка' : 'XLSM'}
+                      {s.source === 'manual'
+                        ? 'Ручная правка'
+                        : s.source === 'equipment'
+                          ? 'Журнал показателей'
+                          : 'XLSM'}
                     </td>
                     <td className="py-2 px-5 text-right">
-                      <button
-                        type="button"
-                        onClick={() => onDeleteShift(s.id)}
-                        className="text-[#7A8491] dark:text-[#7B8591] hover:text-[#DC2626] dark:hover:text-[#F87171]"
-                        title="Удалить смену"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {s.source !== 'equipment' ? (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteShift(s.id)}
+                          className="text-[#7A8491] dark:text-[#7B8591] hover:text-[#DC2626] dark:hover:text-[#F87171]"
+                          title="Удалить смену"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-[#7A8491] dark:text-[#7B8591]">авто</span>
+                      )}
                     </td>
                   </tr>
                 ))}

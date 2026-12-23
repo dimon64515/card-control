@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "cli": "node limon-cli.mjs"
+    "cli": "node limon-cli.mjs",
+    "update": "node limon-cli.mjs --update"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -1,15 +1,23 @@
 #!/usr/bin/env node
 /**
- * АГНКС «Лимон» — CLI-утилита запуска и мониторинга для Windows
+ * АГНКС «Лимон» — CLI-утилита запуска, мониторинга и автообновления с GitHub
  * Запуск: двойной клик по start-limon.bat или `node limon-cli.mjs`
+ * Обновление: двойной клик по update-limon.bat или `node limon-cli.mjs --update`
+ *
  * Флаги:
- *   --port=3000    Задать порт (по умолчанию 3000)
- *   --preview      Собрать и запустить production-режим (vite preview)
- *   --no-open      Не открывать браузер автоматически
- *   --check        Проверить окружение (Node, npm, зависимости, порт) и выйти
+ *   --port=3000           Задать порт (по умолчанию 3000)
+ *   --preview             Собрать и запустить production-режим (vite preview)
+ *   --no-open             Не открывать браузер автоматически
+ *   --check               Проверить окружение (Node, npm, зависимости, GitHub, порт) и выйти
+ *   --check-update        Проверить наличие обновления на GitHub и выйти
+ *   --update              Скачать и установить обновление с GitHub и выйти
+ *   --force               Принудительно переустановить текущую версию с GitHub (с --update)
+ *   --repo=owner/repo     Указать GitHub-репозиторий (переопределяет GITHUB_REPO из .env)
+ *   --branch=main         Указать ветку GitHub (переопределяет GITHUB_BRANCH из .env)
  */
 
 import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -24,8 +32,31 @@ const ROOT_DIR = __dirname;
 const LOG_FILE = path.join(ROOT_DIR, 'limon-launcher.log');
 const ENV_FILE = path.join(ROOT_DIR, '.env');
 const ENV_EXAMPLE_FILE = path.join(ROOT_DIR, '.env.example');
+const VERSION_FILE = path.join(ROOT_DIR, '.limon-version.json');
 const IS_WIN = process.platform === 'win32';
 const NPM_CMD = IS_WIN ? 'npm.cmd' : 'npm';
+
+// Strictly allowed HTTPS hosts for GitHub API & archive downloads (SSRF guard)
+const ALLOWED_GITHUB_HOSTS = new Set([
+  'api.github.com',
+  'github.com',
+  'codeload.github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+]);
+
+// Station-specific paths strictly preserved during GitHub updates
+const PRESERVED_TOP_LEVEL_ENTRIES = new Set([
+  '.env',
+  '.env.local',
+  '.git',
+  'data',
+  'node_modules',
+  'limon-launcher.log',
+  '.limon-version.json',
+]);
+
+const MAX_ARCHIVE_BYTES = 150 * 1024 * 1024; // 150 MB safety cap
 
 // Parse CLI arguments
 const args = process.argv.slice(2);
@@ -38,6 +69,12 @@ let targetPort = Number(getArgVal('--port=')) || 3000;
 let runMode = args.includes('--preview') ? 'preview' : 'dev';
 const autoOpenBrowser = !args.includes('--no-open');
 const checkOnly = args.includes('--check');
+const checkUpdateOnly = args.includes('--check-update');
+const updateOnly = args.includes('--update');
+const forceUpdate = args.includes('--force');
+const cliRepoArg = getArgVal('--repo=');
+const cliBranchArg = getArgVal('--branch=');
+const isHeadlessMode = checkOnly || checkUpdateOnly || updateOnly;
 
 // ANSI colors (supported in Windows 10/11 cmd, PowerShell, Windows Terminal)
 const C = {
@@ -52,7 +89,7 @@ const C = {
 };
 
 const state = {
-  status: 'ОСТАНОВЛЕН', // ОСТАНОВЛЕН | УСТАНОВКА | СБОРКА | ЗАПУСК | РАБОТАЕТ | ОШИБКА
+  status: 'ОСТАНОВЛЕН', // ОСТАНОВЛЕН | УСТАНОВКА | СБОРКА | ОБНОВЛЕНИЕ | ЗАПУСК | РАБОТАЕТ | ОШИБКА
   child: null,
   pid: null,
   startedAt: null,
@@ -65,6 +102,18 @@ const state = {
   isBusy: false,
   isShuttingDown: false,
   recentLogs: [],
+  updateInfo: {
+    checked: false,
+    configured: false,
+    repo: null,
+    branch: 'main',
+    localSha: null,
+    remoteSha: null,
+    remoteMessage: null,
+    remoteDate: null,
+    updateAvailable: false,
+    error: null,
+  },
 };
 
 const MAX_RECENT_LOGS = 18;
@@ -80,6 +129,12 @@ function nowStamp() {
   return `${d.toISOString().replace('T', ' ').slice(0, 19)}`;
 }
 
+function fileStamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
 function appendLog(level, message) {
   const clean = String(message).replace(/\r/g, '').trimEnd();
   if (!clean) return;
@@ -87,6 +142,14 @@ function appendLog(level, message) {
   state.recentLogs.push({ level, text: line });
   if (state.recentLogs.length > MAX_RECENT_LOGS) {
     state.recentLogs.shift();
+  }
+  if (isHeadlessMode) {
+    let color = C.reset;
+    if (level === 'ERR' || level === 'ERROR') color = C.red;
+    else if (level === 'WARN') color = C.yellow;
+    else if (level === 'OK') color = C.green;
+    else if (level === 'OUT') color = C.gray;
+    console.log(`${color}${line}${C.reset}`);
   }
   try {
     fs.appendFileSync(LOG_FILE, `[${nowStamp()}] ${level}: ${clean}\n`, 'utf8');
@@ -154,28 +217,606 @@ function probeHttp(port) {
   });
 }
 
-function readShelfEnvStatus() {
-  if (!fs.existsSync(ENV_FILE)) {
-    return { hasEnvFile: false, hasShelfCreds: false, hasTimesheetPath: false };
-  }
+function parseEnvFile() {
+  const map = {};
+  if (!fs.existsSync(ENV_FILE)) return map;
   try {
     const raw = fs.readFileSync(ENV_FILE, 'utf8');
-    const getVal = (key) => {
-      const m = new RegExp(`^\\s*${key}\\s*=\\s*(.+?)\\s*$`, 'm').exec(raw);
-      if (!m) return '';
-      return m[1].replace(/^["']|["']$/g, '').trim();
-    };
-    const login = getVal('SHELF_LOGIN');
-    const pass = getVal('SHELF_PASSWORD');
-    const tsPath = getVal('TIMESHEET_FILE_PATH');
-    return {
-      hasEnvFile: true,
-      hasShelfCreds: Boolean(login && pass),
-      hasTimesheetPath: Boolean(tsPath),
-    };
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eqIdx = trimmed.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const key = trimmed.slice(0, eqIdx).trim();
+      let val = trimmed.slice(eqIdx + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      map[key] = val.trim();
+    }
   } catch {
-    return { hasEnvFile: true, hasShelfCreds: false, hasTimesheetPath: false };
+    // ignore parse errors
   }
+  return map;
+}
+
+function readShelfEnvStatus() {
+  const envMap = parseEnvFile();
+  const hasEnvFile = fs.existsSync(ENV_FILE);
+  return {
+    hasEnvFile,
+    hasShelfCreds: Boolean(envMap.SHELF_LOGIN && envMap.SHELF_PASSWORD),
+    hasTimesheetPath: Boolean(envMap.TIMESHEET_FILE_PATH),
+    hasGithubRepo: Boolean(cliRepoArg || envMap.GITHUB_REPO || process.env.GITHUB_REPO),
+  };
+}
+
+function normalizeGithubRepo(raw) {
+  if (!raw) return null;
+  let cleaned = String(raw).trim();
+  if (!cleaned) return null;
+  cleaned = cleaned
+    .replace(/^https?:\/\/github\.com\//i, '')
+    .replace(/^git@github\.com:/i, '')
+    .replace(/\.git$/i, '')
+    .replace(/^\/+|\/+$/g, '');
+  if (!/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(cleaned)) {
+    return null;
+  }
+  const [owner, repo] = cleaned.split('/');
+  if (owner === '.' || owner === '..' || repo === '.' || repo === '..') {
+    return null;
+  }
+  return `${owner}/${repo}`;
+}
+
+function normalizeGithubBranch(raw) {
+  const cleaned = String(raw || 'main').trim();
+  if (!cleaned) return 'main';
+  if (
+    cleaned.startsWith('-') ||
+    cleaned.includes('..') ||
+    !/^[A-Za-z0-9._/-]{1,100}$/.test(cleaned)
+  ) {
+    return null;
+  }
+  return cleaned;
+}
+
+function detectGitRemoteRepo() {
+  if (!fs.existsSync(path.join(ROOT_DIR, '.git'))) return null;
+  try {
+    const res = spawnSync('git', ['config', '--get', 'remote.origin.url'], {
+      cwd: ROOT_DIR,
+      encoding: 'utf8',
+      timeout: 3000,
+    });
+    if (res.status === 0 && res.stdout) {
+      return normalizeGithubRepo(res.stdout.trim());
+    }
+  } catch {
+    // git not available
+  }
+  return null;
+}
+
+function getLocalVersionInfo() {
+  if (fs.existsSync(VERSION_FILE)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(VERSION_FILE, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        return {
+          sha: typeof parsed.sha === 'string' ? parsed.sha : null,
+          shortSha: typeof parsed.shortSha === 'string' ? parsed.shortSha : null,
+          branch: typeof parsed.branch === 'string' ? parsed.branch : null,
+          repo: typeof parsed.repo === 'string' ? parsed.repo : null,
+          updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+        };
+      }
+    } catch {
+      // ignore corrupted version file
+    }
+  }
+  if (fs.existsSync(path.join(ROOT_DIR, '.git'))) {
+    try {
+      const res = spawnSync('git', ['rev-parse', 'HEAD'], {
+        cwd: ROOT_DIR,
+        encoding: 'utf8',
+        timeout: 3000,
+      });
+      if (res.status === 0 && res.stdout.trim()) {
+        const sha = res.stdout.trim();
+        return {
+          sha,
+          shortSha: sha.slice(0, 7),
+          branch: null,
+          repo: null,
+          updatedAt: null,
+        };
+      }
+    } catch {
+      // git not installed
+    }
+  }
+  return { sha: null, shortSha: null, branch: null, repo: null, updatedAt: null };
+}
+
+function resolveGithubConfig() {
+  const envMap = parseEnvFile();
+  const rawRepo = cliRepoArg || envMap.GITHUB_REPO || process.env.GITHUB_REPO || '';
+  const rawBranch = cliBranchArg || envMap.GITHUB_BRANCH || process.env.GITHUB_BRANCH || 'main';
+  const token = envMap.GITHUB_TOKEN || process.env.GITHUB_TOKEN || '';
+
+  const repo = rawRepo ? normalizeGithubRepo(rawRepo) : detectGitRemoteRepo();
+  const branch = normalizeGithubBranch(rawBranch);
+
+  if (rawRepo && !repo) {
+    return {
+      ok: false,
+      error: 'Некорректный формат GITHUB_REPO. Используйте вид «владелец/репозиторий».',
+    };
+  }
+  if (!repo) {
+    return {
+      ok: false,
+      error:
+        'Не задан GITHUB_REPO. Укажите GITHUB_REPO="owner/repo" в файле .env (клавиша [E]) или передайте --repo=owner/repo.',
+    };
+  }
+  if (!branch) {
+    return {
+      ok: false,
+      error: 'Некорректное имя ветки GITHUB_BRANCH.',
+    };
+  }
+  return {
+    ok: true,
+    repo,
+    branch,
+    token: token.trim(),
+  };
+}
+
+async function fetchGithubSafe(initialUrl, token, extraHeaders = {}) {
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop < 6; hop++) {
+    let parsed;
+    try {
+      parsed = new URL(currentUrl);
+    } catch {
+      throw new Error('Некорректный URL ответа GitHub.');
+    }
+    if (parsed.protocol !== 'https:' || !ALLOWED_GITHUB_HOSTS.has(parsed.hostname)) {
+      throw new Error(`Заблокирован переход на неразрешённый хост: ${parsed.hostname}`);
+    }
+
+    const headers = {
+      'User-Agent': 'agnks-limon-cli/1.0',
+      ...extraHeaders,
+    };
+    // Send Bearer token ONLY to api.github.com / github.com (never leak to S3/CDN redirect targets)
+    if (token && (parsed.hostname === 'api.github.com' || parsed.hostname === 'github.com')) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    const res = await fetch(parsed.toString(), {
+      method: 'GET',
+      headers,
+      redirect: 'manual',
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) {
+        throw new Error(`GitHub вернул редирект ${res.status} без адреса Location.`);
+      }
+      currentUrl = new URL(loc, parsed).toString();
+      continue;
+    }
+
+    return res;
+  }
+  throw new Error('Слишком много перенаправлений при обращении к GitHub.');
+}
+
+async function checkGithubUpdate(silent = false) {
+  const cfg = resolveGithubConfig();
+  const local = getLocalVersionInfo();
+  if (!cfg.ok) {
+    state.updateInfo = {
+      checked: true,
+      configured: false,
+      repo: null,
+      branch: 'main',
+      localSha: local.sha,
+      remoteSha: null,
+      remoteMessage: null,
+      remoteDate: null,
+      updateAvailable: false,
+      error: cfg.error,
+    };
+    if (!silent) appendLog('WARN', cfg.error);
+    return state.updateInfo;
+  }
+
+  const [owner, repoName] = cfg.repo.split('/');
+  const commitUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/commits/${encodeURIComponent(cfg.branch)}`;
+
+  try {
+    const res = await fetchGithubSafe(commitUrl, cfg.token, {
+      Accept: 'application/vnd.github+json',
+    });
+    if (!res.ok) {
+      let msg = `GitHub API вернул статус ${res.status}`;
+      if (res.status === 404) {
+        msg = `Репозиторий ${cfg.repo} или ветка «${cfg.branch}» не найдены (если репозиторий приватный — задайте GITHUB_TOKEN в .env).`;
+      } else if (res.status === 401 || res.status === 403) {
+        msg = `Доступ к GitHub ограничен (код ${res.status}). Проверьте GITHUB_TOKEN в .env.`;
+      }
+      throw new Error(msg);
+    }
+    const json = await res.json();
+    const remoteSha = typeof json?.sha === 'string' ? json.sha : null;
+    const remoteMessage =
+      typeof json?.commit?.message === 'string'
+        ? json.commit.message.split(/\r?\n/)[0].slice(0, 90)
+        : null;
+    const remoteDate =
+      typeof json?.commit?.committer?.date === 'string' ? json.commit.committer.date : null;
+
+    const updateAvailable = Boolean(remoteSha && (!local.sha || local.sha !== remoteSha));
+    state.updateInfo = {
+      checked: true,
+      configured: true,
+      repo: cfg.repo,
+      branch: cfg.branch,
+      localSha: local.sha,
+      remoteSha,
+      remoteMessage,
+      remoteDate,
+      updateAvailable,
+      error: null,
+    };
+
+    if (!silent) {
+      if (updateAvailable) {
+        appendLog(
+          'WARN',
+          `Доступно обновление GitHub (${cfg.repo}@${cfg.branch}): ${remoteSha.slice(0, 7)} — ${remoteMessage || 'новый коммит'}`
+        );
+      } else {
+        appendLog(
+          'OK',
+          `Установлена актуальная версия (${cfg.repo}@${cfg.branch}, ${remoteSha ? remoteSha.slice(0, 7) : '—'}).`
+        );
+      }
+    }
+    return state.updateInfo;
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    state.updateInfo = {
+      checked: true,
+      configured: true,
+      repo: cfg.repo,
+      branch: cfg.branch,
+      localSha: local.sha,
+      remoteSha: null,
+      remoteMessage: null,
+      remoteDate: null,
+      updateAvailable: false,
+      error: errMsg,
+    };
+    if (!silent) appendLog('ERROR', `Проверка обновления GitHub не удалась: ${errMsg}`);
+    return state.updateInfo;
+  }
+}
+
+function hashFileIfExists(filePath) {
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    const data = fs.readFileSync(filePath);
+    return crypto.createHash('sha256').update(data).digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+function copyDirRecursive(srcDir, destDir, options = {}) {
+  const { skipTopLevel = null, skipNamePrefix = null, confineRoot = null } = options;
+  const resolvedConfine = confineRoot ? path.resolve(confineRoot) : null;
+
+  const walk = (currentSrc, currentDest, depth) => {
+    const resolvedDestDir = path.resolve(currentDest);
+    if (
+      resolvedConfine &&
+      resolvedDestDir !== resolvedConfine &&
+      !resolvedDestDir.startsWith(resolvedConfine + path.sep)
+    ) {
+      throw new Error(`Нарушение границ каталога при копировании: ${currentDest}`);
+    }
+    fs.mkdirSync(resolvedDestDir, { recursive: true });
+
+    const entries = fs.readdirSync(currentSrc, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      if (depth === 0 && skipTopLevel && skipTopLevel.has(entry.name)) continue;
+      if (skipNamePrefix && entry.name.startsWith(skipNamePrefix)) continue;
+
+      const srcItem = path.join(currentSrc, entry.name);
+      const destItem = path.join(resolvedDestDir, entry.name);
+      const resolvedItem = path.resolve(destItem);
+
+      if (
+        resolvedConfine &&
+        resolvedItem !== resolvedConfine &&
+        !resolvedItem.startsWith(resolvedConfine + path.sep)
+      ) {
+        throw new Error(`Нарушение границ каталога для файла: ${entry.name}`);
+      }
+
+      if (entry.isDirectory()) {
+        walk(srcItem, resolvedItem, depth + 1);
+      } else if (entry.isFile()) {
+        fs.copyFileSync(srcItem, resolvedItem);
+      }
+    }
+  };
+
+  walk(srcDir, destDir, 0);
+}
+
+function backupStationDataBeforeUpdate() {
+  const dataDir = path.join(ROOT_DIR, 'data');
+  const hasData = fs.existsSync(dataDir);
+  const hasEnv = fs.existsSync(ENV_FILE);
+  if (!hasData && !hasEnv) return null;
+
+  const backupRoot = path.join(ROOT_DIR, 'data', `pre-update-backup_${fileStamp()}`);
+  fs.mkdirSync(backupRoot, { recursive: true });
+
+  if (hasEnv) {
+    fs.copyFileSync(ENV_FILE, path.join(backupRoot, '.env'));
+  }
+  if (hasData) {
+    const dataTarget = path.join(backupRoot, 'data');
+    copyDirRecursive(dataDir, dataTarget, {
+      skipNamePrefix: 'pre-update-backup_',
+      confineRoot: backupRoot,
+    });
+  }
+  return backupRoot;
+}
+
+function hasTarBinary() {
+  const probe = spawnSync('tar', ['--version'], {
+    encoding: 'utf8',
+    timeout: 4000,
+  });
+  return probe.status === 0;
+}
+
+function runDirectExec(command, cmdArgs, label) {
+  return new Promise((resolve, reject) => {
+    appendLog('INFO', `${label}...`);
+    const proc = spawn(command, cmdArgs, {
+      cwd: ROOT_DIR,
+      shell: false,
+      env: { ...process.env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    let stderrTail = '';
+    proc.stderr.on('data', (d) => {
+      stderrTail += d.toString('utf8');
+      if (stderrTail.length > 600) stderrTail = stderrTail.slice(-600);
+    });
+    proc.on('error', (err) => reject(err));
+    proc.on('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`${label}: код выхода ${code}${stderrTail ? ` (${stderrTail.trim()})` : ''}`));
+    });
+  });
+}
+
+async function downloadArchiveToFile(url, token, targetPath) {
+  const res = await fetchGithubSafe(url, token, {
+    Accept: 'application/vnd.github+json',
+  });
+  if (!res.ok) {
+    throw new Error(`Ошибка загрузки архива с GitHub (HTTP ${res.status}).`);
+  }
+  const contentLen = Number(res.headers.get('content-length') || 0);
+  if (contentLen > MAX_ARCHIVE_BYTES) {
+    throw new Error('Размер архива обновления превышает допустимый лимит (150 МБ).');
+  }
+
+  const arrayBuffer = await res.arrayBuffer();
+  if (arrayBuffer.byteLength > MAX_ARCHIVE_BYTES) {
+    throw new Error('Размер скачанного архива превышает допустимый лимит (150 МБ).');
+  }
+  fs.writeFileSync(targetPath, Buffer.from(arrayBuffer));
+  return arrayBuffer.byteLength;
+}
+
+async function performGithubUpdate({ restartAfter = false } = {}) {
+  if (state.isBusy) return false;
+  state.isBusy = true;
+
+  let tempDir = null;
+  let updatedSuccessfully = false;
+
+  try {
+    const cfg = resolveGithubConfig();
+    if (!cfg.ok) {
+      appendLog('ERROR', cfg.error);
+      renderDashboard();
+      return false;
+    }
+
+    appendLog('INFO', `Проверка обновлений в GitHub (${cfg.repo}, ветка ${cfg.branch})...`);
+    renderDashboard();
+    const info = await checkGithubUpdate(true);
+    if (info.error) {
+      appendLog('ERROR', info.error);
+      renderDashboard();
+      return false;
+    }
+
+    if (!info.updateAvailable && !forceUpdate) {
+      appendLog(
+        'OK',
+        `Уже установлена актуальная версия (${info.remoteSha ? info.remoteSha.slice(0, 7) : '—'}). Для принудительной переустановки используйте --force.`
+      );
+      renderDashboard();
+      return true;
+    }
+
+    if (state.child) {
+      await stopServer();
+    }
+
+    state.status = 'ОБНОВЛЕНИЕ';
+    renderDashboard();
+
+    const pkgHashBefore = hashFileIfExists(path.join(ROOT_DIR, 'package.json'));
+    const lockHashBefore = hashFileIfExists(path.join(ROOT_DIR, 'package-lock.json'));
+
+    const backupPath = backupStationDataBeforeUpdate();
+    if (backupPath) {
+      appendLog('OK', `Резервная копия данных и .env сохранена: ${path.relative(ROOT_DIR, backupPath)}`);
+    }
+
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'limon-update-'));
+    const extractDir = path.join(tempDir, 'extracted');
+    fs.mkdirSync(extractDir, { recursive: true });
+
+    const [owner, repoName] = cfg.repo.split('/');
+    const useTar = hasTarBinary();
+
+    if (useTar) {
+      const archivePath = path.join(tempDir, 'update.tar.gz');
+      const tarballUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/tarball/${encodeURIComponent(cfg.branch)}`;
+      appendLog('INFO', `Скачивание обновления (${cfg.repo}@${cfg.branch})...`);
+      renderDashboard();
+      const bytes = await downloadArchiveToFile(tarballUrl, cfg.token, archivePath);
+      appendLog('OK', `Архив скачан (${(bytes / (1024 * 1024)).toFixed(2)} МБ).`);
+      await runDirectExec('tar', ['-xzf', archivePath, '-C', extractDir], 'Распаковка архива');
+    } else if (IS_WIN) {
+      const archivePath = path.join(tempDir, 'update.zip');
+      const zipUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/zipball/${encodeURIComponent(cfg.branch)}`;
+      appendLog('INFO', `Скачивание ZIP-архива обновления (${cfg.repo}@${cfg.branch})...`);
+      renderDashboard();
+      const bytes = await downloadArchiveToFile(zipUrl, cfg.token, archivePath);
+      appendLog('OK', `ZIP-архив скачан (${(bytes / (1024 * 1024)).toFixed(2)} МБ).`);
+      await runDirectExec(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          '& { param($src, $dst) Expand-Archive -LiteralPath $src -DestinationPath $dst -Force }',
+          archivePath,
+          extractDir,
+        ],
+        'Распаковка ZIP-архива'
+      );
+    } else {
+      throw new Error('Утилита tar не найдена в системе — невозможно распаковать обновление.');
+    }
+
+    const extractedChildren = fs
+      .readdirSync(extractDir, { withFileTypes: true })
+      .filter((d) => d.isDirectory());
+    if (extractedChildren.length === 0) {
+      throw new Error('Скачанный архив GitHub не содержит каталога с файлами проекта.');
+    }
+    const sourceRoot = path.join(extractDir, extractedChildren[0].name);
+
+    // Sanity check: confirm archive looks like this project
+    if (!fs.existsSync(path.join(sourceRoot, 'package.json'))) {
+      throw new Error('В архиве обновления отсутствует package.json. Обновление прервано.');
+    }
+
+    appendLog('INFO', 'Установка новых файлов (data/, .env и node_modules/ сохраняются)...');
+    renderDashboard();
+    copyDirRecursive(sourceRoot, ROOT_DIR, {
+      skipTopLevel: PRESERVED_TOP_LEVEL_ENTRIES,
+      confineRoot: ROOT_DIR,
+    });
+
+    const versionRecord = {
+      repo: cfg.repo,
+      branch: cfg.branch,
+      sha: info.remoteSha,
+      shortSha: info.remoteSha ? info.remoteSha.slice(0, 7) : null,
+      commitMessage: info.remoteMessage,
+      commitDate: info.remoteDate,
+      updatedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(VERSION_FILE, JSON.stringify(versionRecord, null, 2), 'utf8');
+
+    const pkgHashAfter = hashFileIfExists(path.join(ROOT_DIR, 'package.json'));
+    const lockHashAfter = hashFileIfExists(path.join(ROOT_DIR, 'package-lock.json'));
+    const depsChanged =
+      !fs.existsSync(path.join(ROOT_DIR, 'node_modules')) ||
+      pkgHashBefore !== pkgHashAfter ||
+      lockHashBefore !== lockHashAfter;
+
+    if (depsChanged) {
+      state.status = 'УСТАНОВКА';
+      appendLog('INFO', 'Обнаружены изменения в зависимостях. Запуск npm install...');
+      renderDashboard();
+      await runCommandAsync(
+        NPM_CMD,
+        ['install', '--legacy-peer-deps', '--no-audit', '--no-fund'],
+        'Обновление npm-зависимостей'
+      );
+      appendLog('OK', 'Зависимости обновлены.');
+    }
+
+    const hadDist = fs.existsSync(path.join(ROOT_DIR, 'dist', 'index.html'));
+    if (runMode === 'preview' || hadDist) {
+      state.status = 'СБОРКА';
+      renderDashboard();
+      await runCommandAsync(NPM_CMD, ['run', 'build'], 'Пересборка production-версии');
+      appendLog('OK', 'Сборка обновлена.');
+    }
+
+    state.updateInfo = {
+      ...state.updateInfo,
+      localSha: info.remoteSha,
+      updateAvailable: false,
+      error: null,
+    };
+    appendLog(
+      'OK',
+      `Обновление установлено! Версия: ${versionRecord.shortSha || 'новая'} (${cfg.repo}@${cfg.branch}).`
+    );
+    updatedSuccessfully = true;
+  } catch (err) {
+    state.status = 'ОШИБКА';
+    appendLog('ERROR', `Ошибка обновления с GitHub: ${err instanceof Error ? err.message : String(err)}`);
+    renderDashboard();
+    return false;
+  } finally {
+    if (tempDir) {
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch {
+        // ignore temp cleanup errors
+      }
+    }
+    state.isBusy = false;
+  }
+
+  if (updatedSuccessfully && restartAfter) {
+    state.restartCount = 0;
+    await startServer();
+  }
+  return updatedSuccessfully;
 }
 
 function openEnvEditor() {
@@ -186,7 +827,7 @@ function openEnvEditor() {
       } else {
         fs.writeFileSync(
           ENV_FILE,
-          'SHELF_BASE_URL="https://kabinet.gaz-limon.crazedns.ru"\nSHELF_LOGIN=""\nSHELF_PASSWORD=""\nTIMESHEET_FILE_PATH=""\n',
+          'SHELF_BASE_URL="https://kabinet.gaz-limon.crazedns.ru"\nSHELF_LOGIN=""\nSHELF_PASSWORD=""\nTIMESHEET_FILE_PATH=""\nGITHUB_REPO=""\nGITHUB_BRANCH="main"\n',
           'utf8'
         );
       }
@@ -292,8 +933,27 @@ function runCommandAsync(command, cmdArgs, label) {
   });
 }
 
+function formatUpdateStatusLine() {
+  const local = getLocalVersionInfo();
+  const u = state.updateInfo;
+  if (!u.checked) {
+    return `${C.gray}${local.shortSha ? `версия ${local.shortSha}` : 'проверка...'}${C.reset}`;
+  }
+  if (!u.configured) {
+    return `${C.gray}не задан GITHUB_REPO в .env${C.reset}`;
+  }
+  if (u.error) {
+    return `${C.yellow}${u.repo}@${u.branch} (ошибка проверки)${C.reset}`;
+  }
+  if (u.updateAvailable && u.remoteSha) {
+    return `${C.yellow}${C.bold}ДОСТУПНО ОБНОВЛЕНИЕ ${u.remoteSha.slice(0, 7)}${C.reset} ${C.gray}(${u.repo}@${u.branch}) — нажмите [U]${C.reset}`;
+  }
+  const sha = u.localSha || u.remoteSha;
+  return `${C.green}актуальна${C.reset} ${C.gray}(${sha ? sha.slice(0, 7) : '—'}, ${u.repo}@${u.branch})${C.reset}`;
+}
+
 function renderDashboard() {
-  if (checkOnly) return;
+  if (isHeadlessMode) return;
 
   const localUrl = `http://localhost:${targetPort}`;
   const lanIp = getLanIp();
@@ -301,7 +961,12 @@ function renderDashboard() {
 
   let statusColor = C.gray;
   if (state.status === 'РАБОТАЕТ') statusColor = C.green;
-  else if (state.status === 'ЗАПУСК' || state.status === 'УСТАНОВКА' || state.status === 'СБОРКА') {
+  else if (
+    state.status === 'ЗАПУСК' ||
+    state.status === 'УСТАНОВКА' ||
+    state.status === 'СБОРКА' ||
+    state.status === 'ОБНОВЛЕНИЕ'
+  ) {
     statusColor = C.yellow;
   } else if (state.status === 'ОШИБКА') statusColor = C.red;
 
@@ -321,7 +986,7 @@ function renderDashboard() {
   process.stdout.write('\x1b[2J\x1b[H');
   const lines = [
     `${C.bold}${C.yellow}========================================================================${C.reset}`,
-    `${C.bold}  АГНКС «Лимон» — Контроль дисконтных карт (Windows CLI-монитор)${C.reset}`,
+    `${C.bold}  АГНКС «Лимон» — Контроль карт и показателей (CLI-монитор)${C.reset}`,
     `${C.yellow}========================================================================${C.reset}`,
     '',
     `  Статус сервера : ${C.bold}${statusColor}${state.status}${C.reset}    Режим: ${C.cyan}${runMode === 'dev' ? 'Разработка (Dev)' : 'Собранный (Preview)'}${C.reset}`,
@@ -329,13 +994,14 @@ function renderDashboard() {
     ...(lanUrl ? [`  Сеть (Wi-Fi)   : ${C.cyan}${lanUrl}${C.reset}`] : []),
     `  Проверка HTTP  : ${healthStr}`,
     `  Автовыгрузка   : ${shelfStr}`,
+    `  Обновления     : ${formatUpdateStatusLine()}`,
     `  PID / Аптайм   : ${state.pid ?? '—'}  |  ${formatUptime(state.startedAt)}  |  CLI ОЗУ: ${memMb} МБ  |  Перезапусков: ${state.restartCount}`,
     `  Лог-файл       : ${C.gray}${path.basename(LOG_FILE)}${C.reset}`,
     '',
     `${C.gray}------------------------------------------------------------------------${C.reset}`,
     `  ${C.bold}Управление (работает и в русской раскладке):${C.reset}`,
-    `  ${C.bold}[O]${C.reset} Открыть в браузере   ${C.bold}[R]${C.reset} Перезапустить   ${C.bold}[E]${C.reset} Настроить .env (Shelf)`,
-    `  ${C.bold}[M]${C.reset} Режим (Dev/Preview)  ${C.bold}[I]${C.reset} Обновить npm    ${C.bold}[L]${C.reset} Логи (${state.showLogs ? 'вкл' : 'выкл'})   ${C.bold}[Q]${C.reset} Выход`,
+    `  ${C.bold}[O]${C.reset} Открыть в браузере   ${C.bold}[R]${C.reset} Перезапустить   ${C.bold}[E]${C.reset} Настроить .env     ${C.bold}[U]${C.reset} Обновить с GitHub`,
+    `  ${C.bold}[M]${C.reset} Режим (Dev/Preview)  ${C.bold}[I]${C.reset} Обновить npm    ${C.bold}[L]${C.reset} Логи (${state.showLogs ? 'вкл' : 'выкл'})       ${C.bold}[Q]${C.reset} Выход`,
     `${C.gray}------------------------------------------------------------------------${C.reset}`,
   ];
 
@@ -396,105 +1062,104 @@ async function startServer() {
       return;
     }
 
-  if (runMode === 'preview') {
-    const distIndex = path.join(ROOT_DIR, 'dist', 'index.html');
-    if (!fs.existsSync(distIndex)) {
-      state.status = 'СБОРКА';
-      renderDashboard();
-      try {
-        await runCommandAsync(NPM_CMD, ['run', 'build'], 'Сборка production-версии');
-        appendLog('OK', 'Production-сборка готова.');
-      } catch (err) {
-        state.status = 'ОШИБКА';
-        appendLog('ERROR', `Ошибка сборки: ${err.message}`);
+    if (runMode === 'preview') {
+      const distIndex = path.join(ROOT_DIR, 'dist', 'index.html');
+      if (!fs.existsSync(distIndex)) {
+        state.status = 'СБОРКА';
         renderDashboard();
-        return;
+        try {
+          await runCommandAsync(NPM_CMD, ['run', 'build'], 'Сборка production-версии');
+          appendLog('OK', 'Production-сборка готова.');
+        } catch (err) {
+          state.status = 'ОШИБКА';
+          appendLog('ERROR', `Ошибка сборки: ${err.message}`);
+          renderDashboard();
+          return;
+        }
       }
     }
-  }
 
-  // Pick free port if preferred port is occupied
-  const isFree = await checkPortFree(targetPort);
-  if (!isFree) {
-    const altPort = await findAvailablePort(targetPort + 1);
-    appendLog('WARN', `Порт ${targetPort} занят. Переключаюсь на свободный порт ${altPort}.`);
-    targetPort = altPort;
-  }
-
-  state.status = 'ЗАПУСК';
-  state.lastHealthOk = false;
-  state.lastLatencyMs = null;
-  state.healthFailures = 0;
-  renderDashboard();
-
-  const serverArgs = ['run', 'dev'];
-
-  appendLog('INFO', `Запуск сервера (${runMode}) на порту ${targetPort}...`);
-
-  const child = spawn(NPM_CMD, serverArgs, {
-    cwd: ROOT_DIR,
-    shell: IS_WIN,
-    env: {
-      ...process.env,
-      PORT: String(targetPort),
-      HOST: '0.0.0.0',
-      NODE_ENV: runMode === 'preview' ? 'production' : 'development',
-      FORCE_COLOR: '0',
-      VITE_CONFIG_NATIVE_IGNORE_WARNING: 'true',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-
-  state.child = child;
-  state.pid = child.pid ?? null;
-  state.startedAt = Date.now();
-
-  const onOutput = (chunk, level) => {
-    const raw = chunk.toString('utf8');
-    // Strip ANSI sequences from child output
-    const stripped = raw.replace(/\x1b\[[0-9;]*m/g, '');
-    for (const line of stripped.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (trimmed) appendLog(level, trimmed);
-    }
-    renderDashboard();
-  };
-
-  child.stdout.on('data', (d) => onOutput(d, 'OUT'));
-  child.stderr.on('data', (d) => onOutput(d, 'ERR'));
-
-  child.on('exit', (code, signal) => {
-    const wasCurrent = state.child === child;
-    if (!wasCurrent) return;
-
-    state.child = null;
-    state.pid = null;
-    state.startedAt = null;
-    state.lastHealthOk = null;
-
-    if (state.isShuttingDown) {
-      state.status = 'ОСТАНОВЛЕН';
-      return;
+    // Pick free port if preferred port is occupied
+    const isFree = await checkPortFree(targetPort);
+    if (!isFree) {
+      const altPort = await findAvailablePort(targetPort + 1);
+      appendLog('WARN', `Порт ${targetPort} занят. Переключаюсь на свободный порт ${altPort}.`);
+      targetPort = altPort;
     }
 
-    state.status = 'ОШИБКА';
-    appendLog('ERROR', `Сервер остановился неожиданно (код: ${code ?? '—'}, сигнал: ${signal ?? '—'}).`);
+    state.status = 'ЗАПУСК';
+    state.lastHealthOk = false;
+    state.lastLatencyMs = null;
+    state.healthFailures = 0;
     renderDashboard();
 
-    if (state.restartCount < 3) {
-      state.restartCount++;
-      appendLog('WARN', `Автоматический перезапуск через 2 сек (попытка ${state.restartCount}/3)...`);
+    const serverArgs = ['run', 'dev'];
+
+    appendLog('INFO', `Запуск сервера (${runMode}) на порту ${targetPort}...`);
+
+    const child = spawn(NPM_CMD, serverArgs, {
+      cwd: ROOT_DIR,
+      shell: IS_WIN,
+      env: {
+        ...process.env,
+        PORT: String(targetPort),
+        HOST: '0.0.0.0',
+        NODE_ENV: runMode === 'preview' ? 'production' : 'development',
+        FORCE_COLOR: '0',
+        VITE_CONFIG_NATIVE_IGNORE_WARNING: 'true',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    state.child = child;
+    state.pid = child.pid ?? null;
+    state.startedAt = Date.now();
+
+    const onOutput = (chunk, level) => {
+      const raw = chunk.toString('utf8');
+      const stripped = raw.replace(/\x1b\[[0-9;]*m/g, '');
+      for (const line of stripped.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed) appendLog(level, trimmed);
+      }
       renderDashboard();
-      setTimeout(() => {
-        if (!state.isShuttingDown && !state.child) {
-          void startServer();
-        }
-      }, 2000);
-    } else {
-      appendLog('ERROR', 'Превышен лимит автоперезапусков. Нажмите [R] для ручного запуска.');
+    };
+
+    child.stdout.on('data', (d) => onOutput(d, 'OUT'));
+    child.stderr.on('data', (d) => onOutput(d, 'ERR'));
+
+    child.on('exit', (code, signal) => {
+      const wasCurrent = state.child === child;
+      if (!wasCurrent) return;
+
+      state.child = null;
+      state.pid = null;
+      state.startedAt = null;
+      state.lastHealthOk = null;
+
+      if (state.isShuttingDown) {
+        state.status = 'ОСТАНОВЛЕН';
+        return;
+      }
+
+      state.status = 'ОШИБКА';
+      appendLog('ERROR', `Сервер остановился неожиданно (код: ${code ?? '—'}, сигнал: ${signal ?? '—'}).`);
       renderDashboard();
-    }
-  });
+
+      if (state.restartCount < 3) {
+        state.restartCount++;
+        appendLog('WARN', `Автоматический перезапуск через 2 сек (попытка ${state.restartCount}/3)...`);
+        renderDashboard();
+        setTimeout(() => {
+          if (!state.isShuttingDown && !state.child) {
+            void startServer();
+          }
+        }, 2000);
+      } else {
+        appendLog('ERROR', 'Превышен лимит автоперезапусков. Нажмите [R] для ручного запуска.');
+        renderDashboard();
+      }
+    });
   } finally {
     state.isBusy = false;
   }
@@ -542,16 +1207,21 @@ async function runDiagnostics() {
   const hasDist = fs.existsSync(path.join(ROOT_DIR, 'dist', 'index.html'));
   const portFree = await checkPortFree(targetPort);
   const lanIp = getLanIp();
+  const ghCfg = resolveGithubConfig();
+  const localVer = getLocalVersionInfo();
 
   console.log('=== Диагностика окружения АГНКС «Лимон» ===');
   console.log(`Папка проекта  : ${ROOT_DIR}`);
   console.log(`ОС / Платформа : ${os.platform()} ${os.release()} (${os.arch()})`);
   console.log(`Node.js        : ${nodeVer}`);
   console.log(`npm            : ${npmVer}`);
+  console.log(`tar            : ${hasTarBinary() ? 'Доступен' : 'Не найден (будет использован PowerShell ZIP)'}`);
   console.log(`node_modules   : ${hasDeps ? 'Установлены' : 'Отсутствуют (нужен npm install)'}`);
   console.log(`dist (build)   : ${hasDist ? 'Собран' : 'Не собран'}`);
   console.log(`Порт ${targetPort}      : ${portFree ? 'Свободен' : 'Занят (при запуске выберется соседний)'}`);
   console.log(`Локальный IP   : ${lanIp ?? 'не определён'}`);
+  console.log(`GitHub repo    : ${ghCfg.ok ? `${ghCfg.repo} (ветка ${ghCfg.branch})` : 'Не задан (укажите GITHUB_REPO в .env)'}`);
+  console.log(`Версия (SHA)   : ${localVer.shortSha ?? 'не зафиксирована'}`);
   process.exit(0);
 }
 
@@ -559,7 +1229,18 @@ if (checkOnly) {
   await runDiagnostics();
 }
 
-// Periodic health monitor (polls HTTP every 3 seconds)
+if (checkUpdateOnly) {
+  const info = await checkGithubUpdate(false);
+  process.exit(info.error ? 1 : 0);
+}
+
+if (updateOnly) {
+  console.log(`${C.bold}${C.yellow}=== Обновление АГНКС «Лимон» с GitHub ===${C.reset}`);
+  const ok = await performGithubUpdate({ restartAfter: false });
+  process.exit(ok ? 0 : 1);
+}
+
+// Periodic health monitor (polls HTTP every 2.5 seconds)
 const healthTimer = setInterval(async () => {
   if (!state.child || state.isShuttingDown) return;
   const res = await probeHttp(targetPort);
@@ -624,6 +1305,8 @@ if (process.stdin.isTTY) {
     } else if (ch === 'e' || ch === 'у') {
       openEnvEditor();
       renderDashboard();
+    } else if (ch === 'u' || ch === 'г') {
+      await performGithubUpdate({ restartAfter: true });
     } else if (ch === 'm' || ch === 'ь') {
       runMode = runMode === 'dev' ? 'preview' : 'dev';
       state.restartCount = 0;
@@ -670,3 +1353,4 @@ process.on('SIGTERM', () => void shutdownAndExit());
 appendLog('INFO', `Инициализация CLI-монитора АГНКС «Лимон» (${os.platform()} ${os.arch()}, Node ${process.version})`);
 renderDashboard();
 void startServer();
+void checkGithubUpdate(true).then(() => renderDashboard());

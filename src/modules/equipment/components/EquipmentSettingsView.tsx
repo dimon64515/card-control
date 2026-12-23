@@ -22,14 +22,16 @@ import { discoverShelfReportsFromServer } from '../shelfRealization';
 import {
   createManualEquipmentBackup,
   deleteEquipmentBackup,
+  downloadEquipmentBackup,
   fetchEquipmentBackups,
-  getEquipmentBackupDownloadUrl,
   restoreEquipmentBackup,
 } from '../storageClient';
+import { UserRole } from '../../../lib/authClient';
 
 interface EquipmentSettingsViewProps {
   doc: EquipmentJournalDocument;
   shelfConfigured: boolean;
+  userRole: UserRole;
   onUpdateSettings: (next: EquipmentSettings) => void;
   onRestoreBackupDoc: (restored: EquipmentJournalDocument, fileName: string) => void;
   onImportExcelFile: (file: File) => void;
@@ -73,6 +75,7 @@ function formatBackupDate(iso: string): string {
 export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
   doc,
   shelfConfigured,
+  userRole,
   onUpdateSettings,
   onRestoreBackupDoc,
   onImportExcelFile,
@@ -80,6 +83,8 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
   onSyncShiftsToAuditTimesheet,
 }) => {
   const { settings } = doc;
+  const canManage = userRole === 'admin' || userRole === 'manager';
+  const isAdmin = userRole === 'admin';
   const [newMachinist, setNewMachinist] = useState('');
   const [newFiller, setNewFiller] = useState('');
   const [discoveredReports, setDiscoveredReports] = useState<ShelfSelectOption[]>([]);
@@ -117,8 +122,10 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
   }, []);
 
   useEffect(() => {
-    void loadBackups();
-  }, [loadBackups]);
+    if (canManage) {
+      void loadBackups();
+    }
+  }, [canManage, loadBackups]);
 
   const handleCreateManualBackup = async () => {
     setIsCreatingBackup(true);
@@ -212,6 +219,40 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
       setIsDiscovering(false);
     }
   };
+
+  if (!canManage) {
+    return (
+      <div className="space-y-4 max-w-4xl">
+        <div className="bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800]/60 dark:border-[#E6C800]/40 rounded-lg p-5 text-xs text-[#121417] dark:text-[#F3F5F7] space-y-1.5">
+          <p className="font-semibold">Режим только чтения (роль «Оператор»)</p>
+          <p className="text-[#5B6470] dark:text-[#A7B0BA]">
+            Изменение служебных коэффициентов, управление резервными копиями, импорт Excel и очистка журнала доступны только ролям «Начальник» и «Админ».
+          </p>
+        </div>
+
+        <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-5 grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+          <div>
+            <span className="text-[#5B6470] dark:text-[#A7B0BA] block">Коэффициент эл.счётчика (D2)</span>
+            <span className="font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7] text-sm">
+              ×{settings.elecMultiplier}
+            </span>
+          </div>
+          <div>
+            <span className="text-[#5B6470] dark:text-[#A7B0BA] block">Порог расбаланса</span>
+            <span className="font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7] text-sm">
+              ≤ {settings.imbalanceGreenMaxM3} м³
+            </span>
+          </div>
+          <div>
+            <span className="text-[#5B6470] dark:text-[#A7B0BA] block">Смен в журнале</span>
+            <span className="font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7] text-sm">
+              {doc.entries.length}
+            </span>
+          </div>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4 max-w-5xl">
@@ -462,15 +503,25 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
                       </td>
                       <td className="px-3 py-2 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-1.5">
-                          <a
-                            href={getEquipmentBackupDownloadUrl(b.fileName)}
-                            download={b.fileName}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void downloadEquipmentBackup(b.fileName).catch((err) =>
+                                setBackupNotice({
+                                  type: 'err',
+                                  text:
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Не удалось скачать резервную копию.',
+                                })
+                              )
+                            }
                             className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#121417] dark:text-[#F3F5F7] bg-white dark:bg-[#1B1F24] border border-[#BFC7D1] dark:border-[#3A414B] rounded hover:bg-[#ECEFF2] dark:hover:bg-[#2B313A]"
                             title="Скачать JSON-копию на ПК"
                           >
                             <Download className="w-3 h-3" />
                             JSON
-                          </a>
+                          </button>
 
                           {isConfirming ? (
                             <>
@@ -501,15 +552,17 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
                             </button>
                           )}
 
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteBackup(b.fileName)}
-                            className="p-1 text-[#7A8491] dark:text-[#7B8591] hover:text-[#DC2626] dark:hover:text-[#F87171] rounded"
-                            title="Удалить копию"
-                            aria-label={`Удалить копию ${b.fileName}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteBackup(b.fileName)}
+                              className="p-1 text-[#7A8491] dark:text-[#7B8591] hover:text-[#DC2626] dark:hover:text-[#F87171] rounded"
+                              title="Удалить копию"
+                              aria-label={`Удалить копию ${b.fileName}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

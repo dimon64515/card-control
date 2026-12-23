@@ -5,9 +5,12 @@ import {
   CreditCard,
   FileSpreadsheet,
   Gauge,
+  History,
+  KeyRound,
   Layers,
   LayoutDashboard,
   ListChecks,
+  LogOut,
   Menu,
   Moon,
   PanelLeftClose,
@@ -15,6 +18,7 @@ import {
   RefreshCw,
   Scale,
   Settings2,
+  Shield,
   SlidersHorizontal,
   Sun,
   Table2,
@@ -66,9 +70,22 @@ import { ReceiptsView } from './components/ReceiptsView';
 import { FilesTimesheetView } from './components/FilesTimesheetView';
 import { RulesWhitelistView } from './components/RulesWhitelistView';
 import { InspectorDrawer } from './components/InspectorDrawer';
+import { AuthGateView } from './components/AuthGateView';
+import { UsersRolesView } from './components/UsersRolesView';
+import { ActivityLogView } from './components/ActivityLogView';
 import { EquipmentModule } from './modules/equipment/EquipmentModule';
 import { EquipmentShiftEntry, EquipmentSubView } from './modules/equipment/types';
 import { shiftKindLabel } from './modules/equipment/formulaEngine';
+import { loadEquipmentJournal } from './modules/equipment/storageClient';
+import {
+  AuthUser,
+  ROLE_LABELS_RU,
+  changeOwnPassword,
+  fetchAuthStatus,
+  logoutSession,
+  recordActivityEvent,
+  setUnauthorizedHandler,
+} from './lib/authClient';
 
 const PRELOADED_CSV_URL = '/assets/aistudio/ReportDocumentDiscard-20261222094403_f6de4f8f.csv';
 const PRELOADED_CSV_NAME = 'ReportDocumentDiscard-20261222094403.csv';
@@ -104,8 +121,23 @@ export default function App() {
   );
   const [rules, setRules] = useState<AuditRules>(() => loadAuditRules());
 
-  const [activeModule, setActiveModule] = useState<'audit' | 'equipment'>('audit');
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [needsBootstrap, setNeedsBootstrap] = useState(false);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+
+  const [pwModalOpen, setPwModalOpen] = useState(false);
+  const [pwCurrent, setPwCurrent] = useState('');
+  const [pwNext, setPwNext] = useState('');
+  const [pwConfirm, setPwConfirm] = useState('');
+  const [pwSaving, setPwSaving] = useState(false);
+  const [pwError, setPwError] = useState<string | null>(null);
+  const [pwSuccess, setPwSuccess] = useState<string | null>(null);
+
+  const [activeModule, setActiveModule] = useState<'audit' | 'equipment' | 'admin'>('audit');
+  const [adminSubView, setAdminSubView] = useState<'activity' | 'users'>('activity');
   const [equipmentSubView, setEquipmentSubView] = useState<EquipmentSubView>('journal');
+  const [equipmentEntries, setEquipmentEntries] = useState<EquipmentShiftEntry[]>([]);
   const [equipmentMeta, setEquipmentMeta] = useState<{
     shiftCount: number;
     elecMultiplier: number;
@@ -153,6 +185,99 @@ export default function App() {
       setUploadSuccess((curr) => (curr === msg ? null : curr));
     }, 5000);
   }, []);
+
+  const checkAuthBootstrapStatus = useCallback(async () => {
+    setAuthChecking(true);
+    setAuthError(null);
+    try {
+      const status = await fetchAuthStatus();
+      setNeedsBootstrap(status.needsBootstrap);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Не удалось подключиться к серверу авторизации.'
+      );
+    } finally {
+      setAuthChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setCurrentUser(null);
+    });
+    void checkAuthBootstrapStatus();
+    return () => {
+      setUnauthorizedHandler(null);
+    };
+  }, [checkAuthBootstrapStatus]);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    if (currentUser.role !== 'admin' && activeModule === 'admin' && adminSubView === 'users') {
+      setAdminSubView('activity');
+    }
+  }, [currentUser, activeModule, adminSubView]);
+
+  // Automatically load Equipment Journal shifts after login so Cards Audit pulls surnames immediately
+  useEffect(() => {
+    if (!currentUser) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const loaded = await loadEquipmentJournal();
+        if (cancelled) return;
+        setEquipmentEntries(loaded.doc.entries);
+        setEquipmentMeta({
+          shiftCount: loaded.doc.entries.length,
+          elecMultiplier: loaded.doc.settings.elecMultiplier,
+          saveState: loaded.storageMode === 'server' ? 'saved_server' : 'saved_browser',
+        });
+      } catch {
+        // Non-blocking: equipment module can still retry when opened
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser]);
+
+  const handleLogout = useCallback(async () => {
+    await logoutSession();
+    setCurrentUser(null);
+    setPwModalOpen(false);
+    setMobileNavOpen(false);
+    setInspectorTarget(null);
+  }, []);
+
+  const handleChangeOwnPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwError(null);
+    setPwSuccess(null);
+    if (!pwCurrent || !pwNext) {
+      setPwError('Заполните текущий и новый пароль.');
+      return;
+    }
+    if (pwNext.length < 6) {
+      setPwError('Новый пароль должен содержать минимум 6 символов.');
+      return;
+    }
+    if (pwNext !== pwConfirm) {
+      setPwError('Подтверждение пароля не совпадает.');
+      return;
+    }
+    setPwSaving(true);
+    try {
+      await changeOwnPassword(pwCurrent, pwNext);
+      setPwSuccess('Пароль успешно изменён.');
+      setPwCurrent('');
+      setPwNext('');
+      setPwConfirm('');
+    } catch (err) {
+      setPwError(err instanceof Error ? err.message : 'Не удалось изменить пароль.');
+    } finally {
+      setPwSaving(false);
+    }
+  };
 
   const handleUpdateShelfSync = useCallback((next: ShelfSyncSettings) => {
     setShelfSync(next);
@@ -261,6 +386,7 @@ export default function App() {
 
   // Check Shelf server status + preload sample CSV (or auto-pull from Shelf on configured local PC)
   useEffect(() => {
+    if (!currentUser) return;
     let cancelled = false;
     (async () => {
       const status = await fetchShelfStatus();
@@ -319,11 +445,11 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [handleSyncLocalTimesheet, handleSyncShelf]);
+  }, [currentUser, handleSyncLocalTimesheet, handleSyncShelf]);
 
   // Scheduled automatic Shelf refresh
   useEffect(() => {
-    if (!shelfStatus?.configured || shelfSync.schedule === 'off') return;
+    if (!currentUser || !shelfStatus?.configured || shelfSync.schedule === 'off') return;
 
     if (shelfSync.schedule === '15m' || shelfSync.schedule === '60m') {
       const intervalMs = shelfSync.schedule === '15m' ? 15 * 60 * 1000 : 60 * 60 * 1000;
@@ -349,17 +475,104 @@ export default function App() {
     }, 60_000);
 
     return () => window.clearInterval(shiftTimer);
-  }, [shelfStatus?.configured, shelfSync.schedule, handleSyncShelf]);
+  }, [currentUser, shelfStatus?.configured, shelfSync.schedule, handleSyncShelf]);
 
   const activeReport = useMemo(() => {
     if (reports.length === 0) return null;
     return reports.find((r) => r.id === activeReportId) ?? reports[0];
   }, [reports, activeReportId]);
 
+  // Automatically convert Equipment Journal entries into ShiftRecords for Cards Audit
+  const equipmentDerivedShifts = useMemo<ShiftRecord[]>(() => {
+    if (equipmentEntries.length === 0) return [];
+    const dayStartMin = parseTimeToMinutes(rules.dayStartTime, 8 * 60);
+    const nightStartMin = parseTimeToMinutes(rules.nightStartTime, 20 * 60);
+    const list: ShiftRecord[] = [];
+
+    for (const e of equipmentEntries) {
+      const fillerName = e.filler.trim();
+      if (!fillerName) continue;
+      const parts = e.isoDate.split('-').map(Number);
+      if (parts.length !== 3) continue;
+      const shiftRaw = shiftKindLabel(e.shiftKind);
+      const interval = buildShiftIntervalMs(
+        parts[0],
+        parts[1],
+        parts[2],
+        shiftRaw,
+        dayStartMin,
+        nightStartMin
+      );
+      if (!interval) continue;
+
+      list.push({
+        id: `eq_${e.id}`,
+        dateStr: isoToRuDate(e.isoDate),
+        isoDate: e.isoDate,
+        shiftRaw,
+        shiftType: interval.shiftType,
+        startMs: interval.startMs,
+        endMs: interval.endMs,
+        priority: interval.priority,
+        fillerName,
+        machinistName: e.machinist.trim(),
+        source: 'equipment',
+      });
+    }
+
+    list.sort((a, b) => a.startMs - b.startMs || b.priority - a.priority);
+    return list;
+  }, [equipmentEntries, rules.dayStartTime, rules.nightStartTime]);
+
+  // Merge shifts with priority: manual > equipment (auto-synced) > xlsm
+  const effectiveTimesheet = useMemo<TimesheetState | null>(() => {
+    const baseShifts = timesheet?.shifts ?? [];
+    if (baseShifts.length === 0 && equipmentDerivedShifts.length === 0) {
+      return null;
+    }
+
+    const manualShifts = baseShifts.filter((s) => s.source === 'manual');
+    const xlsmShifts = baseShifts.filter((s) => s.source === 'xlsm');
+
+    const slotKey = (s: ShiftRecord) => `${s.isoDate}|${s.shiftType}`;
+    const manualKeys = new Set(manualShifts.map(slotKey));
+    const equipmentFiltered = equipmentDerivedShifts.filter((s) => !manualKeys.has(slotKey(s)));
+    const coveredKeys = new Set([...manualKeys, ...equipmentFiltered.map(slotKey)]);
+    const xlsmFiltered = xlsmShifts.filter((s) => !coveredKeys.has(slotKey(s)));
+
+    const merged = [...manualShifts, ...equipmentFiltered, ...xlsmFiltered].sort(
+      (a, b) => a.startMs - b.startMs || b.priority - a.priority
+    );
+
+    if (merged.length === 0) return null;
+
+    const fileName =
+      timesheet && equipmentDerivedShifts.length > 0
+        ? `${timesheet.fileName} + Журнал показателей`
+        : equipmentDerivedShifts.length > 0
+          ? 'Автосинхронизация из «Журнала показателей»'
+          : timesheet?.fileName ?? 'Табель смен';
+
+    return {
+      fileName,
+      importedAt: timesheet?.importedAt ?? new Date().toISOString(),
+      sheetName: timesheet?.sheetName ?? 'Журнал показателей',
+      availableSheets: timesheet?.availableSheets ?? ['Журнал показателей'],
+      totalRowsScanned: (timesheet?.totalRowsScanned ?? 0) + equipmentEntries.length,
+      dayShiftsCount: merged.filter((s) => s.shiftType === 'day').length,
+      nightShiftsCount: merged.filter((s) => s.shiftType === 'night').length,
+      customShiftsCount: merged.filter((s) => s.shiftType === 'custom').length,
+      skippedRowsCount: timesheet?.skippedRowsCount ?? 0,
+      dateRangeStart: merged[0]?.dateStr ?? null,
+      dateRangeEnd: merged[merged.length - 1]?.dateStr ?? null,
+      shifts: merged,
+    };
+  }, [timesheet, equipmentDerivedShifts, equipmentEntries.length]);
+
   const analysis = useMemo(() => {
     if (!activeReport) return null;
-    return runAuditAnalysis(activeReport, timesheet?.shifts ?? [], cardProfiles, rules);
-  }, [activeReport, timesheet, cardProfiles, rules]);
+    return runAuditAnalysis(activeReport, effectiveTimesheet?.shifts ?? [], cardProfiles, rules);
+  }, [activeReport, effectiveTimesheet, cardProfiles, rules]);
 
   const handleUploadCsv = async (file: File) => {
     setUploadError(null);
@@ -378,6 +591,11 @@ export default function App() {
       notifySuccess(
         `Загружен отчёт «${file.name}»: ${formatInt(dataset.receipts.length)} чеков (${dataset.metadata.encodingUsed}).`
       );
+      recordActivityEvent({
+        module: 'cards',
+        action: 'upload_csv',
+        summary: `Загружен CSV-отчёт «${file.name}» (${dataset.receipts.length} чеков)`,
+      });
     } catch (err) {
       setUploadError(
         err instanceof Error ? err.message : 'Ошибка при разборе CSV-файла отчёта Shelf.'
@@ -396,6 +614,11 @@ export default function App() {
       notifySuccess(
         `Загружен табель «${file.name}» (лист «${parsed.sheetName}»): ${formatInt(parsed.shifts.length)} смен (день: ${parsed.dayShiftsCount}, ночь: ${parsed.nightShiftsCount}, 00:00–08:00: ${parsed.customShiftsCount}).`
       );
+      recordActivityEvent({
+        module: 'cards',
+        action: 'upload_timesheet',
+        summary: `Загружен файл табеля «${file.name}» (${parsed.shifts.length} смен)`,
+      });
     } catch (err) {
       setUploadError(
         err instanceof Error ? err.message : 'Ошибка при чтении файла табеля XLSM/XLSX.'
@@ -465,10 +688,16 @@ export default function App() {
     setTimesheet(nextState);
     saveStoredTimesheet(nextState);
     notifySuccess(`Назначена смена ${shift.dateStr} (${shift.shiftRaw}) — ${shift.fillerName}.`);
+    recordActivityEvent({
+      module: 'cards',
+      action: 'add_manual_shift',
+      summary: `Добавлена ручная смена ${shift.dateStr} (${shift.shiftRaw}): ${shift.fillerName}`,
+    });
   };
 
   const handleDeleteShift = (shiftId: string) => {
     if (!timesheet) return;
+    const removed = timesheet.shifts.find((s) => s.id === shiftId);
     const nextShifts = timesheet.shifts.filter((s) => s.id !== shiftId);
     if (nextShifts.length === 0) {
       handleClearTimesheet();
@@ -485,6 +714,13 @@ export default function App() {
     };
     setTimesheet(nextState);
     saveStoredTimesheet(nextState);
+    if (removed) {
+      recordActivityEvent({
+        module: 'cards',
+        action: 'delete_shift',
+        summary: `Удалена смена ${removed.dateStr} (${removed.shiftRaw}): ${removed.fillerName}`,
+      });
+    }
   };
 
   const handleUpdateCardProfile = (cardNumber: string, status: CardStatus, comment: string) => {
@@ -501,6 +737,12 @@ export default function App() {
     }
     setCardProfiles(next);
     saveCardProfiles(next);
+    recordActivityEvent({
+      module: 'cards',
+      action: 'update_card_profile',
+      summary: `Обновлён статус карты ${cardNumber}: ${status}`,
+      details: comment.trim() ? `Комментарий: ${comment.trim()}` : undefined,
+    });
   };
 
   const handleQuickSetCardStatus = (cardNumber: string, status: CardStatus) => {
@@ -513,11 +755,21 @@ export default function App() {
     delete next[cardNumber];
     setCardProfiles(next);
     saveCardProfiles(next);
+    recordActivityEvent({
+      module: 'cards',
+      action: 'delete_card_profile',
+      summary: `Сброшен статус карты ${cardNumber}`,
+    });
   };
 
   const handleUpdateRules = (next: AuditRules) => {
     setRules(next);
     saveAuditRules(next);
+    recordActivityEvent({
+      module: 'cards',
+      action: 'update_rules',
+      summary: `Изменены правила аудита карт (порог: ${next.maxSwipesPerShift} повт., интервал: ${next.minIntervalMinutes} мин)`,
+    });
   };
 
   const triggerQuickXlsmPicker = () => {
@@ -687,6 +939,12 @@ export default function App() {
   const handleEquipmentNavClick = (id: EquipmentSubView) => {
     setActiveModule('equipment');
     setEquipmentSubView(id);
+    setMobileNavOpen(false);
+  };
+
+  const handleAdminNavClick = (sub: 'activity' | 'users') => {
+    setActiveModule('admin');
+    setAdminSubView(sub);
     setMobileNavOpen(false);
   };
 
@@ -864,10 +1122,66 @@ export default function App() {
           isCompact ? 'px-2 py-3 space-y-1.5 flex flex-col items-center' : 'px-3 py-4 space-y-1'
         }`}
       >
-        {activeModule === 'audit'
-          ? navItems.map((item) => {
+        {activeModule === 'equipment'
+          ? equipmentNavItems.map((item) => {
               const Icon = item.icon;
-              const isActive = activeView === item.id;
+              const isActive = equipmentSubView === item.id;
+              if (isCompact) {
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleEquipmentNavClick(item.id)}
+                    title={item.label}
+                    aria-label={item.label}
+                    className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors shrink-0 ${
+                      isActive
+                        ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
+                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        isActive ? 'text-[#E6C800]' : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                      }`}
+                    />
+                  </button>
+                );
+              }
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleEquipmentNavClick(item.id)}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    isActive
+                      ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2.5 truncate">
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        isActive ? 'text-[#E6C800]' : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                      }`}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.count !== undefined && (
+                    <span
+                      className={`font-mono tabular-nums text-[11px] shrink-0 ${
+                        isActive ? 'text-[#E6C800]' : 'text-[#7A8491] dark:text-[#7B8591]'
+                      }`}
+                    >
+                      {formatInt(item.count)}
+                    </span>
+                  )}
+                </button>
+              );
+            })
+          : navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeModule === 'audit' && activeView === item.id;
               if (isCompact) {
                 return (
                   <button
@@ -924,63 +1238,106 @@ export default function App() {
                   )}
                 </button>
               );
-            })
-          : equipmentNavItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = equipmentSubView === item.id;
-              if (isCompact) {
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleEquipmentNavClick(item.id)}
-                    title={item.label}
-                    aria-label={item.label}
-                    className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors shrink-0 ${
-                      isActive
-                        ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-                    }`}
-                  >
-                    <Icon
-                      className={`w-4 h-4 shrink-0 ${
-                        isActive ? 'text-[#E6C800]' : 'text-[#5B6470] dark:text-[#A7B0BA]'
-                      }`}
-                    />
-                  </button>
-                );
-              }
-              return (
+            })}
+
+        {/* System / Administration Links (Activity Log + Admin Users/Roles) */}
+        <div
+          className={`pt-3 mt-3 border-t border-[#D4DAE1] dark:border-[#3A414B] ${
+            isCompact ? 'flex flex-col items-center gap-1.5 w-full' : 'space-y-1'
+          }`}
+        >
+          {!isCompact && (
+            <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#7A8491] dark:text-[#7B8591]">
+              Контроль и доступ
+            </div>
+          )}
+
+          {isCompact ? (
+            <>
+              <button
+                type="button"
+                onClick={() => handleAdminNavClick('activity')}
+                title="Журнал действий"
+                aria-label="Журнал действий"
+                className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors shrink-0 ${
+                  activeModule === 'admin' && adminSubView === 'activity'
+                    ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                }`}
+              >
+                <History
+                  className={`w-4 h-4 shrink-0 ${
+                    activeModule === 'admin' && adminSubView === 'activity'
+                      ? 'text-[#E6C800]'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                  }`}
+                />
+              </button>
+              {currentUser?.role === 'admin' && (
                 <button
-                  key={item.id}
                   type="button"
-                  onClick={() => handleEquipmentNavClick(item.id)}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                    isActive
+                  onClick={() => handleAdminNavClick('users')}
+                  title="Пользователи и роли"
+                  aria-label="Пользователи и роли"
+                  className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors shrink-0 ${
+                    activeModule === 'admin' && adminSubView === 'users'
                       ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
                       : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                   }`}
                 >
-                  <span className="inline-flex items-center gap-2.5 truncate">
-                    <Icon
-                      className={`w-4 h-4 shrink-0 ${
-                        isActive ? 'text-[#E6C800]' : 'text-[#5B6470] dark:text-[#A7B0BA]'
-                      }`}
-                    />
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  {item.count !== undefined && (
-                    <span
-                      className={`font-mono tabular-nums text-[11px] shrink-0 ${
-                        isActive ? 'text-[#E6C800]' : 'text-[#7A8491] dark:text-[#7B8591]'
-                      }`}
-                    >
-                      {formatInt(item.count)}
-                    </span>
-                  )}
+                  <Shield
+                    className={`w-4 h-4 shrink-0 ${
+                      activeModule === 'admin' && adminSubView === 'users'
+                        ? 'text-[#E6C800]'
+                        : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                    }`}
+                  />
                 </button>
-              );
-            })}
+              )}
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => handleAdminNavClick('activity')}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                  activeModule === 'admin' && adminSubView === 'activity'
+                    ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                }`}
+              >
+                <History
+                  className={`w-4 h-4 shrink-0 ${
+                    activeModule === 'admin' && adminSubView === 'activity'
+                      ? 'text-[#E6C800]'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                  }`}
+                />
+                <span className="truncate">Журнал действий</span>
+              </button>
+              {currentUser?.role === 'admin' && (
+                <button
+                  type="button"
+                  onClick={() => handleAdminNavClick('users')}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    activeModule === 'admin' && adminSubView === 'users'
+                      ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                  }`}
+                >
+                  <Shield
+                    className={`w-4 h-4 shrink-0 ${
+                      activeModule === 'admin' && adminSubView === 'users'
+                        ? 'text-[#E6C800]'
+                        : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                    }`}
+                  />
+                  <span className="truncate">Пользователи и роли</span>
+                </button>
+              )}
+            </>
+          )}
+        </div>
       </nav>
 
       {/* Theme Switcher (Expanded segmented control or Compact icon button) */}
@@ -1036,9 +1393,9 @@ export default function App() {
       </div>
 
       {/* Quiet Loaded Data Context (hidden in collapsed icon-only rail) */}
-      {!isCompact &&
+      {!isCompact && activeModule !== 'admin' &&
         (activeModule === 'audit' ? (
-          <div className="p-4 border-t border-[#D4DAE1] dark:border-[#3A414B] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] space-y-1.5 shrink-0">
+          <div className="px-4 py-3 border-t border-[#D4DAE1] dark:border-[#3A414B] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] space-y-1.5 shrink-0">
             <div className="flex items-center justify-between gap-2">
               <span>Shelf:</span>
               <span
@@ -1052,15 +1409,19 @@ export default function App() {
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span>Табель XLSM:</span>
+              <span>Фамилии смен:</span>
               <span
                 className={`font-medium truncate max-w-[130px] ${
-                  timesheet
+                  effectiveTimesheet
                     ? 'text-[#2E8B3C] dark:text-[#46B958]'
                     : 'text-[#9A7B00] dark:text-[#E6C800]'
                 }`}
               >
-                {timesheet ? `${timesheet.shifts.length} смен` : 'Не загружен'}
+                {equipmentDerivedShifts.length > 0
+                  ? `Авто (${effectiveTimesheet?.shifts.length ?? 0})`
+                  : effectiveTimesheet
+                    ? `${effectiveTimesheet.shifts.length} смен`
+                    : 'Нет данных'}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
@@ -1071,7 +1432,7 @@ export default function App() {
             </div>
           </div>
         ) : (
-          <div className="p-4 border-t border-[#D4DAE1] dark:border-[#3A414B] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] space-y-1.5 shrink-0">
+          <div className="px-4 py-3 border-t border-[#D4DAE1] dark:border-[#3A414B] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] space-y-1.5 shrink-0">
             <div className="flex items-center justify-between gap-2">
               <span>Сохранение:</span>
               <span className="font-medium text-[#121417] dark:text-[#F3F5F7]">
@@ -1102,10 +1463,125 @@ export default function App() {
             </div>
           </div>
         ))}
+
+      {/* Current User & Session Actions */}
+      {currentUser && (
+        <div
+          className={`border-t border-[#D4DAE1] dark:border-[#3A414B] shrink-0 ${
+            isCompact ? 'px-2 py-2.5 flex flex-col items-center gap-1.5' : 'px-3 py-2.5'
+          }`}
+        >
+          {isCompact ? (
+            <>
+              {!currentUser.isEnvAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPwError(null);
+                    setPwSuccess(null);
+                    setPwModalOpen(true);
+                  }}
+                  title={`Сменить пароль (${currentUser.displayName})`}
+                  aria-label="Сменить пароль"
+                  className="w-9 h-9 inline-flex items-center justify-center rounded-md text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F] hover:text-[#121417] dark:hover:text-[#F3F5F7]"
+                >
+                  <KeyRound className="w-4 h-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                title={`Выйти (${currentUser.displayName})`}
+                aria-label="Выйти из системы"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-md text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#FEE2E2] dark:hover:bg-[#3A1E22] hover:text-[#DC2626] dark:hover:text-[#FCA5A5]"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </>
+          ) : (
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7] truncate">
+                  {currentUser.displayName}
+                </div>
+                <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] truncate">
+                  {ROLE_LABELS_RU[currentUser.role]} · @{currentUser.username}
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {!currentUser.isEnvAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPwError(null);
+                      setPwSuccess(null);
+                      setPwModalOpen(true);
+                    }}
+                    title="Сменить свой пароль"
+                    aria-label="Сменить свой пароль"
+                    className="p-1.5 rounded-md text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F] hover:text-[#121417] dark:hover:text-[#F3F5F7] transition-colors"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  title="Выйти из системы"
+                  aria-label="Выйти из системы"
+                  className="p-1.5 rounded-md text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#FEE2E2] dark:hover:bg-[#3A1E22] hover:text-[#DC2626] dark:hover:text-[#FCA5A5] transition-colors"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 
   const isVisualSidebarCompact = sidebarCollapsed && !sidebarHoverExpanded;
+
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-[#F4F5F7] dark:bg-[#121417] text-[#121417] dark:text-[#F3F5F7] flex items-center justify-center p-4">
+        <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-xl px-6 py-5 text-sm text-[#5B6470] dark:text-[#A7B0BA]">
+          Проверка доступа...
+        </div>
+      </div>
+    );
+  }
+
+  if (authError && !currentUser) {
+    return (
+      <div className="min-h-screen bg-[#F4F5F7] dark:bg-[#121417] text-[#121417] dark:text-[#F3F5F7] flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-xl p-6 space-y-4 text-center">
+          <p className="text-sm font-semibold text-[#DC2626] dark:text-[#FCA5A5]">{authError}</p>
+          <button
+            type="button"
+            onClick={() => void checkAuthBootstrapStatus()}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Повторить подключение
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <AuthGateView
+        needsBootstrap={needsBootstrap}
+        onAuthenticated={(user) => {
+          setCurrentUser(user);
+          setNeedsBootstrap(false);
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#F4F5F7] dark:bg-[#121417] text-[#121417] dark:text-[#F3F5F7] flex">
@@ -1182,13 +1658,21 @@ export default function App() {
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0 whitespace-nowrap">
               <span className="hidden sm:inline text-[#5B6470] dark:text-[#A7B0BA]">
-                {activeModule === 'audit' ? 'Контроль карт' : 'Показатели оборудования'}
+                {activeModule === 'audit'
+                  ? 'Контроль карт'
+                  : activeModule === 'equipment'
+                    ? 'Показатели оборудования'
+                    : 'Контроль и доступ'}
               </span>
               <span className="hidden sm:inline text-[#BFC7D1] dark:text-[#3A414B]">/</span>
               <h1 className="font-semibold text-[#121417] dark:text-[#F3F5F7] truncate">
                 {activeModule === 'audit'
                   ? VIEW_TITLES[activeView]
-                  : EQUIPMENT_VIEW_TITLES[equipmentSubView]}
+                  : activeModule === 'equipment'
+                    ? EQUIPMENT_VIEW_TITLES[equipmentSubView]
+                    : adminSubView === 'users'
+                      ? 'Пользователи и роли'
+                      : 'Журнал действий'}
               </h1>
             </div>
           </div>
@@ -1222,7 +1706,7 @@ export default function App() {
                   <span className="tabular-nums">{formatInt(activeReport.receipts.length)} чеков</span>
                 </>
               )
-            ) : (
+            ) : activeModule === 'equipment' ? (
               <>
                 <span className="tabular-nums text-[#121417] dark:text-[#F3F5F7] font-mono">
                   {formatInt(equipmentMeta.shiftCount)} смен
@@ -1230,12 +1714,29 @@ export default function App() {
                 <span aria-hidden="true">·</span>
                 <span>К-т эл.эн. ×{equipmentMeta.elecMultiplier}</span>
               </>
+            ) : (
+              <>
+                <span className="text-[#121417] dark:text-[#F3F5F7] font-medium">
+                  {currentUser.displayName}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{ROLE_LABELS_RU[currentUser.role]}</span>
+              </>
             )}
           </div>
 
           {/* Zone 3: 1 Primary Action Button */}
           <div className="shrink-0">
-            {activeModule === 'equipment' ? (
+            {activeModule === 'admin' ? (
+              <button
+                type="button"
+                onClick={() => setActiveModule('equipment')}
+                className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Table2 className="w-3.5 h-3.5" />
+                К журналу показателей
+              </button>
+            ) : activeModule === 'equipment' ? (
               <button
                 type="button"
                 onClick={() =>
@@ -1302,11 +1803,19 @@ export default function App() {
               : 'max-w-[1440px] p-4 sm:p-6'
           }`}
         >
-          {activeModule === 'equipment' ? (
+          {activeModule === 'admin' ? (
+            adminSubView === 'users' && currentUser.role === 'admin' ? (
+              <UsersRolesView currentUser={currentUser} />
+            ) : (
+              <ActivityLogView />
+            )
+          ) : activeModule === 'equipment' ? (
             <EquipmentModule
               activeSubView={equipmentSubView}
               onSelectSubView={setEquipmentSubView}
               shelfConfigured={Boolean(shelfStatus?.configured)}
+              userRole={currentUser.role}
+              onEntriesSync={setEquipmentEntries}
               onExportShiftsToAuditTimesheet={handleExportEquipmentShiftsToTimesheet}
               onMetaChange={setEquipmentMeta}
             />
@@ -1324,7 +1833,8 @@ export default function App() {
               reports={reports}
               activeReport={activeReport}
               analysis={analysis}
-              timesheet={timesheet}
+              timesheet={effectiveTimesheet}
+              equipmentSyncedShiftsCount={equipmentDerivedShifts.length}
               rules={rules}
               xlsmHasRawBuffer={rawXlsmBufferRef.current !== null}
               uploadError={uploadError}
@@ -1360,7 +1870,7 @@ export default function App() {
                 Загрузите отчёт Shelf GasStation для начала анализа
               </h2>
               <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA] leading-relaxed">
-                Выберите выгрузку «Документы по дисконтным картам» (.csv) и, при необходимости, табель смен «Журнал показателей» (.xlsm). Все данные обрабатываются и сохраняются локально на вашем компьютере.
+                Выберите выгрузку «Документы по дисконтным картам» (.csv). Фамилии наполнителей и машинистов автоматически подтягиваются из модуля «Показатели оборудования».
               </p>
               <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
                 <button
@@ -1386,7 +1896,7 @@ export default function App() {
               {activeView === 'overview' && (
                 <OverviewView
                   analysis={analysis}
-                  timesheet={timesheet}
+                  timesheet={effectiveTimesheet}
                   onNavigate={setActiveView}
                   onInspect={setInspectorTarget}
                   onQuickUploadXlsm={triggerQuickXlsmPicker}
@@ -1396,7 +1906,7 @@ export default function App() {
               {activeView === 'fillers' && (
                 <FillersView
                   analysis={analysis}
-                  timesheet={timesheet}
+                  timesheet={effectiveTimesheet}
                   onInspect={setInspectorTarget}
                   onQuickUploadXlsm={triggerQuickXlsmPicker}
                 />
@@ -1428,6 +1938,93 @@ export default function App() {
           onInspect={setInspectorTarget}
           onUpdateCardProfile={handleUpdateCardProfile}
         />
+      )}
+
+      {/* Own Password Change Modal */}
+      {pwModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#121417]/50 dark:bg-black/75">
+          <div className="w-full max-w-sm bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-xl p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                Смена пароля
+              </h2>
+              <button
+                type="button"
+                onClick={() => setPwModalOpen(false)}
+                className="p-1 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]"
+                aria-label="Закрыть"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleChangeOwnPasswordSubmit(e)} className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
+                  Текущий пароль
+                </label>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={pwCurrent}
+                  onChange={(e) => setPwCurrent(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-[#F4F5F7] dark:bg-[#121417] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg text-[#121417] dark:text-[#F3F5F7]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
+                  Новый пароль (минимум 6 символов)
+                </label>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={pwNext}
+                  onChange={(e) => setPwNext(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-[#F4F5F7] dark:bg-[#121417] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg text-[#121417] dark:text-[#F3F5F7]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
+                  Повторите новый пароль
+                </label>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={pwConfirm}
+                  onChange={(e) => setPwConfirm(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-[#F4F5F7] dark:bg-[#121417] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg text-[#121417] dark:text-[#F3F5F7]"
+                />
+              </div>
+
+              {pwError && (
+                <div className="text-xs text-[#DC2626] dark:text-[#FCA5A5] font-medium">
+                  {pwError}
+                </div>
+              )}
+              {pwSuccess && (
+                <div className="text-xs text-[#2E8B3C] dark:text-[#46B958] font-medium">
+                  {pwSuccess}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPwModalOpen(false)}
+                  className="px-3 py-1.5 text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]"
+                >
+                  Закрыть
+                </button>
+                <button
+                  type="submit"
+                  disabled={pwSaving}
+                  className="px-4 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg disabled:opacity-60 transition-colors"
+                >
+                  {pwSaving ? 'Сохранение...' : 'Сохранить'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

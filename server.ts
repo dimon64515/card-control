@@ -15,6 +15,14 @@ import {
   validateShelfReportRequest,
 } from './server/shelfSession.ts';
 import { createEquipmentRouter } from './server/equipmentRouter.ts';
+import { AuthStore } from './server/authStore.ts';
+import { ActivityLogStore } from './server/activityLog.ts';
+import {
+  AuthenticatedRequest,
+  createAuthAndAdminRouter,
+  createAuthMiddleware,
+  getClientIp,
+} from './server/authRouter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -35,13 +43,20 @@ async function createApp() {
   const app = express();
   app.disable('x-powered-by');
 
+  const authStore = new AuthStore(ROOT_DIR);
+  const activityLog = new ActivityLogStore(ROOT_DIR);
+  const { requireAuth } = createAuthMiddleware(authStore);
+
   // Mount isolated Equipment Production Metrics module router before the 64kb parser
   // so multi-year JSON journals (up to 20 MB) save cleanly to disk.
-  app.use('/api/equipment', createEquipmentRouter(ROOT_DIR));
+  app.use('/api/equipment', createEquipmentRouter(ROOT_DIR, authStore, activityLog));
 
   app.use(express.json({ limit: '64kb' }));
 
-  // Status endpoint — never returns credentials, cookies, or full filesystem paths
+  // Auth, RBAC users management, and activity audit log routes
+  app.use('/api', createAuthAndAdminRouter(authStore, activityLog));
+
+  // Status endpoint — used by CLI health probe and UI; never returns credentials, cookies, or full filesystem paths
   app.get('/api/shelf/status', (_req: Request, res: Response) => {
     let baseUrl = DEFAULT_SHELF_BASE_URL;
     let urlValid = true;
@@ -79,8 +94,8 @@ async function createApp() {
     });
   });
 
-  // Download fresh discount-card report CSV directly from Shelf GasStation
-  app.post('/api/shelf/report', async (req: Request, res: Response) => {
+  // Download fresh discount-card report CSV directly from Shelf GasStation (authenticated)
+  app.post('/api/shelf/report', requireAuth, async (req: Request, res: Response) => {
     if (!isSameOriginOrFetchHeader(req)) {
       res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
       return;
@@ -100,6 +115,18 @@ async function createApp() {
 
     try {
       const { buffer, fileName } = await fetchShelfReportCsv(baseUrl, params, true);
+      const actor = (req as AuthenticatedRequest).authUser!;
+      activityLog.append({
+        userId: actor.id,
+        username: actor.username,
+        displayName: actor.displayName,
+        role: actor.role,
+        module: 'cards',
+        action: 'shelf_cards_sync',
+        summary: `Загружен отчёт по дисконтным картам из Shelf (${params.dateBegin} – ${params.dateEnd})`,
+        details: `Файл: ${fileName}`,
+        ip: getClientIp(req),
+      });
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader('X-Shelf-Filename', encodeURIComponent(fileName));
       res.setHeader('Cache-Control', 'no-store');
@@ -115,8 +142,8 @@ async function createApp() {
     }
   });
 
-  // Read server-configured local XLSM timesheet from disk (path comes ONLY from .env)
-  app.get('/api/timesheet/local', (_req: Request, res: Response) => {
+  // Read server-configured local XLSM timesheet from disk (authenticated; path comes ONLY from .env)
+  app.get('/api/timesheet/local', requireAuth, (req: Request, res: Response) => {
     const tsInfo = getConfiguredTimesheetPath();
     if (!tsInfo) {
       res.status(404).json({
@@ -137,6 +164,17 @@ async function createApp() {
       }
 
       const data = fs.readFileSync(tsInfo.fullPath);
+      const actor = (req as AuthenticatedRequest).authUser!;
+      activityLog.append({
+        userId: actor.id,
+        username: actor.username,
+        displayName: actor.displayName,
+        role: actor.role,
+        module: 'cards',
+        action: 'timesheet_local_sync',
+        summary: `Загружен локальный файл табеля «${tsInfo.fileName}»`,
+        ip: getClientIp(req),
+      });
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader('X-Timesheet-Filename', encodeURIComponent(tsInfo.fileName));
       res.setHeader('X-Timesheet-Mtime', stat.mtime.toISOString());

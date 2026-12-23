@@ -1,5 +1,6 @@
 import { EquipmentBackupItem, EquipmentJournalDocument } from './types';
 import { createEmptyEquipmentJournal, DEFAULT_EQUIPMENT_SETTINGS } from './seedData';
+import { authFetch } from '../../lib/authClient';
 
 const LOCAL_STORAGE_KEY = 'limon_equipment_journal_v1';
 
@@ -60,19 +61,23 @@ export function saveEquipmentToLocalStorage(doc: EquipmentJournalDocument): void
 export async function loadEquipmentJournal(): Promise<{
   doc: EquipmentJournalDocument;
   storageMode: 'server' | 'browser' | 'empty';
+  serverTodayIso?: string;
 }> {
   try {
-    const res = await fetch('/api/equipment/journal', {
+    const res = await authFetch('/api/equipment/journal', {
       method: 'GET',
       cache: 'no-store',
     });
     if (res.ok) {
       const json = await res.json();
+      const serverTodayIso =
+        typeof json?.serverTodayIso === 'string' ? json.serverTodayIso : undefined;
       if (json?.exists && json?.data && Array.isArray(json.data.entries)) {
         const merged = mergeWithEquipmentDefaults(json.data);
         saveEquipmentToLocalStorage(merged);
-        return { doc: merged, storageMode: 'server' };
+        return { doc: merged, storageMode: 'server', serverTodayIso };
       }
+      return { doc: createEmptyEquipmentJournal(), storageMode: 'empty', serverTodayIso };
     }
   } catch {
     // Fall back to localStorage
@@ -89,26 +94,25 @@ export async function loadEquipmentJournal(): Promise<{
 export async function persistEquipmentJournal(
   doc: EquipmentJournalDocument,
   options?: { backupReason?: 'pre-import' }
-): Promise<{ savedOnServer: boolean; updatedAt: string; error?: string }> {
+): Promise<{ savedOnServer: boolean; updatedAt: string; error?: string; forbidden?: boolean }> {
   const stamped: EquipmentJournalDocument = {
     ...doc,
     updatedAt: new Date().toISOString(),
   };
-  saveEquipmentToLocalStorage(stamped);
 
   try {
     const qs = options?.backupReason
       ? `?backupReason=${encodeURIComponent(options.backupReason)}`
       : '';
-    const res = await fetch(`/api/equipment/journal${qs}`, {
+    const res = await authFetch(`/api/equipment/journal${qs}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        'X-Requested-With': 'fetch',
       },
       body: JSON.stringify(stamped),
     });
     if (res.ok) {
+      saveEquipmentToLocalStorage(stamped);
       const json = await res.json().catch(() => ({}));
       return {
         savedOnServer: true,
@@ -119,10 +123,12 @@ export async function persistEquipmentJournal(
     return {
       savedOnServer: false,
       updatedAt: stamped.updatedAt,
-      error: typeof errJson?.error === 'string' ? errJson.error : undefined,
+      forbidden: res.status === 403 || res.status === 401,
+      error: typeof errJson?.error === 'string' ? errJson.error : `Ошибка сохранения (HTTP ${res.status})`,
     };
   } catch {
-    // Saved locally in browser as fallback
+    // Saved locally in browser as fallback when offline
+    saveEquipmentToLocalStorage(stamped);
   }
 
   return { savedOnServer: false, updatedAt: stamped.updatedAt };
@@ -132,7 +138,7 @@ export async function fetchEquipmentBackups(): Promise<{
   backups: EquipmentBackupItem[];
   currentSizeBytes: number;
 }> {
-  const res = await fetch('/api/equipment/backups', {
+  const res = await authFetch('/api/equipment/backups', {
     method: 'GET',
     cache: 'no-store',
   });
@@ -150,11 +156,10 @@ export async function fetchEquipmentBackups(): Promise<{
 export async function createManualEquipmentBackup(
   doc: EquipmentJournalDocument
 ): Promise<EquipmentBackupItem> {
-  const res = await fetch('/api/equipment/backups', {
+  const res = await authFetch('/api/equipment/backups', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'X-Requested-With': 'fetch',
     },
     body: JSON.stringify({
       reason: 'manual',
@@ -172,11 +177,10 @@ export async function createManualEquipmentBackup(
 export async function restoreEquipmentBackup(
   fileName: string
 ): Promise<EquipmentJournalDocument> {
-  const res = await fetch('/api/equipment/backups/restore', {
+  const res = await authFetch('/api/equipment/backups/restore', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'X-Requested-With': 'fetch',
     },
     body: JSON.stringify({ fileName }),
   });
@@ -190,11 +194,8 @@ export async function restoreEquipmentBackup(
 }
 
 export async function deleteEquipmentBackup(fileName: string): Promise<void> {
-  const res = await fetch(`/api/equipment/backups/${encodeURIComponent(fileName)}`, {
+  const res = await authFetch(`/api/equipment/backups/${encodeURIComponent(fileName)}`, {
     method: 'DELETE',
-    headers: {
-      'X-Requested-With': 'fetch',
-    },
   });
   if (!res.ok) {
     const json = await res.json().catch(() => ({}));
@@ -202,6 +203,22 @@ export async function deleteEquipmentBackup(fileName: string): Promise<void> {
   }
 }
 
-export function getEquipmentBackupDownloadUrl(fileName: string): string {
-  return `/api/equipment/backups/${encodeURIComponent(fileName)}/download`;
+export async function downloadEquipmentBackup(fileName: string): Promise<void> {
+  const res = await authFetch(
+    `/api/equipment/backups/${encodeURIComponent(fileName)}/download`,
+    { method: 'GET', cache: 'no-store' }
+  );
+  if (!res.ok) {
+    const json = await res.json().catch(() => ({}));
+    throw new Error(json?.error || 'Не удалось скачать резервную копию.');
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

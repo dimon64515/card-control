@@ -6,3 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+.limon-version.json
+data/users.json
+data/activity-log.jsonl
+data/pre-update-backup_*/
+

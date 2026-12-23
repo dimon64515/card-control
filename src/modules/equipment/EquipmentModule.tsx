@@ -12,6 +12,7 @@ import {
   computeEquipmentRows,
   createDayShifts,
   getMonthKey,
+  isoToRuDate,
   sortEntries,
 } from './formulaEngine';
 import {
@@ -28,11 +29,20 @@ import {
   EquipmentPivotSheetsView,
   PivotSheetKind,
 } from './components/EquipmentPivotSheetsView';
+import { UserRole } from '../../lib/authClient';
+
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
 
 export interface EquipmentModuleProps {
   activeSubView: EquipmentSubView;
   onSelectSubView: (view: EquipmentSubView) => void;
   shelfConfigured: boolean;
+  userRole: UserRole;
+  onEntriesSync?: (entries: EquipmentShiftEntry[]) => void;
   onExportShiftsToAuditTimesheet?: (entries: EquipmentShiftEntry[]) => void;
   onMetaChange?: (meta: {
     shiftCount: number;
@@ -54,10 +64,13 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
   activeSubView,
   onSelectSubView,
   shelfConfigured,
+  userRole,
+  onEntriesSync,
   onExportShiftsToAuditTimesheet,
   onMetaChange,
 }) => {
   const [doc, setDoc] = useState<EquipmentJournalDocument | null>(null);
+  const [todayIso, setTodayIso] = useState<string>(() => getLocalTodayIso());
   const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
   const [saveState, setSaveState] = useState<
     'idle' | 'saving' | 'saved_server' | 'saved_browser'
@@ -71,6 +84,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
 
   const saveTimerRef = useRef<number | null>(null);
   const didHydrateRef = useRef(false);
+  const canEditAllDays = userRole === 'admin' || userRole === 'manager';
 
   const showNotice = useCallback((type: 'ok' | 'err', text: string) => {
     setNotice({ type, text });
@@ -79,14 +93,22 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
     }, 5500);
   }, []);
 
-  // Load persisted journal (server JSON -> localStorage -> reference seed)
+  const reloadFromServer = useCallback(async () => {
+    const { doc: loaded, storageMode, serverTodayIso } = await loadEquipmentJournal();
+    if (serverTodayIso) setTodayIso(serverTodayIso);
+    setDoc(loaded);
+    setSaveState(storageMode === 'server' ? 'saved_server' : 'saved_browser');
+    return loaded;
+  }, []);
+
+  // Load persisted journal (server JSON -> localStorage -> empty)
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const { doc: loaded, storageMode } = await loadEquipmentJournal();
+      const { doc: loaded, storageMode, serverTodayIso } = await loadEquipmentJournal();
       if (cancelled) return;
+      if (serverTodayIso) setTodayIso(serverTodayIso);
       setDoc(loaded);
-      // For multi-year datasets (>90 shifts), auto-select the latest month so the grid renders instantly
       if (loaded.entries.length > 90) {
         const months = Array.from(new Set(loaded.entries.map((e) => getMonthKey(e.isoDate)))).sort();
         if (months.length > 0) {
@@ -101,19 +123,36 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
     };
   }, []);
 
+  // Automatically sync equipment entries up to App.tsx so Cards Check module pulls personnel live
+  useEffect(() => {
+    if (!doc || !onEntriesSync) return;
+    onEntriesSync(doc.entries);
+  }, [doc, onEntriesSync]);
+
   // Debounced persistence on any edit
-  const scheduleSave = useCallback((nextDoc: EquipmentJournalDocument) => {
-    if (!didHydrateRef.current) return;
-    setSaveState('saving');
-    if (saveTimerRef.current) {
-      window.clearTimeout(saveTimerRef.current);
-    }
-    saveTimerRef.current = window.setTimeout(() => {
-      void persistEquipmentJournal(nextDoc).then(({ savedOnServer }) => {
-        setSaveState(savedOnServer ? 'saved_server' : 'saved_browser');
-      });
-    }, 450);
-  }, []);
+  const scheduleSave = useCallback(
+    (nextDoc: EquipmentJournalDocument) => {
+      if (!didHydrateRef.current) return;
+      setSaveState('saving');
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = window.setTimeout(() => {
+        void persistEquipmentJournal(nextDoc).then(async (res) => {
+          if (res.savedOnServer) {
+            setSaveState('saved_server');
+          } else if (res.forbidden) {
+            showNotice('err', res.error || 'Недостаточно прав для сохранения этого изменения.');
+            await reloadFromServer();
+          } else {
+            setSaveState('saved_browser');
+            if (res.error) showNotice('err', res.error);
+          }
+        });
+      }, 450);
+    },
+    [reloadFromServer, showNotice]
+  );
 
   useEffect(() => {
     return () => {
@@ -144,6 +183,11 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
     return Array.from(set).sort();
   }, [doc]);
 
+  const hasTodayEntries = useMemo(
+    () => Boolean(doc?.entries.some((e) => e.isoDate === todayIso)),
+    [doc, todayIso]
+  );
+
   useEffect(() => {
     if (!doc || !onMetaChange) return;
     onMetaChange({
@@ -156,14 +200,24 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
   const handleUpdateEntry = useCallback(
     (entryId: string, patch: Partial<EquipmentShiftEntry>) => {
       updateDoc((prev) => {
+        const target = prev.entries.find((e) => e.id === entryId);
+        if (!target) return prev;
+        if (!canEditAllDays && target.isoDate !== todayIso) {
+          showNotice(
+            'err',
+            `Оператор может редактировать только сегодняшний день (${isoToRuDate(todayIso)}).`
+          );
+          return prev;
+        }
+
         const nextMachinists =
-          patch.machinist && !prev.settings.machinists.includes(patch.machinist)
+          canEditAllDays && patch.machinist && !prev.settings.machinists.includes(patch.machinist)
             ? [...prev.settings.machinists, patch.machinist].sort((a, b) =>
                 a.localeCompare(b, 'ru')
               )
             : prev.settings.machinists;
         const nextFillers =
-          patch.filler && !prev.settings.fillers.includes(patch.filler)
+          canEditAllDays && patch.filler && !prev.settings.fillers.includes(patch.filler)
             ? [...prev.settings.fillers, patch.filler].sort((a, b) => a.localeCompare(b, 'ru'))
             : prev.settings.fillers;
 
@@ -178,14 +232,18 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
         };
       });
     },
-    [updateDoc]
+    [canEditAllDays, showNotice, todayIso, updateDoc]
   );
 
   const handleAddNextDay = useCallback(() => {
+    if (!canEditAllDays) {
+      showNotice('err', 'Добавлять произвольные сутки могут только Начальник и Админ.');
+      return;
+    }
     updateDoc((prev) => {
       const sorted = sortEntries(prev.entries);
       const last = sorted[sorted.length - 1];
-      const nextIso = last ? addDaysIso(last.isoDate, 1) : new Date().toISOString().slice(0, 10);
+      const nextIso = last ? addDaysIso(last.isoDate, 1) : todayIso;
       const added = createDayShifts(nextIso, last?.machinist || '', last?.filler || '');
       const nextMonth = getMonthKey(nextIso);
       if (selectedMonth !== 'ALL' && selectedMonth !== nextMonth) {
@@ -196,21 +254,45 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
         entries: sortEntries([...prev.entries, ...added]),
       };
     });
-  }, [selectedMonth, updateDoc]);
+  }, [canEditAllDays, selectedMonth, showNotice, todayIso, updateDoc]);
+
+  const handleAddToday = useCallback(() => {
+    updateDoc((prev) => {
+      if (prev.entries.some((e) => e.isoDate === todayIso)) return prev;
+      const sorted = sortEntries(prev.entries);
+      const last = sorted[sorted.length - 1];
+      const added = createDayShifts(todayIso, last?.machinist || '', last?.filler || '');
+      const nextMonth = getMonthKey(todayIso);
+      if (selectedMonth !== 'ALL' && selectedMonth !== nextMonth) {
+        setSelectedMonth(nextMonth);
+      }
+      return {
+        ...prev,
+        entries: sortEntries([...prev.entries, ...added]),
+      };
+    });
+  }, [selectedMonth, todayIso, updateDoc]);
 
   const handleDeleteDay = useCallback(
     (isoDate: string) => {
+      if (!canEditAllDays) {
+        showNotice('err', 'Удалять сутки могут только Начальник и Админ.');
+        return;
+      }
       updateDoc((prev) => ({
         ...prev,
         entries: prev.entries.filter((e) => e.isoDate !== isoDate),
       }));
     },
-    [updateDoc]
+    [canEditAllDays, showNotice, updateDoc]
   );
 
   const handleImportExcelFile = useCallback(
     async (file: File) => {
-      if (!doc) return;
+      if (!doc || !canEditAllDays) {
+        showNotice('err', 'Импорт Excel доступен только ролям «Начальник» и «Админ».');
+        return;
+      }
       try {
         const buffer = await file.arrayBuffer();
         const imported = importEquipmentFromWorkbook(buffer, doc.settings, file.name);
@@ -229,12 +311,10 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
         };
         setDoc(nextDoc);
 
-        // Save immediately with pre-import backup of previous JSON on server
         setSaveState('saving');
         const saveRes = await persistEquipmentJournal(nextDoc, { backupReason: 'pre-import' });
         setSaveState(saveRes.savedOnServer ? 'saved_server' : 'saved_browser');
 
-        // Auto-select latest month if multi-month/multi-year workbook to keep grid fast
         const importedMonths = Array.from(
           new Set(sortedEntries.map((e) => getMonthKey(e.isoDate)))
         ).sort();
@@ -263,7 +343,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
         );
       }
     },
-    [doc, showNotice]
+    [canEditAllDays, doc, showNotice]
   );
 
   const handleRestoreBackupDoc = useCallback(
@@ -273,7 +353,9 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
       const months = Array.from(
         new Set(restored.entries.map((e) => getMonthKey(e.isoDate)))
       ).sort();
-      setSelectedMonth(restored.entries.length > 90 && months.length > 0 ? months[months.length - 1] : 'ALL');
+      setSelectedMonth(
+        restored.entries.length > 90 && months.length > 0 ? months[months.length - 1] : 'ALL'
+      );
       showNotice('ok', `Журнал восстановлен из резервной копии ${fileName}.`);
     },
     [showNotice]
@@ -312,6 +394,17 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
 
   const handleApplyShelfShifts = useCallback(
     (updates: ParsedShelfShiftData[]) => {
+      const allowed = canEditAllDays
+        ? updates
+        : updates.filter((u) => u.isoDate === todayIso);
+      if (allowed.length === 0) {
+        showNotice(
+          'err',
+          `Оператор может применять данные Shelf только за сегодняшний день (${isoToRuDate(todayIso)}).`
+        );
+        return;
+      }
+
       const nowIso = new Date().toISOString();
       updateDoc((prev) => {
         const map = new Map<string, EquipmentShiftEntry>();
@@ -319,7 +412,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
           map.set(`${e.isoDate}__${e.shiftKind}`, e);
         }
 
-        for (const u of updates) {
+        for (const u of allowed) {
           const key = `${u.isoDate}__${u.shiftKind}`;
           const existing = map.get(key);
           if (existing) {
@@ -361,19 +454,27 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
           entries: sortEntries(Array.from(map.values())),
         };
       });
-      showNotice('ok', `Обновлена реализация из Shelf по ${updates.length} сменам.`);
+      showNotice('ok', `Обновлена реализация из Shelf по ${allowed.length} сменам.`);
     },
-    [showNotice, updateDoc]
+    [canEditAllDays, showNotice, todayIso, updateDoc]
   );
 
   const handleUpdateSettings = useCallback(
     (nextSettings: EquipmentSettings) => {
+      if (!canEditAllDays) {
+        showNotice('err', 'Изменение настроек доступно только Начальнику и Админу.');
+        return;
+      }
       updateDoc((prev) => ({ ...prev, settings: nextSettings }));
     },
-    [updateDoc]
+    [canEditAllDays, showNotice, updateDoc]
   );
 
   const handleClearAllEntries = useCallback(() => {
+    if (!canEditAllDays) {
+      showNotice('err', 'Очистка журнала доступна только Начальнику и Админу.');
+      return;
+    }
     updateDoc((prev) => ({
       ...prev,
       baseline: null,
@@ -382,7 +483,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
     }));
     setSelectedMonth('ALL');
     showNotice('ok', 'Журнал очищен. Нажмите «+ Сутки» или «Импорт Excel / CSV» для начала работы.');
-  }, [showNotice, updateDoc]);
+  }, [canEditAllDays, showNotice, updateDoc]);
 
   if (!doc) {
     return (
@@ -416,10 +517,14 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
             selectedMonth={selectedMonth}
             availableMonths={availableMonths}
             shelfConfigured={shelfConfigured}
+            userRole={userRole}
+            todayIso={todayIso}
+            hasTodayEntries={hasTodayEntries}
             onSelectMonth={setSelectedMonth}
             onUpdateEntry={handleUpdateEntry}
             onDeleteDay={handleDeleteDay}
             onAddNextDay={handleAddNextDay}
+            onAddToday={handleAddToday}
             onExportExcel={handleExportExcel}
             onOpenShelfModal={(preset) => {
               setShelfModalPreset(preset || null);
@@ -455,6 +560,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
           <EquipmentSettingsView
             doc={doc}
             shelfConfigured={shelfConfigured}
+            userRole={userRole}
             onUpdateSettings={handleUpdateSettings}
             onRestoreBackupDoc={handleRestoreBackupDoc}
             onImportExcelFile={(f) => void handleImportExcelFile(f)}
@@ -465,7 +571,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
                     onExportShiftsToAuditTimesheet(doc.entries);
                     showNotice(
                       'ok',
-                      'Смены с фамилиями наполнителей переданы в табель модуля «Контроль карт».'
+                      'Фамилии из журнала показателей синхронизируются с разделом проверки карт автоматически.'
                     );
                   }
                 : undefined
@@ -505,13 +611,17 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
         <ShelfRealizationModal
           isOpen={shelfModalOpen}
           shelfConfigured={shelfConfigured}
+          userRole={userRole}
+          todayIso={todayIso}
           config={doc.settings.shelfConfig}
           entries={doc.entries}
           preset={shelfModalPreset}
           onClose={() => setShelfModalOpen(false)}
-          onUpdateShelfConfig={(nextShelf) =>
-            handleUpdateSettings({ ...doc.settings, shelfConfig: nextShelf })
-          }
+          onUpdateShelfConfig={(nextShelf) => {
+            if (canEditAllDays) {
+              handleUpdateSettings({ ...doc.settings, shelfConfig: nextShelf });
+            }
+          }}
           onApplyShifts={handleApplyShelfShifts}
         />
       )}

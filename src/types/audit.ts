@@ -68,7 +68,7 @@ export interface ShiftRecord {
   priority: number; // 2 for explicit time ranges (00:00 - 08:00), 1 for standard day/night
   fillerName: string;
   machinistName: string;
-  source: 'xlsm' | 'manual';
+  source: 'xlsm' | 'manual' | 'equipment';
 }
 
 export interface TimesheetState {

@@ -1,4 +1,5 @@
 import { ShelfPeriodPreset, ShelfServerStatus, ShelfSyncSettings } from '../types/audit';
+import { authFetch } from './authClient';
 
 function toLocalIsoDate(date: Date): string {
   const y = date.getFullYear();
@@ -87,11 +88,10 @@ export async function fetchShelfReportFromServer(params: {
   dateEnd: string;
   timeEnd: string;
 }): Promise<{ buffer: ArrayBuffer; fileName: string }> {
-  const res = await fetch('/api/shelf/report', {
+  const res = await authFetch('/api/shelf/report', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'X-Requested-With': 'fetch',
     },
     body: JSON.stringify({
       dateBegin: params.dateBegin,
@@ -128,7 +128,7 @@ export async function fetchLocalTimesheetFromServer(): Promise<{
   fileName: string;
   mtime: string | null;
 }> {
-  const res = await fetch('/api/timesheet/local', { cache: 'no-store' });
+  const res = await authFetch('/api/timesheet/local', { cache: 'no-store' });
   if (!res.ok) {
     let errText = `Не удалось прочитать табель с диска (HTTP ${res.status})`;
     try {

@@ -1,0 +1,274 @@
+export type UserRole = 'admin' | 'manager' | 'operator';
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastLoginAt: string | null;
+  isEnvAdmin?: boolean;
+}
+
+export type ActivityModule = 'auth' | 'equipment' | 'cards' | 'users' | 'system';
+
+export interface ActivityLogEntry {
+  id: string;
+  timestamp: string;
+  userId: string;
+  username: string;
+  displayName: string;
+  role: UserRole | 'system';
+  module: ActivityModule;
+  action: string;
+  summary: string;
+  details?: string;
+  ip?: string;
+}
+
+export const ROLE_LABELS_RU: Record<UserRole, string> = {
+  admin: 'Админ',
+  manager: 'Начальник',
+  operator: 'Оператор',
+};
+
+export const ROLE_DESCRIPTIONS_RU: Record<UserRole, string> = {
+  admin: 'Полный доступ: управление пользователями и ролями, все дни журнала, бэкапы, настройки, журнал действий',
+  manager: 'Редактирование всех дней в журнале показателей, импорт Excel, бэкапы, проверка карт, журнал действий',
+  operator: 'Редактирование только сегодняшнего дня в журнале показателей и подтягивание реализации за сегодня',
+};
+
+// Keep session Bearer token strictly in JS memory (never in localStorage or sessionStorage)
+let inMemoryToken: string | null = null;
+let onUnauthorizedHandler: (() => void) | null = null;
+
+export function setAuthToken(token: string | null): void {
+  inMemoryToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryToken;
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  onUnauthorizedHandler = handler;
+}
+
+export function getAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'fetch',
+    ...(extra || {}),
+  };
+  if (inMemoryToken) {
+    headers.Authorization = `Bearer ${inMemoryToken}`;
+  }
+  return headers;
+}
+
+export async function authFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const incomingHeaders = new Headers(init?.headers || {});
+  if (!incomingHeaders.has('X-Requested-With')) {
+    incomingHeaders.set('X-Requested-With', 'fetch');
+  }
+  if (inMemoryToken && !incomingHeaders.has('Authorization')) {
+    incomingHeaders.set('Authorization', `Bearer ${inMemoryToken}`);
+  }
+  const res = await fetch(input, {
+    ...init,
+    headers: incomingHeaders,
+  });
+  if (res.status === 401 && inMemoryToken) {
+    inMemoryToken = null;
+    if (onUnauthorizedHandler) onUnauthorizedHandler();
+  }
+  return res;
+}
+
+export async function fetchAuthStatus(): Promise<{
+  needsBootstrap: boolean;
+  hasEnvAdmin: boolean;
+}> {
+  const res = await fetch('/api/auth/status', { cache: 'no-store' });
+  if (!res.ok) {
+    throw new Error('Сервер авторизации недоступен.');
+  }
+  return (await res.json()) as { needsBootstrap: boolean; hasEnvAdmin: boolean };
+}
+
+export async function bootstrapAdminAccount(input: {
+  username: string;
+  displayName: string;
+  password: string;
+}): Promise<{ token: string; user: AuthUser }> {
+  const res = await fetch('/api/auth/bootstrap', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'fetch',
+    },
+    body: JSON.stringify(input),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || !json.token || !json.user) {
+    throw new Error(json.error || 'Не удалось создать администратора.');
+  }
+  setAuthToken(json.token);
+  return { token: json.token as string, user: json.user as AuthUser };
+}
+
+export async function loginWithPassword(
+  username: string,
+  password: string
+): Promise<{ token: string; user: AuthUser }> {
+  const res = await fetch('/api/auth/login', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'fetch',
+    },
+    body: JSON.stringify({ username, password }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || !json.token || !json.user) {
+    throw new Error(json.error || 'Неверный логин или пароль.');
+  }
+  setAuthToken(json.token);
+  return { token: json.token as string, user: json.user as AuthUser };
+}
+
+export async function logoutSession(): Promise<void> {
+  try {
+    if (inMemoryToken) {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+      });
+    }
+  } catch {
+    // Ignore network error on logout
+  } finally {
+    setAuthToken(null);
+  }
+}
+
+export async function changeOwnPassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<void> {
+  const res = await authFetch('/api/auth/change-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json.error || 'Не удалось изменить пароль.');
+  }
+  if (typeof json.token === 'string' && json.token) {
+    setAuthToken(json.token);
+  }
+}
+
+export async function fetchUsersList(): Promise<AuthUser[]> {
+  const res = await authFetch('/api/users', { cache: 'no-store' });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json.error || 'Не удалось загрузить список пользователей.');
+  }
+  return Array.isArray(json.users) ? (json.users as AuthUser[]) : [];
+}
+
+export async function createUserAccount(input: {
+  username: string;
+  displayName: string;
+  role: UserRole;
+  password: string;
+}): Promise<AuthUser> {
+  const res = await authFetch('/api/users', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || !json.user) {
+    throw new Error(json.error || 'Не удалось создать пользователя.');
+  }
+  return json.user as AuthUser;
+}
+
+export async function updateUserAccount(
+  id: string,
+  patch: {
+    displayName?: string;
+    role?: UserRole;
+    active?: boolean;
+    password?: string;
+  }
+): Promise<AuthUser> {
+  const res = await authFetch(`/api/users/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || !json.user) {
+    throw new Error(json.error || 'Не удалось обновить данные пользователя.');
+  }
+  return json.user as AuthUser;
+}
+
+export async function deleteUserAccount(id: string): Promise<void> {
+  const res = await authFetch(`/api/users/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json.error || 'Не удалось удалить пользователя.');
+  }
+}
+
+export async function fetchActivityLog(params?: {
+  module?: string;
+  role?: string;
+  search?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  limit?: number;
+}): Promise<{ entries: ActivityLogEntry[]; total: number; scope: 'all' | 'own' }> {
+  const qs = new URLSearchParams();
+  if (params?.module && params.module !== 'all') qs.set('module', params.module);
+  if (params?.role && params.role !== 'all') qs.set('role', params.role);
+  if (params?.search?.trim()) qs.set('search', params.search.trim());
+  if (params?.dateFrom) qs.set('dateFrom', params.dateFrom);
+  if (params?.dateTo) qs.set('dateTo', params.dateTo);
+  if (params?.limit) qs.set('limit', String(params.limit));
+
+  const res = await authFetch(`/api/audit-log?${qs.toString()}`, { cache: 'no-store' });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json.error || 'Не удалось загрузить журнал действий.');
+  }
+  return {
+    entries: Array.isArray(json.entries) ? (json.entries as ActivityLogEntry[]) : [],
+    total: typeof json.total === 'number' ? json.total : 0,
+    scope: json.scope === 'own' ? 'own' : 'all',
+  };
+}
+
+export function recordActivityEvent(payload: {
+  module: 'cards' | 'equipment' | 'system';
+  action: string;
+  summary: string;
+  details?: string;
+}): void {
+  if (!inMemoryToken) return;
+  void authFetch('/api/audit-log/event', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  }).catch(() => {
+    // Non-blocking audit telemetry
+  });
+}

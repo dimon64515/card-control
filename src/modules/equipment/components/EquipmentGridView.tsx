@@ -4,10 +4,12 @@ import {
   ChevronRight,
   CloudDownload,
   Download,
+  Lock,
   Plus,
   Search,
   Trash2,
 } from 'lucide-react';
+import { UserRole } from '../../../lib/authClient';
 import {
   ComputedDailyRow,
   ComputedEquipmentRow,
@@ -21,6 +23,7 @@ import {
   formatMonthLabelRu,
   formatRuNum,
   formatRuPercent,
+  isoToRuDate,
   parseHoursMinutes,
   parseLocalizedNumber,
 } from '../formulaEngine';
@@ -51,10 +54,14 @@ interface EquipmentGridViewProps {
   selectedMonth: string; // 'ALL' or 'YYYY-MM'
   availableMonths: string[];
   shelfConfigured: boolean;
+  userRole: UserRole;
+  todayIso: string;
+  hasTodayEntries: boolean;
   onSelectMonth: (month: string) => void;
   onUpdateEntry: (entryId: string, patch: Partial<EquipmentShiftEntry>) => void;
   onDeleteDay: (isoDate: string) => void;
   onAddNextDay: () => void;
+  onAddToday: () => void;
   onExportExcel: () => void;
   onOpenShelfModal: (preset?: { isoDate: string; shiftKind?: EquipmentShiftEntry['shiftKind'] }) => void;
 }
@@ -68,6 +75,8 @@ interface EditableCellProps {
   listId?: string;
   warningMessage?: string;
   isShelfFilled?: boolean;
+  readOnly?: boolean;
+  readOnlyHint?: string;
   widthClass: string;
   onCloudImport?: () => void;
   cloudTitle?: string;
@@ -84,6 +93,8 @@ const EditableCell: React.FC<EditableCellProps> = ({
   listId,
   warningMessage,
   isShelfFilled = false,
+  readOnly = false,
+  readOnlyHint,
   widthClass,
   onCloudImport,
   cloudTitle,
@@ -94,11 +105,13 @@ const EditableCell: React.FC<EditableCellProps> = ({
   const [draft, setDraft] = useState(displayValue);
 
   const startEdit = () => {
+    if (readOnly) return;
     setDraft(displayValue);
     setEditing(true);
   };
 
   const commit = () => {
+    if (readOnly) return;
     setEditing(false);
     if (draft !== displayValue) {
       onCommit(draft);
@@ -106,6 +119,7 @@ const EditableCell: React.FC<EditableCellProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (readOnly) return;
     if (e.key === 'Enter') {
       e.preventDefault();
       commit();
@@ -127,6 +141,21 @@ const EditableCell: React.FC<EditableCellProps> = ({
 
   const alignClass =
     align === 'left' ? 'text-left' : align === 'center' ? 'text-center' : 'text-right';
+
+  if (readOnly) {
+    return (
+      <td
+        className={`border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 relative ${widthClass} ${
+          warningMessage
+            ? 'bg-[#FEF2F2] dark:bg-[#2A1519] text-[#DC2626] dark:text-[#FCA5A5] font-semibold'
+            : 'bg-[#F8F9FA] dark:bg-[#1E2228] text-[#5B6470] dark:text-[#A7B0BA]'
+        } ${alignClass} ${align === 'right' ? 'font-mono tabular-nums' : 'font-sans'} text-[11px]`}
+        title={warningMessage || readOnlyHint || 'Только чтение'}
+      >
+        {displayValue || '—'}
+      </td>
+    );
+  }
 
   return (
     <td
@@ -188,17 +217,23 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
   selectedMonth,
   availableMonths,
   shelfConfigured,
+  userRole,
+  todayIso: serverTodayIso,
+  hasTodayEntries,
   onSelectMonth,
   onUpdateEntry,
   onDeleteDay,
   onAddNextDay,
+  onAddToday,
   onExportExcel,
   onOpenShelfModal,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [compactView, setCompactView] = useState(false);
 
-  const todayIso = getTodayIsoLocal();
+  const todayIso = serverTodayIso || getTodayIsoLocal();
+  const canEditAllDays = userRole === 'admin' || userRole === 'manager';
+  const operatorLockHint = `Оператор может редактировать только сегодняшний день (${isoToRuDate(todayIso)})`;
 
   const visibleRows = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -376,28 +411,55 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
 
         {/* Right: Actions */}
         <div className="flex flex-wrap items-center gap-2">
+          {!canEditAllDays && (
+            <span
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-[#5B6470] dark:text-[#A7B0BA] bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md whitespace-nowrap"
+              title={operatorLockHint}
+            >
+              <Lock className="w-3 h-3 text-[#9A7B00] dark:text-[#E6C800]" />
+              Правка только за {isoToRuDate(todayIso)}
+            </span>
+          )}
+
           <button
             type="button"
-            onClick={() => onOpenShelfModal()}
+            onClick={() =>
+              onOpenShelfModal(canEditAllDays ? undefined : { isoDate: todayIso })
+            }
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#2E8B3C] dark:text-[#46B958] bg-[#EDF7EF] dark:bg-[#16291A] border border-[#2E8B3C]/40 dark:border-[#46B958]/40 rounded-md hover:bg-[#2E8B3C] hover:text-white dark:hover:bg-[#2E8B3C] dark:hover:text-white transition-colors whitespace-nowrap"
             title={
               shelfConfigured
-                ? 'Автоматически подтянуть количество заправок и реализацию по видам оплаты с сервера Shelf'
+                ? canEditAllDays
+                  ? 'Автоматически подтянуть количество заправок и реализацию по видам оплаты с сервера Shelf'
+                  : `Подтянуть реализацию из Shelf за сегодня (${isoToRuDate(todayIso)})`
                 : 'Подключите учётные данные Shelf в .env для автоматической загрузки'
             }
           >
             <CloudDownload className="w-3.5 h-3.5" />
-            Подтянуть из Shelf
+            {canEditAllDays ? 'Подтянуть из Shelf' : 'Shelf (сегодня)'}
           </button>
 
-          <button
-            type="button"
-            onClick={onAddNextDay}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md transition-colors whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Сутки
-          </button>
+          {canEditAllDays ? (
+            <button
+              type="button"
+              onClick={onAddNextDay}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Сутки
+            </button>
+          ) : (
+            !hasTodayEntries && (
+              <button
+                type="button"
+                onClick={onAddToday}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md transition-colors whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Сегодня ({isoToRuDate(todayIso)})
+              </button>
+            )
+          )}
 
           <button
             type="button"
@@ -656,17 +718,24 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                           {formatRuPercent(d.imbalancePct)}
                         </td>
 
-                        {/* Action: Delete entire day */}
+                        {/* Action: Delete entire day (Admin & Manager only) */}
                         <td className="border-b-2 border-[#BFC7D1] dark:border-[#3A414B] px-1 py-1 text-center">
-                          <button
-                            type="button"
-                            onClick={() => onDeleteDay(d.isoDate)}
-                            className="p-1 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#DC2626] dark:hover:text-[#F87171] rounded transition-colors"
-                            title={`Удалить сутки ${d.dateRu}`}
-                            aria-label={`Удалить сутки ${d.dateRu}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canEditAllDays ? (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteDay(d.isoDate)}
+                              className="p-1 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#DC2626] dark:hover:text-[#F87171] rounded transition-colors"
+                              title={`Удалить сутки ${d.dateRu}`}
+                              aria-label={`Удалить сутки ${d.dateRu}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          ) : (
+                            <Lock
+                              className="w-3 h-3 mx-auto text-[#BFC7D1] dark:text-[#4B5563]"
+                              aria-hidden="true"
+                            />
+                          )}
                         </td>
                       </tr>
                     );
@@ -681,13 +750,15 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                     : '';
                   const isShelf = s.entry.realizationSource === 'shelf';
                   const isCurrentDay = s.isoDate === todayIso;
-                  const handleCellCloudImport = isCurrentDay
-                    ? () =>
-                        onOpenShelfModal({
-                          isoDate: s.isoDate,
-                          shiftKind: s.entry.shiftKind,
-                        })
-                    : undefined;
+                  const isRowEditable = canEditAllDays || isCurrentDay;
+                  const handleCellCloudImport =
+                    isCurrentDay && isRowEditable
+                      ? () =>
+                          onOpenShelfModal({
+                            isoDate: s.isoDate,
+                            shiftKind: s.entry.shiftKind,
+                          })
+                      : undefined;
                   const cellCloudTitle = `Подтянуть из Shelf за ${s.dateRu} (${s.shiftLabel})`;
 
                   return (
@@ -700,7 +771,9 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                         className={`sticky left-0 z-10 bg-white dark:bg-[#1B1F24] border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-2 py-1 text-center font-mono tabular-nums ${
                           s.isFirstOfMonth
                             ? 'text-[#DC2626] dark:text-[#F87171] font-bold italic'
-                            : 'text-[#121417] dark:text-[#F3F5F7]'
+                            : isCurrentDay
+                              ? 'text-[#2E8B3C] dark:text-[#46B958] font-bold'
+                              : 'text-[#121417] dark:text-[#F3F5F7]'
                         }`}
                       >
                         {s.dateRu}
@@ -711,61 +784,79 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                         {s.shiftLabel}
                       </td>
 
-                      {/* Frozen Machinist (editable yellow) */}
-                      <td className="sticky left-[176px] z-10 bg-[#FDF8D6] dark:bg-[#2E2B14] border-r border-b border-[#D4DAE1] dark:border-[#3A414B] p-0 w-[118px]">
-                        <input
-                          type="text"
-                          data-eq-cell={`${s.id}::machinist`}
-                          list="eq-machinists-list"
-                          defaultValue={s.entry.machinist}
-                          key={`${s.id}_m_${s.entry.machinist}`}
-                          onBlur={(e) => {
-                            if (e.target.value.trim() !== s.entry.machinist) {
-                              commitField(s.id, 'machinist', e.target.value);
-                            }
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === 'ArrowDown') {
-                              e.preventDefault();
-                              (e.target as HTMLInputElement).blur();
-                              navigateVertical(s.id, 'machinist', 'down');
-                            } else if (e.key === 'ArrowUp') {
-                              e.preventDefault();
-                              (e.target as HTMLInputElement).blur();
-                              navigateVertical(s.id, 'machinist', 'up');
-                            }
-                          }}
-                          className="w-full h-[30px] px-1.5 text-[11px] bg-transparent outline-none focus:bg-[#F7E87A] dark:focus:bg-[#464018] focus:ring-2 focus:ring-inset focus:ring-[#E6C800] text-[#121417] dark:text-[#F3F5F7]"
-                        />
-                      </td>
+                      {/* Frozen Machinist */}
+                      {isRowEditable ? (
+                        <td className="sticky left-[176px] z-10 bg-[#FDF8D6] dark:bg-[#2E2B14] border-r border-b border-[#D4DAE1] dark:border-[#3A414B] p-0 w-[118px]">
+                          <input
+                            type="text"
+                            data-eq-cell={`${s.id}::machinist`}
+                            list="eq-machinists-list"
+                            defaultValue={s.entry.machinist}
+                            key={`${s.id}_m_${s.entry.machinist}`}
+                            onBlur={(e) => {
+                              if (e.target.value.trim() !== s.entry.machinist) {
+                                commitField(s.id, 'machinist', e.target.value);
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === 'ArrowDown') {
+                                e.preventDefault();
+                                (e.target as HTMLInputElement).blur();
+                                navigateVertical(s.id, 'machinist', 'down');
+                              } else if (e.key === 'ArrowUp') {
+                                e.preventDefault();
+                                (e.target as HTMLInputElement).blur();
+                                navigateVertical(s.id, 'machinist', 'up');
+                              }
+                            }}
+                            className="w-full h-[30px] px-1.5 text-[11px] bg-transparent outline-none focus:bg-[#F7E87A] dark:focus:bg-[#464018] focus:ring-2 focus:ring-inset focus:ring-[#E6C800] text-[#121417] dark:text-[#F3F5F7]"
+                          />
+                        </td>
+                      ) : (
+                        <td
+                          title={operatorLockHint}
+                          className="sticky left-[176px] z-10 bg-[#F8F9FA] dark:bg-[#1E2228] border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 w-[118px] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] truncate"
+                        >
+                          {s.entry.machinist || '—'}
+                        </td>
+                      )}
 
-                      {/* Frozen Filler (editable yellow) */}
-                      <td className="sticky left-[294px] z-10 bg-[#FDF8D6] dark:bg-[#2E2B14] border-r-2 border-b border-[#D4DAE1] dark:border-[#3A414B] border-r-[#BFC7D1] dark:border-r-[#3A414B] p-0 w-[118px] shadow-[2px_0_4px_-2px_rgba(18,20,23,0.14)] dark:shadow-[2px_0_4px_-2px_rgba(0,0,0,0.55)]">
-                        <input
-                          type="text"
-                          data-eq-cell={`${s.id}::filler`}
-                          list="eq-fillers-list"
-                          defaultValue={s.entry.filler}
-                          key={`${s.id}_f_${s.entry.filler}`}
-                          onBlur={(e) => {
-                            if (e.target.value.trim() !== s.entry.filler) {
-                              commitField(s.id, 'filler', e.target.value);
-                            }
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === 'ArrowDown') {
-                              e.preventDefault();
-                              (e.target as HTMLInputElement).blur();
-                              navigateVertical(s.id, 'filler', 'down');
-                            } else if (e.key === 'ArrowUp') {
-                              e.preventDefault();
-                              (e.target as HTMLInputElement).blur();
-                              navigateVertical(s.id, 'filler', 'up');
-                            }
-                          }}
-                          className="w-full h-[30px] px-1.5 text-[11px] bg-transparent outline-none focus:bg-[#F7E87A] dark:focus:bg-[#464018] focus:ring-2 focus:ring-inset focus:ring-[#E6C800] text-[#121417] dark:text-[#F3F5F7]"
-                        />
-                      </td>
+                      {/* Frozen Filler */}
+                      {isRowEditable ? (
+                        <td className="sticky left-[294px] z-10 bg-[#FDF8D6] dark:bg-[#2E2B14] border-r-2 border-b border-[#D4DAE1] dark:border-[#3A414B] border-r-[#BFC7D1] dark:border-r-[#3A414B] p-0 w-[118px] shadow-[2px_0_4px_-2px_rgba(18,20,23,0.14)] dark:shadow-[2px_0_4px_-2px_rgba(0,0,0,0.55)]">
+                          <input
+                            type="text"
+                            data-eq-cell={`${s.id}::filler`}
+                            list="eq-fillers-list"
+                            defaultValue={s.entry.filler}
+                            key={`${s.id}_f_${s.entry.filler}`}
+                            onBlur={(e) => {
+                              if (e.target.value.trim() !== s.entry.filler) {
+                                commitField(s.id, 'filler', e.target.value);
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === 'ArrowDown') {
+                                e.preventDefault();
+                                (e.target as HTMLInputElement).blur();
+                                navigateVertical(s.id, 'filler', 'down');
+                              } else if (e.key === 'ArrowUp') {
+                                e.preventDefault();
+                                (e.target as HTMLInputElement).blur();
+                                navigateVertical(s.id, 'filler', 'up');
+                              }
+                            }}
+                            className="w-full h-[30px] px-1.5 text-[11px] bg-transparent outline-none focus:bg-[#F7E87A] dark:focus:bg-[#464018] focus:ring-2 focus:ring-inset focus:ring-[#E6C800] text-[#121417] dark:text-[#F3F5F7]"
+                          />
+                        </td>
+                      ) : (
+                        <td
+                          title={operatorLockHint}
+                          className="sticky left-[294px] z-10 bg-[#F8F9FA] dark:bg-[#1E2228] border-r-2 border-b border-[#D4DAE1] dark:border-[#3A414B] border-r-[#BFC7D1] dark:border-r-[#3A414B] px-1.5 py-1 w-[118px] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] truncate shadow-[2px_0_4px_-2px_rgba(18,20,23,0.14)] dark:shadow-[2px_0_4px_-2px_rgba(0,0,0,0.55)]"
+                        >
+                          {s.entry.filler || '—'}
+                        </td>
+                      )}
 
                       {/* KU 1, 2, 3 Inputs */}
                       <EditableCell
@@ -774,6 +865,8 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                         displayValue={formatMeterHM(s.entry.ku1ReadingMin)}
                         placeholder="ЧЧЧЧЧ:ММ"
                         widthClass="w-[78px]"
+                        readOnly={!isRowEditable}
+                        readOnlyHint={operatorLockHint}
                         warningMessage={warnMap.get('ku1ReadingMin')}
                         onCommit={(raw) => commitField(s.id, 'ku1ReadingMin', raw)}
                         onNavigate={navigateVertical}
@@ -784,6 +877,8 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                         displayValue={formatMeterHM(s.entry.ku2ReadingMin)}
                         placeholder="ЧЧЧЧЧ:ММ"
                         widthClass="w-[78px]"
+                        readOnly={!isRowEditable}
+                        readOnlyHint={operatorLockHint}
                         warningMessage={warnMap.get('ku2ReadingMin')}
                         onCommit={(raw) => commitField(s.id, 'ku2ReadingMin', raw)}
                         onNavigate={navigateVertical}
@@ -794,6 +889,8 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                         displayValue={formatMeterHM(s.entry.ku3ReadingMin)}
                         placeholder="ЧЧЧЧЧ:ММ"
                         widthClass="w-[78px]"
+                        readOnly={!isRowEditable}
+                        readOnlyHint={operatorLockHint}
                         warningMessage={warnMap.get('ku3ReadingMin')}
                         onCommit={(raw) => commitField(s.id, 'ku3ReadingMin', raw)}
                         onNavigate={navigateVertical}
@@ -835,6 +932,8 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                             : ''
                         }
                         widthClass="w-[92px]"
+                        readOnly={!isRowEditable}
+                        readOnlyHint={operatorLockHint}
                         warningMessage={warnMap.get('elecReading')}
                         onCommit={(raw) => commitField(s.id, 'elecReading', raw)}
                         onNavigate={navigateVertical}
@@ -855,6 +954,8 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                           s.entry.vehiclesCount !== null ? String(s.entry.vehiclesCount) : ''
                         }
                         widthClass="w-[76px]"
+                        readOnly={!isRowEditable}
+                        readOnlyHint={operatorLockHint}
                         isShelfFilled={isShelf}
                         onCloudImport={handleCellCloudImport}
                         cloudTitle={cellCloudTitle}
@@ -868,6 +969,8 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                           s.entry.soldCashM3 !== null ? formatRuNum(s.entry.soldCashM3, 2, true) : ''
                         }
                         widthClass="w-[88px]"
+                        readOnly={!isRowEditable}
+                        readOnlyHint={operatorLockHint}
                         isShelfFilled={isShelf}
                         onCloudImport={handleCellCloudImport}
                         cloudTitle={cellCloudTitle}
@@ -881,6 +984,8 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                           s.entry.soldBankM3 !== null ? formatRuNum(s.entry.soldBankM3, 2, true) : ''
                         }
                         widthClass="w-[88px]"
+                        readOnly={!isRowEditable}
+                        readOnlyHint={operatorLockHint}
                         isShelfFilled={isShelf}
                         onCloudImport={handleCellCloudImport}
                         cloudTitle={cellCloudTitle}
@@ -896,6 +1001,8 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                             : ''
                         }
                         widthClass="w-[78px]"
+                        readOnly={!isRowEditable}
+                        readOnlyHint={operatorLockHint}
                         isShelfFilled={isShelf}
                         onCloudImport={handleCellCloudImport}
                         cloudTitle={cellCloudTitle}
@@ -911,6 +1018,8 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                             : ''
                         }
                         widthClass="w-[78px]"
+                        readOnly={!isRowEditable}
+                        readOnlyHint={operatorLockHint}
                         isShelfFilled={isShelf}
                         onCloudImport={handleCellCloudImport}
                         cloudTitle={cellCloudTitle}
@@ -936,6 +1045,8 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                             : ''
                         }
                         widthClass="w-[94px]"
+                        readOnly={!isRowEditable}
+                        readOnlyHint={operatorLockHint}
                         warningMessage={warnMap.get('uzgDirectM3')}
                         onCommit={(raw) => commitField(s.id, 'uzgDirectM3', raw)}
                         onNavigate={navigateVertical}

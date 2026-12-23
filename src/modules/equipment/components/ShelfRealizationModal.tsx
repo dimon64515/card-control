@@ -15,10 +15,13 @@ import {
   parseShelfRealizationCsv,
 } from '../shelfRealization';
 import { addDaysIso, formatRuNum, isoToRuDate, shiftKindLabel } from '../formulaEngine';
+import { UserRole } from '../../../lib/authClient';
 
 interface ShelfRealizationModalProps {
   isOpen: boolean;
   shelfConfigured: boolean;
+  userRole: UserRole;
+  todayIso: string;
   config: ShelfRealizationConfig;
   entries: EquipmentShiftEntry[];
   preset?: { isoDate: string; shiftKind?: EquipmentShiftKind } | null;
@@ -37,6 +40,8 @@ const BUCKET_LABELS: Record<PaymentBucketKey, string> = {
 export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
   isOpen,
   shelfConfigured,
+  userRole,
+  todayIso,
   config,
   entries,
   preset,
@@ -44,14 +49,20 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
   onUpdateShelfConfig,
   onApplyShifts,
 }) => {
-  const defaultDate =
-    preset?.isoDate ||
-    entries[entries.length - 1]?.isoDate ||
-    new Date().toISOString().slice(0, 10);
+  const isOperator = userRole === 'operator';
+  const defaultDate = isOperator
+    ? todayIso
+    : preset?.isoDate ||
+      entries[entries.length - 1]?.isoDate ||
+      todayIso;
 
   const [dateBegin, setDateBegin] = useState(defaultDate);
   const [dateEnd, setDateEnd] = useState(
-    preset?.shiftKind === 'night' ? addDaysIso(defaultDate, 1) : defaultDate
+    isOperator
+      ? todayIso
+      : preset?.shiftKind === 'night'
+        ? addDaysIso(defaultDate, 1)
+        : defaultDate
   );
   const [timeBegin, setTimeBegin] = useState(
     preset?.shiftKind === 'day'
@@ -253,8 +264,9 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
                 <input
                   type="date"
                   value={dateBegin}
+                  disabled={isOperator}
                   onChange={(e) => setDateBegin(e.target.value)}
-                  className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-xs"
+                  className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-xs disabled:opacity-60"
                 />
               </label>
               <label className="space-y-1 text-xs">
@@ -271,8 +283,9 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
                 <input
                   type="date"
                   value={dateEnd}
+                  disabled={isOperator}
                   onChange={(e) => setDateEnd(e.target.value)}
-                  className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-xs"
+                  className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-xs disabled:opacity-60"
                 />
               </label>
               <label className="space-y-1 text-xs">
