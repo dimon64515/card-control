@@ -484,13 +484,13 @@ export function createEquipmentRouter(
   activityLog: ActivityLogStore
 ): Router {
   const router = express.Router();
-  const { requireAuth, requireRole } = createAuthMiddleware(authStore);
+  const { resolveActorOrOperator, requireRole } = createAuthMiddleware(authStore);
   const dataDir = path.join(rootDir, 'data');
   const backupsDir = path.join(dataDir, 'equipment-backups');
   const journalFilePath = path.join(dataDir, 'equipment-journal.json');
 
   router.use(express.json({ limit: '20mb' }));
-  router.use(requireAuth);
+  router.use(resolveActorOrOperator);
 
   // Load saved local equipment journal JSON
   router.get('/journal', (_req: Request, res: Response) => {

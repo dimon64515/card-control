@@ -151,18 +151,24 @@ export const ActivityLogView: React.FC = () => {
             />
           </div>
 
-          <select
-            aria-label="Фильтр по разделу"
-            value={moduleFilter}
-            onChange={(e) => setModuleFilter(e.target.value)}
-            className="px-2.5 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7]"
-          >
-            <option value="all">Все разделы</option>
-            <option value="equipment">Показатели оборудования</option>
-            <option value="cards">Проверка карт</option>
-            <option value="auth">Авторизация</option>
-            <option value="users">Пользователи и роли</option>
-          </select>
+          {scope === 'all' ? (
+            <select
+              aria-label="Фильтр по разделу"
+              value={moduleFilter}
+              onChange={(e) => setModuleFilter(e.target.value)}
+              className="px-2.5 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7]"
+            >
+              <option value="all">Все разделы</option>
+              <option value="equipment">Показатели оборудования</option>
+              <option value="cards">Проверка карт</option>
+              <option value="auth">Авторизация</option>
+              <option value="users">Пользователи и роли</option>
+            </select>
+          ) : (
+            <div className="px-2.5 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#5B6470] dark:text-[#A7B0BA] flex items-center">
+              Показатели оборудования
+            </div>
+          )}
 
           {scope === 'all' ? (
             <select

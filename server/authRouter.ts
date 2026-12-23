@@ -16,6 +16,17 @@ export interface AuthenticatedRequest extends Request {
   authToken?: string;
 }
 
+export const DEFAULT_OPERATOR_USER: PublicUser = {
+  id: 'default_operator',
+  username: 'operator',
+  displayName: 'Оператор (по умолчанию)',
+  role: 'operator',
+  active: true,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+  lastLoginAt: null,
+};
+
 const VALID_CLIENT_MODULES = new Set<ActivityModule>(['cards', 'equipment', 'system']);
 
 export function extractBearerToken(req: Request): string | null {
@@ -69,7 +80,34 @@ export function createAuthMiddleware(authStore: AuthStore) {
       next();
     };
 
-  return { requireAuth, requireRole };
+  // Resolves signed-in Bearer user if Authorization header is sent; otherwise defaults to station Operator.
+  // If an invalid/expired Bearer token IS sent, returns 401 so the client transitions cleanly back to Operator.
+  const resolveActorOrOperator = (req: Request, res: Response, next: NextFunction): void => {
+    const authHeader = req.headers.authorization;
+    const authReq = req as AuthenticatedRequest;
+    if (!authHeader || (typeof authHeader === 'string' && !authHeader.trim())) {
+      authReq.authUser = DEFAULT_OPERATOR_USER;
+      authReq.authToken = undefined;
+      next();
+      return;
+    }
+
+    const token = extractBearerToken(req);
+    if (!token) {
+      res.status(401).json({ error: 'Некорректный формат токена авторизации.' });
+      return;
+    }
+    const verified = authStore.verifySessionToken(token);
+    if (!verified) {
+      res.status(401).json({ error: 'Сессия истекла. Переключение в режим Оператора.' });
+      return;
+    }
+    authReq.authUser = verified.user;
+    authReq.authToken = token;
+    next();
+  };
+
+  return { requireAuth, resolveActorOrOperator, requireRole };
 }
 
 export function createAuthAndAdminRouter(
@@ -77,7 +115,7 @@ export function createAuthAndAdminRouter(
   activityLog: ActivityLogStore
 ): Router {
   const router = express.Router();
-  const { requireAuth, requireRole } = createAuthMiddleware(authStore);
+  const { requireAuth, resolveActorOrOperator, requireRole } = createAuthMiddleware(authStore);
 
   // Simple in-memory login rate limiter per IP (protects local login from brute force)
   const failedAttempts = new Map<string, { count: number; resetAt: number }>();
@@ -361,12 +399,17 @@ export function createAuthAndAdminRouter(
   });
 
   // --- Activity Log API ---
-  // Admins & Managers see the full station activity log; Operators see only their own actions.
-  router.get('/audit-log', requireAuth, (req: Request, res: Response) => {
+  // Admins & Managers see the full station activity log; Operators (including default) see only their own actions.
+  router.get('/audit-log', resolveActorOrOperator, (req: Request, res: Response) => {
     const actor = (req as AuthenticatedRequest).authUser!;
     res.setHeader('Cache-Control', 'no-store');
     const result = activityLog.query({
-      module: typeof req.query.module === 'string' ? req.query.module : undefined,
+      module:
+        actor.role === 'operator'
+          ? 'equipment'
+          : typeof req.query.module === 'string'
+            ? req.query.module
+            : undefined,
       role: typeof req.query.role === 'string' ? req.query.role : undefined,
       username:
         actor.role === 'operator'
@@ -387,7 +430,7 @@ export function createAuthAndAdminRouter(
   });
 
   // Record client-initiated audit actions (e.g. card status change, CSV upload, rule change)
-  router.post('/audit-log/event', requireAuth, (req: Request, res: Response) => {
+  router.post('/audit-log/event', resolveActorOrOperator, (req: Request, res: Response) => {
     if (!isSameOriginOrFetchHeader(req)) {
       res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
       return;
@@ -397,6 +440,12 @@ export function createAuthAndAdminRouter(
     const moduleName: ActivityModule = VALID_CLIENT_MODULES.has(modRaw as ActivityModule)
       ? (modRaw as ActivityModule)
       : 'cards';
+
+    if (actor.role === 'operator' && moduleName === 'cards') {
+      res.status(403).json({ error: 'Раздел «Карты» недоступен для роли «Оператор».' });
+      return;
+    }
+
     const action =
       typeof req.body?.action === 'string' && req.body.action.trim()
         ? req.body.action.trim().slice(0, 64)

@@ -10,6 +10,7 @@ import {
   Layers,
   LayoutDashboard,
   ListChecks,
+  LogIn,
   LogOut,
   Menu,
   Moon,
@@ -79,6 +80,7 @@ import { shiftKindLabel } from './modules/equipment/formulaEngine';
 import { loadEquipmentJournal } from './modules/equipment/storageClient';
 import {
   AuthUser,
+  DEFAULT_OPERATOR_USER,
   ROLE_LABELS_RU,
   changeOwnPassword,
   fetchAuthStatus,
@@ -121,10 +123,9 @@ export default function App() {
   );
   const [rules, setRules] = useState<AuditRules>(() => loadAuditRules());
 
-  const [authChecking, setAuthChecking] = useState(true);
-  const [authError, setAuthError] = useState<string | null>(null);
   const [needsBootstrap, setNeedsBootstrap] = useState(false);
-  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [currentUser, setCurrentUser] = useState<AuthUser>(DEFAULT_OPERATOR_USER);
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
 
   const [pwModalOpen, setPwModalOpen] = useState(false);
   const [pwCurrent, setPwCurrent] = useState('');
@@ -134,7 +135,7 @@ export default function App() {
   const [pwError, setPwError] = useState<string | null>(null);
   const [pwSuccess, setPwSuccess] = useState<string | null>(null);
 
-  const [activeModule, setActiveModule] = useState<'audit' | 'equipment' | 'admin'>('audit');
+  const [activeModule, setActiveModule] = useState<'audit' | 'equipment' | 'admin'>('equipment');
   const [adminSubView, setAdminSubView] = useState<'activity' | 'users'>('activity');
   const [equipmentSubView, setEquipmentSubView] = useState<EquipmentSubView>('journal');
   const [equipmentEntries, setEquipmentEntries] = useState<EquipmentShiftEntry[]>([]);
@@ -186,41 +187,47 @@ export default function App() {
     }, 5000);
   }, []);
 
+  const canAccessCards = currentUser.role === 'admin' || currentUser.role === 'manager';
+
   const checkAuthBootstrapStatus = useCallback(async () => {
-    setAuthChecking(true);
-    setAuthError(null);
     try {
       const status = await fetchAuthStatus();
       setNeedsBootstrap(status.needsBootstrap);
-    } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Не удалось подключиться к серверу авторизации.'
-      );
-    } finally {
-      setAuthChecking(false);
+    } catch {
+      // Non-blocking: operator workspace stays usable
     }
+  }, []);
+
+  const resetToOperatorMode = useCallback(() => {
+    setCurrentUser(DEFAULT_OPERATOR_USER);
+    setActiveModule('equipment');
+    setAdminSubView('activity');
+    setPwModalOpen(false);
+    setMobileNavOpen(false);
+    setInspectorTarget(null);
   }, []);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
-      setCurrentUser(null);
+      resetToOperatorMode();
     });
     void checkAuthBootstrapStatus();
     return () => {
       setUnauthorizedHandler(null);
     };
-  }, [checkAuthBootstrapStatus]);
+  }, [checkAuthBootstrapStatus, resetToOperatorMode]);
 
   useEffect(() => {
-    if (!currentUser) return;
     if (currentUser.role !== 'admin' && activeModule === 'admin' && adminSubView === 'users') {
       setAdminSubView('activity');
     }
-  }, [currentUser, activeModule, adminSubView]);
+    if (!canAccessCards && activeModule === 'audit') {
+      setActiveModule('equipment');
+    }
+  }, [currentUser.role, canAccessCards, activeModule, adminSubView]);
 
-  // Automatically load Equipment Journal shifts after login so Cards Audit pulls surnames immediately
+  // Automatically load Equipment Journal shifts so Cards Audit pulls surnames immediately
   useEffect(() => {
-    if (!currentUser) return;
     let cancelled = false;
     (async () => {
       try {
@@ -239,15 +246,12 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [currentUser]);
+  }, [currentUser.id]);
 
   const handleLogout = useCallback(async () => {
     await logoutSession();
-    setCurrentUser(null);
-    setPwModalOpen(false);
-    setMobileNavOpen(false);
-    setInspectorTarget(null);
-  }, []);
+    resetToOperatorMode();
+  }, [resetToOperatorMode]);
 
   const handleChangeOwnPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -384,18 +388,22 @@ export default function App() {
     [handleSyncLocalTimesheet, notifySuccess]
   );
 
-  // Check Shelf server status + preload sample CSV (or auto-pull from Shelf on configured local PC)
+  // Check Shelf server status + (for Manager/Admin) preload sample CSV or auto-pull from Shelf
   useEffect(() => {
-    if (!currentUser) return;
     let cancelled = false;
     (async () => {
       const status = await fetchShelfStatus();
       if (!cancelled && status) {
         setShelfStatus(status);
         shelfStatusRef.current = status;
-        if (status.timesheetExists && !loadStoredTimesheet()) {
+        if (canAccessCards && status.timesheetExists && !loadStoredTimesheet()) {
           void handleSyncLocalTimesheet(true);
         }
+      }
+
+      if (!canAccessCards) {
+        if (!cancelled) setIsInitializing(false);
+        return;
       }
 
       if (loadStoredReports().length > 0) {
@@ -445,11 +453,11 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [currentUser, handleSyncLocalTimesheet, handleSyncShelf]);
+  }, [canAccessCards, handleSyncLocalTimesheet, handleSyncShelf]);
 
-  // Scheduled automatic Shelf refresh
+  // Scheduled automatic Shelf refresh (Manager / Admin only)
   useEffect(() => {
-    if (!currentUser || !shelfStatus?.configured || shelfSync.schedule === 'off') return;
+    if (!canAccessCards || !shelfStatus?.configured || shelfSync.schedule === 'off') return;
 
     if (shelfSync.schedule === '15m' || shelfSync.schedule === '60m') {
       const intervalMs = shelfSync.schedule === '15m' ? 15 * 60 * 1000 : 60 * 60 * 1000;
@@ -475,7 +483,7 @@ export default function App() {
     }, 60_000);
 
     return () => window.clearInterval(shiftTimer);
-  }, [currentUser, shelfStatus?.configured, shelfSync.schedule, handleSyncShelf]);
+  }, [canAccessCards, shelfStatus?.configured, shelfSync.schedule, handleSyncShelf]);
 
   const activeReport = useMemo(() => {
     if (reports.length === 0) return null;
@@ -931,6 +939,11 @@ export default function App() {
   }, [clearSidebarHoverTimer, sidebarHoverExpanded]);
 
   const handleNavClick = (id: ActiveView) => {
+    if (!canAccessCards) {
+      setActiveModule('equipment');
+      setMobileNavOpen(false);
+      return;
+    }
     setActiveModule('audit');
     setActiveView(id);
     setMobileNavOpen(false);
@@ -958,7 +971,9 @@ export default function App() {
       >
         <button
           type="button"
-          onClick={() => handleNavClick('overview')}
+          onClick={() =>
+            canAccessCards ? handleNavClick('overview') : handleEquipmentNavClick('journal')
+          }
           title="АГНКС «Лимон»"
           className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0"
         >
@@ -1039,80 +1054,107 @@ export default function App() {
         </div>
       )}
 
-      {/* Top-Level Module Switcher */}
+      {/* Top-Level Module Switcher (Cards module is hidden for Operators) */}
       <div
         className={`border-b border-[#D4DAE1] dark:border-[#3A414B] shrink-0 ${
           isCompact ? 'px-2 py-2' : 'px-3 pt-3 pb-2'
         }`}
       >
-        {isCompact ? (
-          <div className="flex flex-col items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
+        {canAccessCards ? (
+          isCompact ? (
+            <div className="flex flex-col items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveModule('audit');
+                  setMobileNavOpen(false);
+                }}
+                title="Контроль дисконтных карт"
+                aria-label="Контроль дисконтных карт"
+                className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
+                  activeModule === 'audit'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                }`}
+              >
+                <CreditCard className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveModule('equipment');
+                  setMobileNavOpen(false);
+                }}
+                title="Показатели оборудования"
+                aria-label="Показатели оборудования"
+                className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
+                  activeModule === 'equipment'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                }`}
+              >
+                <Gauge className="w-4 h-4" />
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveModule('audit');
+                  setMobileNavOpen(false);
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  activeModule === 'audit'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                }`}
+              >
+                <CreditCard className="w-3.5 h-3.5 shrink-0" />
+                Карты
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveModule('equipment');
+                  setMobileNavOpen(false);
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  activeModule === 'equipment'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                }`}
+              >
+                <Gauge className="w-3.5 h-3.5 shrink-0" />
+                Оборудование
+              </button>
+            </div>
+          )
+        ) : isCompact ? (
+          <div className="flex justify-center">
             <button
               type="button"
-              onClick={() => {
-                setActiveModule('audit');
-                setMobileNavOpen(false);
-              }}
-              title="Контроль дисконтных карт"
-              aria-label="Контроль дисконтных карт"
-              className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
-                activeModule === 'audit'
-                  ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-              }`}
-            >
-              <CreditCard className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveModule('equipment');
-                setMobileNavOpen(false);
-              }}
+              onClick={() => handleEquipmentNavClick('journal')}
               title="Показатели оборудования"
               aria-label="Показатели оборудования"
-              className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
+              className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors ${
                 activeModule === 'equipment'
-                  ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                  ? 'bg-[#E6C800] text-[#121417]'
+                  : 'bg-[#ECEFF2] dark:bg-[#121417] text-[#5B6470] dark:text-[#A7B0BA]'
               }`}
             >
               <Gauge className="w-4 h-4" />
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
-            <button
-              type="button"
-              onClick={() => {
-                setActiveModule('audit');
-                setMobileNavOpen(false);
-              }}
-              className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                activeModule === 'audit'
-                  ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-              }`}
-            >
-              <CreditCard className="w-3.5 h-3.5 shrink-0" />
-              Карты
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveModule('equipment');
-                setMobileNavOpen(false);
-              }}
-              className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                activeModule === 'equipment'
-                  ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-              }`}
-            >
-              <Gauge className="w-3.5 h-3.5 shrink-0" />
-              Оборудование
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => handleEquipmentNavClick('journal')}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[#E6C800] text-[#121417] whitespace-nowrap"
+          >
+            <Gauge className="w-3.5 h-3.5 shrink-0" />
+            Показатели оборудования
+          </button>
         )}
       </div>
 
@@ -1122,10 +1164,10 @@ export default function App() {
           isCompact ? 'px-2 py-3 space-y-1.5 flex flex-col items-center' : 'px-3 py-4 space-y-1'
         }`}
       >
-        {activeModule === 'equipment'
+        {!canAccessCards || activeModule !== 'audit'
           ? equipmentNavItems.map((item) => {
               const Icon = item.icon;
-              const isActive = equipmentSubView === item.id;
+              const isActive = activeModule === 'equipment' && equipmentSubView === item.id;
               if (isCompact) {
                 return (
                   <button
@@ -1465,14 +1507,88 @@ export default function App() {
         ))}
 
       {/* Current User & Session Actions */}
-      {currentUser && (
-        <div
-          className={`border-t border-[#D4DAE1] dark:border-[#3A414B] shrink-0 ${
-            isCompact ? 'px-2 py-2.5 flex flex-col items-center gap-1.5' : 'px-3 py-2.5'
-          }`}
-        >
-          {isCompact ? (
+      <div
+        className={`border-t border-[#D4DAE1] dark:border-[#3A414B] shrink-0 ${
+          isCompact ? 'px-2 py-2.5 flex flex-col items-center gap-1.5' : 'px-3 py-2.5 space-y-2'
+        }`}
+      >
+        {currentUser.isDefaultOperator ? (
+          isCompact ? (
+            <button
+              type="button"
+              onClick={() => {
+                setMobileNavOpen(false);
+                setLoginModalOpen(true);
+              }}
+              title={needsBootstrap ? 'Настроить Администратора' : 'Войти как Начальник / Админ'}
+              aria-label="Войти как Начальник или Администратор"
+              className="w-9 h-9 inline-flex items-center justify-center rounded-md bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] transition-colors"
+            >
+              <LogIn className="w-4 h-4" />
+            </button>
+          ) : (
             <>
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7] truncate">
+                    Оператор
+                  </div>
+                  <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] truncate">
+                    Режим по умолчанию (сегодня)
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileNavOpen(false);
+                  setLoginModalOpen(true);
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] hover:bg-[#23282F] dark:hover:bg-[#2D343E] border border-[#3A414B] rounded-md transition-colors whitespace-nowrap"
+              >
+                <LogIn className="w-3.5 h-3.5 text-[#E6C800] shrink-0" />
+                {needsBootstrap ? 'Настроить Админа' : 'Войти (Начальник / Админ)'}
+              </button>
+            </>
+          )
+        ) : isCompact ? (
+          <>
+            {!currentUser.isEnvAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPwError(null);
+                  setPwSuccess(null);
+                  setPwModalOpen(true);
+                }}
+                title={`Сменить пароль (${currentUser.displayName})`}
+                aria-label="Сменить пароль"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-md text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F] hover:text-[#121417] dark:hover:text-[#F3F5F7]"
+              >
+                <KeyRound className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              title={`Выйти (${currentUser.displayName}) — перейти в режим Оператора`}
+              aria-label="Выйти и перейти в режим Оператора"
+              className="w-9 h-9 inline-flex items-center justify-center rounded-md text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#FEE2E2] dark:hover:bg-[#3A1E22] hover:text-[#DC2626] dark:hover:text-[#FCA5A5]"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </>
+        ) : (
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7] truncate">
+                {currentUser.displayName}
+              </div>
+              <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] truncate">
+                {ROLE_LABELS_RU[currentUser.role]} · @{currentUser.username}
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
               {!currentUser.isEnvAdmin && (
                 <button
                   type="button"
@@ -1481,9 +1597,9 @@ export default function App() {
                     setPwSuccess(null);
                     setPwModalOpen(true);
                   }}
-                  title={`Сменить пароль (${currentUser.displayName})`}
-                  aria-label="Сменить пароль"
-                  className="w-9 h-9 inline-flex items-center justify-center rounded-md text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F] hover:text-[#121417] dark:hover:text-[#F3F5F7]"
+                  title="Сменить свой пароль"
+                  aria-label="Сменить свой пароль"
+                  className="p-1.5 rounded-md text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F] hover:text-[#121417] dark:hover:text-[#F3F5F7] transition-colors"
                 >
                   <KeyRound className="w-4 h-4" />
                 </button>
@@ -1491,97 +1607,20 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => void handleLogout()}
-                title={`Выйти (${currentUser.displayName})`}
-                aria-label="Выйти из системы"
-                className="w-9 h-9 inline-flex items-center justify-center rounded-md text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#FEE2E2] dark:hover:bg-[#3A1E22] hover:text-[#DC2626] dark:hover:text-[#FCA5A5]"
+                title="Выйти и перейти в режим Оператора"
+                aria-label="Выйти и перейти в режим Оператора"
+                className="p-1.5 rounded-md text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#FEE2E2] dark:hover:bg-[#3A1E22] hover:text-[#DC2626] dark:hover:text-[#FCA5A5] transition-colors"
               >
                 <LogOut className="w-4 h-4" />
               </button>
-            </>
-          ) : (
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7] truncate">
-                  {currentUser.displayName}
-                </div>
-                <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] truncate">
-                  {ROLE_LABELS_RU[currentUser.role]} · @{currentUser.username}
-                </div>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                {!currentUser.isEnvAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPwError(null);
-                      setPwSuccess(null);
-                      setPwModalOpen(true);
-                    }}
-                    title="Сменить свой пароль"
-                    aria-label="Сменить свой пароль"
-                    className="p-1.5 rounded-md text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F] hover:text-[#121417] dark:hover:text-[#F3F5F7] transition-colors"
-                  >
-                    <KeyRound className="w-4 h-4" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleLogout()}
-                  title="Выйти из системы"
-                  aria-label="Выйти из системы"
-                  className="p-1.5 rounded-md text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#FEE2E2] dark:hover:bg-[#3A1E22] hover:text-[#DC2626] dark:hover:text-[#FCA5A5] transition-colors"
-                >
-                  <LogOut className="w-4 h-4" />
-                </button>
-              </div>
             </div>
-          )}
-        </div>
-      )}
+          </div>
+        )}
+      </div>
     </div>
   );
 
   const isVisualSidebarCompact = sidebarCollapsed && !sidebarHoverExpanded;
-
-  if (authChecking) {
-    return (
-      <div className="min-h-screen bg-[#F4F5F7] dark:bg-[#121417] text-[#121417] dark:text-[#F3F5F7] flex items-center justify-center p-4">
-        <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-xl px-6 py-5 text-sm text-[#5B6470] dark:text-[#A7B0BA]">
-          Проверка доступа...
-        </div>
-      </div>
-    );
-  }
-
-  if (authError && !currentUser) {
-    return (
-      <div className="min-h-screen bg-[#F4F5F7] dark:bg-[#121417] text-[#121417] dark:text-[#F3F5F7] flex items-center justify-center p-4">
-        <div className="max-w-md w-full bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-xl p-6 space-y-4 text-center">
-          <p className="text-sm font-semibold text-[#DC2626] dark:text-[#FCA5A5]">{authError}</p>
-          <button
-            type="button"
-            onClick={() => void checkAuthBootstrapStatus()}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Повторить подключение
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (!currentUser) {
-    return (
-      <AuthGateView
-        needsBootstrap={needsBootstrap}
-        onAuthenticated={(user) => {
-          setCurrentUser(user);
-          setNeedsBootstrap(false);
-        }}
-      />
-    );
-  }
 
   return (
     <div className="min-h-screen bg-[#F4F5F7] dark:bg-[#121417] text-[#121417] dark:text-[#F3F5F7] flex">
@@ -1807,16 +1846,18 @@ export default function App() {
             adminSubView === 'users' && currentUser.role === 'admin' ? (
               <UsersRolesView currentUser={currentUser} />
             ) : (
-              <ActivityLogView />
+              <ActivityLogView key={currentUser.id} />
             )
-          ) : activeModule === 'equipment' ? (
+          ) : !canAccessCards || activeModule === 'equipment' ? (
             <EquipmentModule
               activeSubView={equipmentSubView}
               onSelectSubView={setEquipmentSubView}
               shelfConfigured={Boolean(shelfStatus?.configured)}
               userRole={currentUser.role}
               onEntriesSync={setEquipmentEntries}
-              onExportShiftsToAuditTimesheet={handleExportEquipmentShiftsToTimesheet}
+              onExportShiftsToAuditTimesheet={
+                canAccessCards ? handleExportEquipmentShiftsToTimesheet : undefined
+              }
               onMetaChange={setEquipmentMeta}
             />
           ) : isInitializing ? (
@@ -2025,6 +2066,19 @@ export default function App() {
             </form>
           </div>
         </div>
+      )}
+
+      {/* Manager / Admin Sign-In Modal (Operator works by default without signing in) */}
+      {loginModalOpen && (
+        <AuthGateView
+          needsBootstrap={needsBootstrap}
+          onClose={() => setLoginModalOpen(false)}
+          onAuthenticated={(user) => {
+            setCurrentUser(user);
+            setNeedsBootstrap(false);
+            setLoginModalOpen(false);
+          }}
+        />
       )}
     </div>
   );

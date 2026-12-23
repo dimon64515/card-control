@@ -553,6 +553,8 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
             selectedMonth={selectedMonth}
             availableMonths={availableMonths}
             onSelectMonth={setSelectedMonth}
+            todayIso={todayIso}
+            imbalanceGreenMaxM3={doc.settings.imbalanceGreenMaxM3}
           />
         )}
 

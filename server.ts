@@ -45,7 +45,7 @@ async function createApp() {
 
   const authStore = new AuthStore(ROOT_DIR);
   const activityLog = new ActivityLogStore(ROOT_DIR);
-  const { requireAuth } = createAuthMiddleware(authStore);
+  const { resolveActorOrOperator, requireRole } = createAuthMiddleware(authStore);
 
   // Mount isolated Equipment Production Metrics module router before the 64kb parser
   // so multi-year JSON journals (up to 20 MB) save cleanly to disk.
@@ -94,8 +94,12 @@ async function createApp() {
     });
   });
 
-  // Download fresh discount-card report CSV directly from Shelf GasStation (authenticated)
-  app.post('/api/shelf/report', requireAuth, async (req: Request, res: Response) => {
+  // Download fresh discount-card report CSV directly from Shelf GasStation (Admin / Manager only)
+  app.post(
+    '/api/shelf/report',
+    resolveActorOrOperator,
+    requireRole('admin', 'manager'),
+    async (req: Request, res: Response) => {
     if (!isSameOriginOrFetchHeader(req)) {
       res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
       return;
@@ -142,8 +146,12 @@ async function createApp() {
     }
   });
 
-  // Read server-configured local XLSM timesheet from disk (authenticated; path comes ONLY from .env)
-  app.get('/api/timesheet/local', requireAuth, (req: Request, res: Response) => {
+  // Read server-configured local XLSM timesheet from disk (Admin / Manager only; path comes ONLY from .env)
+  app.get(
+    '/api/timesheet/local',
+    resolveActorOrOperator,
+    requireRole('admin', 'manager'),
+    (req: Request, res: Response) => {
     const tsInfo = getConfiguredTimesheetPath();
     if (!tsInfo) {
       res.status(404).json({

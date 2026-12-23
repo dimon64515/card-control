@@ -10,7 +10,20 @@ export interface AuthUser {
   updatedAt: string;
   lastLoginAt: string | null;
   isEnvAdmin?: boolean;
+  isDefaultOperator?: boolean;
 }
+
+export const DEFAULT_OPERATOR_USER: AuthUser = {
+  id: 'default_operator',
+  username: 'operator',
+  displayName: 'Оператор',
+  role: 'operator',
+  active: true,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+  lastLoginAt: null,
+  isDefaultOperator: true,
+};
 
 export type ActivityModule = 'auth' | 'equipment' | 'cards' | 'users' | 'system';
 
@@ -35,9 +48,9 @@ export const ROLE_LABELS_RU: Record<UserRole, string> = {
 };
 
 export const ROLE_DESCRIPTIONS_RU: Record<UserRole, string> = {
-  admin: 'Полный доступ: управление пользователями и ролями, все дни журнала, бэкапы, настройки, журнал действий',
-  manager: 'Редактирование всех дней в журнале показателей, импорт Excel, бэкапы, проверка карт, журнал действий',
-  operator: 'Редактирование только сегодняшнего дня в журнале показателей и подтягивание реализации за сегодня',
+  admin: 'Полный доступ: управление пользователями и ролями, контроль карт, все дни журнала, бэкапы, журнал действий',
+  manager: 'Контроль карт, редактирование всех дней в журнале показателей, импорт Excel, бэкапы, журнал действий',
+  operator: 'Активен по умолчанию без входа: редактирование только сегодняшнего дня в журнале показателей (без доступа к разделу «Карты»)',
 };
 
 // Keep session Bearer token strictly in JS memory (never in localStorage or sessionStorage)
