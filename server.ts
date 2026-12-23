@@ -15,6 +15,7 @@ import {
   validateShelfReportRequest,
 } from './server/shelfSession.ts';
 import { createEquipmentRouter } from './server/equipmentRouter.ts';
+import { createScheduleRouter } from './server/scheduleRouter.ts';
 import { AuthStore } from './server/authStore.ts';
 import { ActivityLogStore } from './server/activityLog.ts';
 import { CardsAuditStore } from './server/cardsStore.ts';
@@ -54,6 +55,9 @@ async function createApp() {
   // Mount isolated Equipment Production Metrics module router before the 64kb parser
   // so multi-year JSON journals (up to 20 MB) save cleanly to disk.
   app.use('/api/equipment', createEquipmentRouter(ROOT_DIR, authStore, activityLog));
+
+  // Mount Shift Schedule module router before the 64kb parser
+  app.use('/api/schedule', createScheduleRouter(ROOT_DIR, authStore, activityLog));
 
   // Mount shared Cards Audit state & Shift Digest router before the 64kb parser (up to 25 MB)
   app.use('/api', createCardsAndDigestRouter(ROOT_DIR, authStore, activityLog, cardsStore));

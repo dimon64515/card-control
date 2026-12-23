@@ -1,0 +1,392 @@
+import {
+  MonthScheduleData,
+  ScheduleEmployee,
+  ScheduleGroup,
+  ScheduleHeaderInfo,
+  ShiftCell,
+  ShiftScheduleDocument,
+} from './types';
+
+export const RU_MONTHS_NOMINATIVE = [
+  'Январь',
+  'Февраль',
+  'Март',
+  'Апрель',
+  'Май',
+  'Июнь',
+  'Июль',
+  'Август',
+  'Сентябрь',
+  'Октябрь',
+  'Ноябрь',
+  'Декабрь',
+];
+
+export const RU_MONTHS_LOWER = [
+  'январь',
+  'февраль',
+  'март',
+  'апрель',
+  'май',
+  'июнь',
+  'июль',
+  'август',
+  'сентябрь',
+  'октябрь',
+  'ноябрь',
+  'декабрь',
+];
+
+export const RU_WEEKDAYS_SHORT = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+
+export function getDaysInMonth(year: number, monthIndex0: number): number {
+  return new Date(year, monthIndex0 + 1, 0).getDate();
+}
+
+export function parseMonthKey(monthKey: string): { year: number; monthIndex0: number } {
+  const m = /^(\d{4})-(\d{2})$/.exec(monthKey);
+  if (!m) {
+    return { year: 2026, monthIndex0: 11 };
+  }
+  const year = Number(m[1]);
+  const monthIndex0 = Math.max(0, Math.min(11, Number(m[2]) - 1));
+  return { year, monthIndex0 };
+}
+
+export function formatMonthKey(year: number, monthIndex0: number): string {
+  const normalized = new Date(year, monthIndex0, 1);
+  const y = normalized.getFullYear();
+  const m = String(normalized.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+export function shiftMonthKey(monthKey: string, deltaMonths: number): string {
+  const { year, monthIndex0 } = parseMonthKey(monthKey);
+  return formatMonthKey(year, monthIndex0 + deltaMonths);
+}
+
+export function formatMonthTitleRu(monthKey: string): string {
+  const { year, monthIndex0 } = parseMonthKey(monthKey);
+  return `${RU_MONTHS_NOMINATIVE[monthIndex0]} ${year}`;
+}
+
+export function formatPrintMonthLineRu(monthKey: string): string {
+  const { year, monthIndex0 } = parseMonthKey(monthKey);
+  return `на ${RU_MONTHS_LOWER[monthIndex0]} ${year} года`;
+}
+
+export function getDayOfWeekRu(year: number, monthIndex0: number, day1: number): {
+  weekdayShort: string;
+  isWeekend: boolean;
+} {
+  const dow = new Date(year, monthIndex0, day1).getDay();
+  return {
+    weekdayShort: RU_WEEKDAYS_SHORT[dow],
+    isWeekend: dow === 0 || dow === 6,
+  };
+}
+
+export const DEFAULT_HEADER: ScheduleHeaderInfo = {
+  title: 'Коллективный график сменности',
+  organization: 'АГНКС г. Георгиевск  ООО "Дездело"',
+  directorTitle: 'Директор',
+  directorName: 'А.В. Фисунов',
+};
+
+export const DEFAULT_GROUPS: ScheduleGroup[] = [
+  {
+    id: 'machinists',
+    name: 'Машинисты компрессорных установок',
+    pattern: '24h',
+    controlLabel: 'ВСЕГО',
+    controlPlacement: 'inline',
+  },
+  {
+    id: 'fillers',
+    name: 'Наполнители баллонов',
+    pattern: '12h',
+    controlLabel: 'Контроль наполн',
+    controlPlacement: 'bottom',
+  },
+  {
+    id: 'refuelers',
+    name: 'Заправщики',
+    pattern: '12h',
+    controlLabel: 'Контроль заправщ',
+    controlPlacement: 'bottom',
+  },
+];
+
+export const DEFAULT_EMPLOYEES: ScheduleEmployee[] = [
+  // Group 1: Машинисты (сутки 24ч)
+  {
+    id: 'emp_1',
+    groupId: 'machinists',
+    tabNumber: '1',
+    fullName: 'Кухно Александр Викторович',
+    position: 'Машинист компрессорных',
+    topRowLabel: 'Всего',
+    defaultDay1Role: 'H8',
+  },
+  {
+    id: 'emp_2',
+    groupId: 'machinists',
+    tabNumber: '2',
+    fullName: 'Лисовик Алексей Юрьевич',
+    position: 'Машинист компрессорных',
+    topRowLabel: 'Всего',
+    defaultDay1Role: 'V',
+  },
+  {
+    id: 'emp_3',
+    groupId: 'machinists',
+    tabNumber: '3',
+    fullName: 'Яланский Игорь Васильевич',
+    position: 'Машинист компрессорных',
+    topRowLabel: 'Всего',
+    defaultDay1Role: 'V',
+  },
+  {
+    id: 'emp_4',
+    groupId: 'machinists',
+    tabNumber: '4',
+    fullName: 'Бабаев Зияфет Овез',
+    position: 'Машинист компрессорных',
+    topRowLabel: 'Всего',
+    defaultDay1Role: 'S24',
+  },
+  // Group 2: Наполнители (день/ночь 12ч)
+  {
+    id: 'emp_5',
+    groupId: 'fillers',
+    tabNumber: '5',
+    fullName: 'Косаева Валерия Алексеевна',
+    position: 'Наполнитель баллонов 3',
+    topRowLabel: 'Всего',
+    defaultDay1Role: 'D12',
+  },
+  {
+    id: 'emp_6',
+    groupId: 'fillers',
+    tabNumber: '6',
+    fullName: 'Хасанова Мария Игоревна',
+    position: 'Наполнитель баллонов 3',
+    topRowLabel: 'Всего',
+    defaultDay1Role: 'N4',
+  },
+  {
+    id: 'emp_7',
+    groupId: 'fillers',
+    tabNumber: '7',
+    fullName: 'Яланская Луиза Игоревна',
+    position: 'Наполнитель баллонов 3',
+    topRowLabel: 'Всего',
+    defaultDay1Role: 'V',
+  },
+  {
+    id: 'emp_8',
+    groupId: 'fillers',
+    tabNumber: '8',
+    fullName: 'Федорова Виолетта Олеговна',
+    position: 'Наполнитель баллонов 3',
+    topRowLabel: 'Всего',
+    defaultDay1Role: 'H8',
+  },
+  // Group 3: Заправщики (день/ночь 12ч)
+  {
+    id: 'emp_9',
+    groupId: 'refuelers',
+    tabNumber: '9',
+    fullName: 'Казаченко Владимир Викторович',
+    position: 'Заправщик / СМЕНА 2',
+    topRowLabel: 'Всего',
+    defaultDay1Role: 'D12',
+  },
+  {
+    id: 'emp_10',
+    groupId: 'refuelers',
+    tabNumber: '10',
+    fullName: 'Загуменнов Николай Владимирович',
+    position: 'Заправщик / СМЕНА 1',
+    topRowLabel: 'Всего',
+    defaultDay1Role: 'H8',
+  },
+  {
+    id: 'emp_11',
+    groupId: 'refuelers',
+    tabNumber: '11',
+    fullName: 'Казаченко Виктор Викторович',
+    position: 'Заправщик / СМЕНА 3',
+    topRowLabel: 'Всего',
+    defaultDay1Role: 'V',
+  },
+  {
+    id: 'emp_12',
+    groupId: 'refuelers',
+    tabNumber: '12',
+    fullName: 'Чуприков Даниил Сергеевич',
+    position: 'Заправщик / СМЕНА 4',
+    topRowLabel: 'День',
+    defaultDay1Role: 'N4',
+  },
+];
+
+function makeRow(days: number, spec: Record<number, ShiftCell>): ShiftCell[] {
+  const arr: ShiftCell[] = Array.from({ length: days }, () => ({ code: 'V' }));
+  for (const [dayStr, cell] of Object.entries(spec)) {
+    const idx = Number(dayStr) - 1;
+    if (idx >= 0 && idx < days) {
+      arr[idx] = { ...cell };
+    }
+  }
+  return arr;
+}
+
+function build24hRow(
+  days: number,
+  startDays: number[],
+  options?: { day1H8?: boolean; otDays?: number[]; otTint?: 'green' | 'teal' }
+): ShiftCell[] {
+  const spec: Record<number, ShiftCell> = {};
+  if (options?.day1H8) {
+    spec[1] = { code: 'H8' };
+  }
+  for (const d of startDays) {
+    spec[d] = { code: 'S24' };
+    if (d + 1 <= days) {
+      spec[d + 1] = { code: 'H8' };
+    }
+  }
+  if (options?.otDays) {
+    for (const d of options.otDays) {
+      spec[d] = { code: 'OT', pinned: true, tint: options.otTint ?? 'green' };
+    }
+  }
+  return makeRow(days, spec);
+}
+
+function build12hRow(
+  days: number,
+  dayShifts: number[],
+  nightStarts: number[],
+  options?: {
+    day1H8?: boolean;
+    otDays?: number[];
+    redOtDays?: number[];
+    redMarkDays?: number[];
+  }
+): ShiftCell[] {
+  const spec: Record<number, ShiftCell> = {};
+  if (options?.day1H8) {
+    spec[1] = { code: 'H8' };
+  }
+  for (const d of dayShifts) {
+    spec[d] = { code: 'D12' };
+  }
+  for (const d of nightStarts) {
+    spec[d] = { code: 'N4' };
+    if (d + 1 <= days) {
+      spec[d + 1] = { code: 'H8' };
+    }
+  }
+  if (options?.otDays) {
+    for (const d of options.otDays) {
+      spec[d] = { code: 'OT', pinned: true, tint: 'green' };
+    }
+  }
+  if (options?.redOtDays) {
+    for (const d of options.redOtDays) {
+      spec[d] = { code: 'OT', pinned: true, tint: 'red' };
+    }
+  }
+  if (options?.redMarkDays) {
+    for (const d of options.redMarkDays) {
+      spec[d] = { ...(spec[d] ?? { code: 'V' }), tint: 'red' };
+    }
+  }
+  return makeRow(days, spec);
+}
+
+/**
+ * Exact December 2026 schedule matching every single cell and total from the reference sheet:
+ * - Machinists: 200, 136, 192, 216 (every day = 24)
+ * - Fillers:    204, 196, 144, 200 (every day = 24)
+ * - Refuelers:  192, 188, 184, 180 (every day = 24)
+ */
+export function buildSampleDecember2026Month(): MonthScheduleData {
+  const days = 31;
+  const cells: Record<string, ShiftCell[]> = {
+    // Group 1: Machinists (24h)
+    emp_1: build24hRow(days, [3, 7, 10, 13, 16, 20, 24, 28], { day1H8: true }),
+    emp_2: build24hRow(days, [2, 6, 19, 23, 27, 31], {
+      otDays: [11, 12, 13, 14, 15, 16, 17],
+      otTint: 'green',
+    }),
+    emp_3: build24hRow(days, [5, 9, 12, 15, 18, 22, 26, 30], {
+      otDays: [1, 2, 3, 4],
+      otTint: 'teal',
+    }),
+    emp_4: build24hRow(days, [1, 4, 8, 11, 14, 17, 21, 25, 29]),
+
+    // Group 2: Fillers (12h)
+    emp_5: build12hRow(days, [1, 4, 7, 11, 15, 19, 23, 27, 31], [2, 5, 8, 12, 16, 20, 24, 28]),
+    emp_6: build12hRow(days, [3, 6, 10, 14, 18, 22, 26, 30], [1, 4, 7, 11, 15, 19, 23, 27, 31]),
+    emp_7: build12hRow(days, [8, 12, 16, 20, 24, 28], [9, 13, 17, 21, 25, 29], {
+      otDays: [2, 3, 4, 5, 6, 7],
+      redOtDays: [1],
+    }),
+    emp_8: build12hRow(days, [2, 5, 9, 13, 17, 21, 25, 29], [3, 6, 10, 14, 18, 22, 26, 30], {
+      day1H8: true,
+    }),
+
+    // Group 3: Refuelers (12h)
+    emp_9: build12hRow(days, [1, 5, 9, 13, 17, 21, 25, 29], [2, 6, 10, 14, 18, 22, 26, 30]),
+    emp_10: build12hRow(days, [3, 7, 11, 15, 19, 23, 27, 31], [4, 8, 12, 16, 20, 24, 28], {
+      day1H8: true,
+    }),
+    emp_11: build12hRow(days, [2, 6, 10, 14, 18, 22, 26, 30], [3, 7, 11, 15, 19, 23, 27, 31]),
+    emp_12: build12hRow(days, [4, 8, 12, 16, 20, 24, 28], [1, 5, 9, 13, 17, 21, 25, 29], {
+      redMarkDays: [9],
+    }),
+  };
+
+  return {
+    monthKey: '2026-12',
+    cells,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function createDefaultScheduleDocument(): ShiftScheduleDocument {
+  const dec2026 = buildSampleDecember2026Month();
+  const baselineCells: Record<string, ShiftCell[]> = {};
+  for (const [k, row] of Object.entries(dec2026.cells)) {
+    baselineCells[k] = row.map((c) => ({ ...c }));
+  }
+  return {
+    version: 1,
+    updatedAt: dec2026.updatedAt,
+    header: { ...DEFAULT_HEADER },
+    groups: DEFAULT_GROUPS.map((g) => ({ ...g })),
+    employees: DEFAULT_EMPLOYEES.map((e) => ({ ...e })),
+    months: {
+      '2026-12': dec2026,
+    },
+    versions: {
+      '2026-12': [
+        {
+          id: 'ver_baseline_2026_12',
+          monthKey: '2026-12',
+          createdAt: dec2026.updatedAt,
+          label: 'Исходный график (утверждённый)',
+          reason: 'baseline',
+          cells: baselineCells,
+        },
+      ],
+    },
+    annualNormByYear: {
+      '2026': 1972,
+    },
+    adjustNormForAbsence: true,
+  };
+}

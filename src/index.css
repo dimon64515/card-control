@@ -114,3 +114,92 @@
 .dark ::-webkit-scrollbar-thumb:hover {
   background: #525B68;
 }
+
+/* Official Russian Shift Schedule Print Form (A4 Landscape, Times New Roman) */
+.schedule-print-sheet {
+  font-family: "Times New Roman", Times, Georgia, serif;
+  color: #000000;
+  background: #ffffff;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+.schedule-print-table {
+  border-collapse: collapse;
+  color: #000000;
+}
+
+.schedule-print-table .sp-th,
+.schedule-print-table .sp-td {
+  border: 0.6px solid #222222;
+  padding: 1px 1px;
+  vertical-align: middle;
+}
+
+.schedule-print-table .sp-thick-top {
+  border-top: 1.8px solid #000000;
+}
+
+.schedule-print-table .sp-thick-bottom {
+  border-bottom: 1.8px solid #000000;
+}
+
+.schedule-print-table .sp-thick-left {
+  border-left: 1.5px solid #000000;
+}
+
+.schedule-print-table .sp-thick-right {
+  border-right: 1.5px solid #000000;
+}
+
+.schedule-print-table .sp-emp-top td {
+  height: 15px;
+}
+
+.schedule-print-table .sp-emp-bottom td {
+  height: 14px;
+}
+
+.schedule-print-table .sp-control-inline td,
+.schedule-print-table .sp-control-bottom td {
+  height: 14px;
+}
+
+.schedule-print-table .sp-vertical-cell {
+  height: 36px;
+}
+
+.schedule-print-table .sp-vertical {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  margin: 0 auto;
+  white-space: nowrap;
+  line-height: 1;
+}
+
+@page {
+  size: A4 landscape;
+  margin: 6mm 7mm;
+}
+
+@media print {
+  html,
+  body,
+  html.dark,
+  html.dark body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .schedule-print-sheet {
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    page-break-inside: avoid;
+  }
+}
+

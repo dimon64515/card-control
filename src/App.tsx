@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
+  CalendarDays,
+  CalendarRange,
   ClipboardList,
   Clock,
   CreditCard,
+  Eye,
   FileSpreadsheet,
   Gauge,
   History,
@@ -18,6 +21,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Printer,
   RefreshCw,
   Scale,
   Settings2,
@@ -82,6 +86,10 @@ import { EquipmentShiftEntry, EquipmentSubView } from './modules/equipment/types
 import { shiftKindLabel } from './modules/equipment/formulaEngine';
 import { loadEquipmentJournal } from './modules/equipment/storageClient';
 import {
+  ScheduleSubView,
+  ShiftScheduleModule,
+} from './modules/schedule/ShiftScheduleModule';
+import {
   AuthUser,
   DEFAULT_OPERATOR_USER,
   ROLE_LABELS_RU,
@@ -145,11 +153,23 @@ export default function App() {
   const [pwError, setPwError] = useState<string | null>(null);
   const [pwSuccess, setPwSuccess] = useState<string | null>(null);
 
-  const [activeModule, setActiveModule] = useState<'digest' | 'audit' | 'equipment' | 'admin'>(
-    'equipment'
-  );
+  const [activeModule, setActiveModule] = useState<
+    'digest' | 'audit' | 'equipment' | 'schedule' | 'admin'
+  >('schedule');
   const [adminSubView, setAdminSubView] = useState<'activity' | 'users'>('activity');
   const [equipmentSubView, setEquipmentSubView] = useState<EquipmentSubView>('journal');
+  const [scheduleSubView, setScheduleSubView] = useState<ScheduleSubView>('editor');
+  const [scheduleMeta, setScheduleMeta] = useState<{
+    monthTitle: string;
+    employeesCount: number;
+    deviationDays: number;
+    saveState: 'idle' | 'saving' | 'saved_server' | 'saved_browser';
+  }>({
+    monthTitle: 'Декабрь 2026',
+    employeesCount: 12,
+    deviationDays: 0,
+    saveState: 'idle',
+  });
   const [equipmentEntries, setEquipmentEntries] = useState<EquipmentShiftEntry[]>([]);
   const [equipmentMeta, setEquipmentMeta] = useState<{
     shiftCount: number;
@@ -1118,6 +1138,12 @@ export default function App() {
     setMobileNavOpen(false);
   };
 
+  const handleScheduleNavClick = (sub: ScheduleSubView) => {
+    setActiveModule('schedule');
+    setScheduleSubView(sub);
+    setMobileNavOpen(false);
+  };
+
   const handleAdminNavClick = (sub: 'activity' | 'users') => {
     setActiveModule('admin');
     setAdminSubView(sub);
@@ -1274,6 +1300,22 @@ export default function App() {
               >
                 <Gauge className="w-4 h-4" />
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveModule('schedule');
+                  setMobileNavOpen(false);
+                }}
+                title="График сменности"
+                aria-label="График сменности"
+                className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
+                  activeModule === 'schedule'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                }`}
+              >
+                <CalendarDays className="w-4 h-4" />
+              </button>
             </div>
           ) : (
             <div className="space-y-1.5">
@@ -1324,33 +1366,79 @@ export default function App() {
                   Оборудование
                 </button>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveModule('schedule');
+                  setMobileNavOpen(false);
+                }}
+                className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  activeModule === 'schedule'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                    : 'bg-[#ECEFF2] dark:bg-[#121417] text-[#121417] dark:text-[#F3F5F7] hover:bg-[#E2E6EC] dark:hover:bg-[#1F242B]'
+                }`}
+              >
+                <CalendarDays className="w-3.5 h-3.5 shrink-0" />
+                График сменности
+              </button>
             </div>
           )
         ) : isCompact ? (
-          <div className="flex justify-center">
+          <div className="flex flex-col items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
             <button
               type="button"
               onClick={() => handleEquipmentNavClick('journal')}
               title="Показатели оборудования"
               aria-label="Показатели оборудования"
-              className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors ${
+              className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
                 activeModule === 'equipment'
-                  ? 'bg-[#E6C800] text-[#121417]'
-                  : 'bg-[#ECEFF2] dark:bg-[#121417] text-[#5B6470] dark:text-[#A7B0BA]'
+                  ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
               }`}
             >
               <Gauge className="w-4 h-4" />
             </button>
+            <button
+              type="button"
+              onClick={() => handleScheduleNavClick('editor')}
+              title="График сменности"
+              aria-label="График сменности"
+              className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
+                activeModule === 'schedule'
+                  ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+              }`}
+            >
+              <CalendarDays className="w-4 h-4" />
+            </button>
           </div>
         ) : (
-          <button
-            type="button"
-            onClick={() => handleEquipmentNavClick('journal')}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[#E6C800] text-[#121417] whitespace-nowrap"
-          >
-            <Gauge className="w-3.5 h-3.5 shrink-0" />
-            Показатели оборудования
-          </button>
+          <div className="grid grid-cols-2 gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
+            <button
+              type="button"
+              onClick={() => handleEquipmentNavClick('journal')}
+              className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                activeModule === 'equipment'
+                  ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+              }`}
+            >
+              <Gauge className="w-3.5 h-3.5 shrink-0" />
+              Оборудование
+            </button>
+            <button
+              type="button"
+              onClick={() => handleScheduleNavClick('editor')}
+              className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                activeModule === 'schedule'
+                  ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+              }`}
+            >
+              <CalendarDays className="w-3.5 h-3.5 shrink-0" />
+              График
+            </button>
+          </div>
         )}
       </div>
 
@@ -1360,7 +1448,59 @@ export default function App() {
           isCompact ? 'px-2 py-3 space-y-1.5 flex flex-col items-center' : 'px-3 py-4 space-y-1'
         }`}
       >
-        {!canAccessCards || (activeModule !== 'audit' && activeModule !== 'digest')
+        {activeModule === 'schedule'
+          ? (
+              [
+                { id: 'editor' as ScheduleSubView, label: 'График на месяц', icon: Table2 },
+                { id: 'year' as ScheduleSubView, label: 'Годовой баланс', icon: CalendarRange },
+                { id: 'print' as ScheduleSubView, label: 'Бланк для печати', icon: Eye },
+              ] as const
+            ).map((item) => {
+              const Icon = item.icon;
+              const isActive = scheduleSubView === item.id;
+              if (isCompact) {
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleScheduleNavClick(item.id)}
+                    title={item.label}
+                    aria-label={item.label}
+                    className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors shrink-0 ${
+                      isActive
+                        ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
+                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        isActive ? 'text-[#E6C800]' : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                      }`}
+                    />
+                  </button>
+                );
+              }
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleScheduleNavClick(item.id)}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    isActive
+                      ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                  }`}
+                >
+                  <Icon
+                    className={`w-4 h-4 shrink-0 ${
+                      isActive ? 'text-[#E6C800]' : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                    }`}
+                  />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })
+          : !canAccessCards || (activeModule !== 'audit' && activeModule !== 'digest')
           ? equipmentNavItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeModule === 'equipment' && equipmentSubView === item.id;
@@ -1632,7 +1772,40 @@ export default function App() {
 
       {/* Quiet Loaded Data Context (hidden in collapsed icon-only rail) */}
       {!isCompact && activeModule !== 'admin' &&
-        (activeModule === 'audit' ? (
+        (activeModule === 'schedule' ? (
+          <div className="px-4 py-3 border-t border-[#D4DAE1] dark:border-[#3A414B] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] space-y-1.5 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <span>Период:</span>
+              <span className="font-medium text-[#121417] dark:text-[#F3F5F7]">
+                {scheduleMeta.monthTitle}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span>Сохранение:</span>
+              <span className="font-medium text-[#121417] dark:text-[#F3F5F7]">
+                {scheduleMeta.saveState === 'saving'
+                  ? 'Сохранение...'
+                  : scheduleMeta.saveState === 'saved_server'
+                    ? 'ПК сервера'
+                    : 'Браузер'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span>Контроль 24ч:</span>
+              <span
+                className={`font-medium ${
+                  scheduleMeta.deviationDays === 0
+                    ? 'text-[#2E8B3C] dark:text-[#46B958]'
+                    : 'text-[#DC2626] dark:text-[#F87171]'
+                }`}
+              >
+                {scheduleMeta.deviationDays === 0
+                  ? 'Без отклонений'
+                  : `Ошибок: ${scheduleMeta.deviationDays}`}
+              </span>
+            </div>
+          </div>
+        ) : activeModule === 'audit' ? (
           <div className="px-4 py-3 border-t border-[#D4DAE1] dark:border-[#3A414B] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] space-y-1.5 shrink-0">
             <div className="flex items-center justify-between gap-2">
               <span>Shelf:</span>
@@ -1819,7 +1992,7 @@ export default function App() {
   const isVisualSidebarCompact = sidebarCollapsed && !sidebarHoverExpanded;
 
   return (
-    <div className="min-h-screen bg-[#F4F5F7] dark:bg-[#121417] text-[#121417] dark:text-[#F3F5F7] flex">
+    <div className="min-h-screen bg-[#F4F5F7] dark:bg-[#121417] text-[#121417] dark:text-[#F3F5F7] flex print:block print:bg-white">
       {/* Hidden quick pickers */}
       <input
         ref={quickCsvInputRef}
@@ -1846,7 +2019,7 @@ export default function App() {
 
       {/* Desktop Collapsible Sidebar (256px expanded / 56px icon-only rail + >1s hover overlay) */}
       <aside
-        className={`hidden lg:block shrink-0 sticky top-0 h-screen z-40 transition-[width] duration-200 ${
+        className={`hidden lg:block print:hidden shrink-0 sticky top-0 h-screen z-40 transition-[width] duration-200 ${
           sidebarCollapsed ? 'w-14' : 'w-64'
         }`}
         onMouseEnter={handleSidebarMouseEnter}
@@ -1867,7 +2040,7 @@ export default function App() {
 
       {/* Mobile Sidebar Drawer */}
       {mobileNavOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div className="fixed inset-0 z-50 lg:hidden print:hidden flex">
           <div
             className="fixed inset-0 bg-[#121417]/40 dark:bg-black/70"
             onClick={() => setMobileNavOpen(false)}
@@ -1878,9 +2051,9 @@ export default function App() {
       )}
 
       {/* Main Content Workspace */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 flex flex-col print:block">
         {/* Strict 3-Zone Top Bar */}
-        <header className="h-14 bg-white dark:bg-[#23282F] border-b border-[#D4DAE1] dark:border-[#3A414B] px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-30">
+        <header className="print:hidden h-14 bg-white dark:bg-[#23282F] border-b border-[#D4DAE1] dark:border-[#3A414B] px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-30">
           {/* Zone 1: Breadcrumb */}
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -1899,7 +2072,9 @@ export default function App() {
                     ? 'Контроль карт'
                     : activeModule === 'equipment'
                       ? 'Показатели оборудования'
-                      : 'Контроль и доступ'}
+                      : activeModule === 'schedule'
+                        ? 'Персонал'
+                        : 'Контроль и доступ'}
               </span>
               <span className="hidden sm:inline text-[#BFC7D1] dark:text-[#3A414B]">/</span>
               <h1 className="font-semibold text-[#121417] dark:text-[#F3F5F7] truncate">
@@ -1909,16 +2084,30 @@ export default function App() {
                     ? VIEW_TITLES[activeView]
                     : activeModule === 'equipment'
                       ? EQUIPMENT_VIEW_TITLES[equipmentSubView]
-                      : adminSubView === 'users'
-                        ? 'Пользователи и роли'
-                        : 'Журнал действий'}
+                      : activeModule === 'schedule'
+                        ? scheduleSubView === 'print'
+                          ? 'Бланк графика (А4)'
+                          : scheduleSubView === 'year'
+                            ? 'Годовой баланс часов'
+                            : 'График сменности'
+                        : adminSubView === 'users'
+                          ? 'Пользователи и роли'
+                          : 'Журнал действий'}
               </h1>
             </div>
           </div>
 
           {/* Zone 2: Active Period Metadata (clean unboxed text or report selector) */}
           <div className="hidden md:flex items-center gap-2 text-xs text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap">
-            {activeModule === 'digest' ? (
+            {activeModule === 'schedule' ? (
+              <>
+                <span className="text-[#121417] dark:text-[#F3F5F7] font-medium">
+                  {scheduleMeta.monthTitle}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">{scheduleMeta.employeesCount} сотр.</span>
+              </>
+            ) : activeModule === 'digest' ? (
               <span>Оборудование + Дисконтные карты</span>
             ) : activeModule === 'audit' ? (
               activeReport && (
@@ -1980,7 +2169,16 @@ export default function App() {
               </button>
             )}
 
-            {activeModule === 'digest' ? (
+            {activeModule === 'schedule' ? (
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Печать бланка
+              </button>
+            ) : activeModule === 'digest' ? (
               <button
                 type="button"
                 onClick={() => setActiveModule('equipment')}
@@ -2060,12 +2258,18 @@ export default function App() {
         {/* Viewport Content */}
         <main
           className={`flex-1 w-full mx-auto ${
-            activeModule === 'equipment'
-              ? 'max-w-full flex flex-col p-0'
+            activeModule === 'equipment' || activeModule === 'schedule'
+              ? 'max-w-full flex flex-col p-0 print:block'
               : 'max-w-[1440px] p-4 sm:p-6'
           }`}
         >
-          {activeModule === 'admin' ? (
+          {activeModule === 'schedule' ? (
+            <ShiftScheduleModule
+              activeSubView={scheduleSubView}
+              onSelectSubView={setScheduleSubView}
+              onMetaChange={setScheduleMeta}
+            />
+          ) : activeModule === 'admin' ? (
             adminSubView === 'users' && currentUser.role === 'admin' ? (
               <UsersRolesView currentUser={currentUser} />
             ) : (
