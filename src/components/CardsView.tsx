@@ -79,8 +79,8 @@ export function CardsView({
   return (
     <div className="space-y-5">
       {/* Filter & Sort Toolbar */}
-      <div className="bg-white border border-[#E2E8F0] rounded-lg p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-[#F1F5F9] rounded-lg">
+      <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
           {(
             [
               ['all', `Все (${counts.all})`],
@@ -95,10 +95,10 @@ export function CardsView({
               key={val}
               type="button"
               onClick={() => setFilter(val)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 filter === val
-                  ? 'bg-white text-[#0F172A] shadow-xs'
-                  : 'text-[#64748B] hover:text-[#0F172A]'
+                  ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
               }`}
             >
               {label}
@@ -108,13 +108,13 @@ export function CardsView({
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
           <div className="relative flex-1 sm:w-60">
-            <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-3.5 h-3.5 text-[#5B6470] dark:text-[#A7B0BA] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Номер карты, комментарий, ФИО..."
-              className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#0F172A]"
+              className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg text-[#121417] dark:text-[#F3F5F7] placeholder:text-[#7A8491] dark:placeholder:text-[#7B8591] focus:outline-none focus:border-[#E6C800]"
             />
           </div>
 
@@ -122,7 +122,7 @@ export function CardsView({
             aria-label="Сортировка карт"
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as SortKey)}
-            className="px-3 py-1.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#0F172A]"
+            className="px-3 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg text-[#121417] dark:text-[#F3F5F7] focus:outline-none focus:border-[#E6C800]"
           >
             <option value="risk">Сортировка: по уровню риска</option>
             <option value="swipes">По числу проведений</option>
@@ -135,11 +135,11 @@ export function CardsView({
       </div>
 
       {/* Cards Table */}
-      <section className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
+      <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#64748B]">
+              <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] bg-[#ECEFF2] dark:bg-[#23282F] text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA]">
                 <th className="py-2.5 px-5">Номер карты и заметка</th>
                 <th className="py-2.5 px-3 text-right">Чеков</th>
                 <th className="py-2.5 px-3 text-right">Макс/смена</th>
@@ -151,10 +151,10 @@ export function CardsView({
                 <th className="py-2.5 px-5 text-right">Действие</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E2E8F0] text-xs">
+            <tbody className="divide-y divide-[#D4DAE1] dark:divide-[#2B313A] text-xs">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-10 text-center text-[#64748B]">
+                  <td colSpan={9} className="py-10 text-center text-[#5B6470] dark:text-[#A7B0BA]">
                     Карты по выбранному фильтру не найдены.
                   </td>
                 </tr>
@@ -163,56 +163,60 @@ export function CardsView({
                   <tr
                     key={c.cardNumber}
                     onClick={() => onInspect({ type: 'card', cardNumber: c.cardNumber })}
-                    className="hover:bg-[#F8FAFC] transition-colors cursor-pointer"
+                    className="hover:bg-[#F4F5F7] dark:hover:bg-[#23282F] transition-colors cursor-pointer"
                   >
                     <td className="py-2.5 px-5">
-                      <div className="font-mono font-semibold text-[#0F172A] tabular-nums">
+                      <div className="font-mono font-semibold text-[#121417] dark:text-[#F3F5F7] tabular-nums">
                         {c.cardNumber}
                       </div>
                       {c.comment ? (
-                        <div className="text-[11px] text-[#64748B] truncate max-w-[200px]">
+                        <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] truncate max-w-[200px]">
                           {c.comment}
                         </div>
                       ) : (
-                        <div className="text-[11px] text-[#94A3B8]">
+                        <div className="text-[11px] text-[#7A8491] dark:text-[#7B8591]">
                           Смен: {c.uniqueShiftsCount} · Дней: {c.uniqueDaysCount}
                         </div>
                       )}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#0F172A]">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7]">
                       {c.totalSwipes}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#0F172A]">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
                       {c.maxSwipesInShift}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
                       <span
                         className={
                           c.rapidRepeatCount > 0 && c.status !== 'whitelist'
-                            ? 'text-[#DC2626] font-semibold'
-                            : 'text-[#64748B]'
+                            ? 'text-[#DC2626] dark:text-[#F87171] font-semibold'
+                            : 'text-[#5B6470] dark:text-[#A7B0BA]'
                         }
                       >
                         {formatDurationSec(c.minGapSec)}
                       </span>
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap text-[#0F172A]">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap text-[#121417] dark:text-[#F3F5F7]">
                       {formatPct(c.cashSharePct, 0)}{' '}
-                      <span className="text-[#64748B]">({c.cashExactDiscountCount})</span>
+                      <span className="text-[#5B6470] dark:text-[#A7B0BA]">
+                        ({c.cashExactDiscountCount})
+                      </span>
                     </td>
                     <td className="py-2.5 px-3 whitespace-nowrap">
                       {c.topFillerName ? (
                         <div>
-                          <span className="text-[#0F172A] font-medium">{c.topFillerName}</span>
-                          <span className="ml-1.5 font-mono tabular-nums text-[#64748B]">
+                          <span className="text-[#121417] dark:text-[#F3F5F7] font-medium">
+                            {c.topFillerName}
+                          </span>
+                          <span className="ml-1.5 font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
                             {formatPct(c.topFillerSharePct, 0)}
                           </span>
                         </div>
                       ) : (
-                        <span className="text-[#94A3B8]">Нет табеля</span>
+                        <span className="text-[#7A8491] dark:text-[#7B8591]">Нет табеля</span>
                       )}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap">
                       {formatMoney(c.totalDiscount)}
                     </td>
                     <td className="py-2.5 px-3">
@@ -224,7 +228,7 @@ export function CardsView({
                         )}
                       </div>
                       {c.flags.length > 0 && (
-                        <div className="text-[11px] text-[#64748B] truncate max-w-[210px] mt-0.5">
+                        <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] truncate max-w-[210px] mt-0.5">
                           {c.flags.map((f) => f.label).join(' · ')}
                         </div>
                       )}
@@ -237,7 +241,7 @@ export function CardsView({
                         <button
                           type="button"
                           onClick={() => onQuickSetCardStatus(c.cardNumber, 'normal')}
-                          className="text-xs font-medium text-[#64748B] hover:text-[#0F172A] underline underline-offset-2"
+                          className="text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] underline underline-offset-2"
                         >
                           Убрать из белого
                         </button>
@@ -245,7 +249,7 @@ export function CardsView({
                         <button
                           type="button"
                           onClick={() => onQuickSetCardStatus(c.cardNumber, 'whitelist')}
-                          className="text-xs font-medium text-[#16A34A] hover:text-[#15803D] underline underline-offset-2"
+                          className="text-xs font-medium text-[#2E8B3C] dark:text-[#46B958] hover:text-[#236E2E] dark:hover:text-[#66CF76] underline underline-offset-2"
                         >
                           В белый список
                         </button>

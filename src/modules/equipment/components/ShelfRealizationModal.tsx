@@ -1,12 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  Check,
-  CloudDownload,
-  RefreshCw,
-  Upload,
-  X,
-} from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Check, CloudDownload, RefreshCw, X } from 'lucide-react';
 import {
   EquipmentShiftEntry,
   EquipmentShiftKind,
@@ -56,7 +49,6 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
     entries[entries.length - 1]?.isoDate ||
     new Date().toISOString().slice(0, 10);
 
-  const [tab, setTab] = useState<'server' | 'csv'>(shelfConfigured ? 'server' : 'csv');
   const [dateBegin, setDateBegin] = useState(defaultDate);
   const [dateEnd, setDateEnd] = useState(
     preset?.shiftKind === 'night' ? addDaysIso(defaultDate, 1) : defaultDate
@@ -83,12 +75,11 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastRawBuffer, setLastRawBuffer] = useState<ArrayBuffer | null>(null);
-  const [lastFileName, setLastFileName] = useState<string>('');
   const [parseResult, setParseResult] = useState<ShelfRealizationParseResult | null>(null);
   const [selectedShiftKeys, setSelectedShiftKeys] = useState<Record<string, boolean>>({});
   const [unmatchedOverrides, setUnmatchedOverrides] = useState<Record<string, PaymentBucketKey>>({});
 
-  const csvInputRef = useRef<HTMLInputElement>(null);
+  const autoFetchedRef = useRef(false);
 
   const entryMap = useMemo(() => {
     const map = new Map<string, EquipmentShiftEntry>();
@@ -98,23 +89,72 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
     return map;
   }, [entries]);
 
+  const processBuffer = useCallback(
+    (buffer: ArrayBuffer, activeConfig: ShelfRealizationConfig) => {
+      setLastRawBuffer(buffer);
+      const fallbackTarget = preset?.isoDate
+        ? { isoDate: preset.isoDate, shiftKind: preset.shiftKind || 'day' }
+        : { isoDate: dateBegin, shiftKind: 'day' as EquipmentShiftKind };
+
+      const parsed = parseShelfRealizationCsv(buffer, activeConfig, fallbackTarget);
+      setParseResult(parsed);
+      const nextSelected: Record<string, boolean> = {};
+      parsed.shifts.forEach((s) => {
+        nextSelected[`${s.isoDate}__${s.shiftKind}`] = true;
+      });
+      setSelectedShiftKeys(nextSelected);
+    },
+    [dateBegin, preset]
+  );
+
+  const handleFetchFromServer = useCallback(async () => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const cleanCode = reportCode.trim() || 'ReportSale';
+      if (cleanCode !== config.reportCode) {
+        const matched = discoveredReports.find((r) => r.value === cleanCode);
+        onUpdateShelfConfig({
+          ...config,
+          reportCode: cleanCode,
+          reportLabel: matched?.label || cleanCode,
+        });
+      }
+      const { buffer } = await fetchShelfRealizationCsvFromServer({
+        reportCode: cleanCode,
+        dateBegin,
+        timeBegin,
+        dateEnd,
+        timeEnd,
+        product: config.productCode,
+        payment: config.paymentCode,
+      });
+      processBuffer(buffer, config);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Ошибка выгрузки отчёта из Shelf.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [
+    config,
+    dateBegin,
+    dateEnd,
+    discoveredReports,
+    onUpdateShelfConfig,
+    processBuffer,
+    reportCode,
+    timeBegin,
+    timeEnd,
+  ]);
+
+  // Auto-pull immediately when opened from a shift cell's cloud button on a configured station
+  useEffect(() => {
+    if (!isOpen || !shelfConfigured || !preset?.isoDate || autoFetchedRef.current) return;
+    autoFetchedRef.current = true;
+    void handleFetchFromServer();
+  }, [isOpen, shelfConfigured, preset, handleFetchFromServer]);
+
   if (!isOpen) return null;
-
-  const processBuffer = (buffer: ArrayBuffer, fileName: string, activeConfig = config) => {
-    setLastRawBuffer(buffer);
-    setLastFileName(fileName);
-    const fallbackTarget = preset?.isoDate
-      ? { isoDate: preset.isoDate, shiftKind: preset.shiftKind || 'day' }
-      : { isoDate: dateBegin, shiftKind: 'day' as EquipmentShiftKind };
-
-    const parsed = parseShelfRealizationCsv(buffer, activeConfig, fallbackTarget);
-    setParseResult(parsed);
-    const nextSelected: Record<string, boolean> = {};
-    parsed.shifts.forEach((s) => {
-      nextSelected[`${s.isoDate}__${s.shiftKind}`] = true;
-    });
-    setSelectedShiftKeys(nextSelected);
-  };
 
   const handleDiscoverReports = async () => {
     setIsDiscovering(true);
@@ -132,49 +172,6 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
     }
   };
 
-  const handleFetchFromServer = async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const cleanCode = reportCode.trim() || 'ReportSale';
-      if (cleanCode !== config.reportCode) {
-        const matched = discoveredReports.find((r) => r.value === cleanCode);
-        onUpdateShelfConfig({
-          ...config,
-          reportCode: cleanCode,
-          reportLabel: matched?.label || cleanCode,
-        });
-      }
-      const { buffer, fileName } = await fetchShelfRealizationCsvFromServer({
-        reportCode: cleanCode,
-        dateBegin,
-        timeBegin,
-        dateEnd,
-        timeEnd,
-        product: config.productCode,
-        payment: config.paymentCode,
-      });
-      processBuffer(buffer, fileName);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Ошибка выгрузки отчёта из Shelf.');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleUploadCsv = async (file: File) => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const buffer = await file.arrayBuffer();
-      processBuffer(buffer, file.name);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось разобрать CSV-файл.');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   const handleApplyUnmatchedOverride = (label: string, bucket: PaymentBucketKey) => {
     const nextOverrides = { ...unmatchedOverrides, [label]: bucket };
     setUnmatchedOverrides(nextOverrides);
@@ -188,7 +185,7 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
     onUpdateShelfConfig(nextConfig);
     if (lastRawBuffer) {
       try {
-        processBuffer(lastRawBuffer, lastFileName, nextConfig);
+        processBuffer(lastRawBuffer, nextConfig);
       } catch {
         // ignore
       }
@@ -210,22 +207,28 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
     : 0;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/45">
-      <div className="bg-white border border-[#E2E8F0] rounded-xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden shadow-xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#121417]/55 dark:bg-black/70 backdrop-blur-[1px]">
+      <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden shadow-xl">
         {/* Modal Header */}
-        <div className="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between gap-4">
+        <div className="px-5 py-3.5 border-b border-[#D4DAE1] dark:border-[#3A414B] bg-[#ECEFF2]/60 dark:bg-[#23282F] flex items-center justify-between gap-4">
           <div>
-            <h2 className="text-sm font-semibold text-[#0F172A]">
-              Подгрузка реализации и заправок из Shelf GasStation
+            <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
+              Автоматическая загрузка реализации из Shelf GasStation
+              {preset?.isoDate && (
+                <span className="ml-2 font-mono tabular-nums text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+                  · {isoToRuDate(preset.isoDate)}
+                  {preset.shiftKind ? ` (${shiftKindLabel(preset.shiftKind)})` : ''}
+                </span>
+              )}
             </h2>
-            <p className="text-xs text-[#64748B]">
+            <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">
               Обновляет только 5 столбцов: Заправлено авто, Наличка, Банковская, Топливная, Ведомость (показания КУ, эл.счётчика и УЗГ не затрагиваются)
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-[#64748B] hover:text-[#0F172A] rounded-md"
+            className="p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2B313A] rounded-md"
             aria-label="Закрыть окно"
           >
             <X className="w-4 h-4" />
@@ -234,176 +237,123 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
 
         {/* Body */}
         <div className="p-5 overflow-y-auto space-y-4 flex-1">
-          {/* Source Switcher */}
-          <div className="inline-flex items-center p-1 bg-[#F1F5F9] rounded-lg">
-            <button
-              type="button"
-              onClick={() => setTab('server')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                tab === 'server'
-                  ? 'bg-white text-[#0F172A] shadow-xs'
-                  : 'text-[#64748B] hover:text-[#0F172A]'
-              }`}
-            >
-              С сервера Shelf {shelfConfigured ? '(подключён)' : '(не настроен .env)'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('csv')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                tab === 'csv'
-                  ? 'bg-white text-[#0F172A] shadow-xs'
-                  : 'text-[#64748B] hover:text-[#0F172A]'
-              }`}
-            >
-              Из CSV-отчёта Shelf (вручную)
-            </button>
-          </div>
-
-          {tab === 'server' ? (
-            <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg p-4 space-y-3">
-              {!shelfConfigured && (
-                <div className="text-xs text-[#B45309] bg-[#FFFBEB] border border-[#FDE68A] rounded-md px-3 py-2">
-                  В файле <span className="font-mono">.env</span> не указаны SHELF_LOGIN / SHELF_PASSWORD. На локальном ПК станции заполните их или используйте вкладку «Из CSV-отчёта Shelf».
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                <label className="space-y-1 text-xs">
-                  <span className="text-[#475569] font-medium">Дата начала</span>
-                  <input
-                    type="date"
-                    value={dateBegin}
-                    onChange={(e) => setDateBegin(e.target.value)}
-                    className="w-full px-2.5 py-1.5 bg-white border border-[#CBD5E1] rounded-md font-mono text-xs"
-                  />
-                </label>
-                <label className="space-y-1 text-xs">
-                  <span className="text-[#475569] font-medium">Время начала</span>
-                  <input
-                    type="time"
-                    value={timeBegin}
-                    onChange={(e) => setTimeBegin(e.target.value)}
-                    className="w-full px-2.5 py-1.5 bg-white border border-[#CBD5E1] rounded-md font-mono text-xs"
-                  />
-                </label>
-                <label className="space-y-1 text-xs">
-                  <span className="text-[#475569] font-medium">Дата окончания</span>
-                  <input
-                    type="date"
-                    value={dateEnd}
-                    onChange={(e) => setDateEnd(e.target.value)}
-                    className="w-full px-2.5 py-1.5 bg-white border border-[#CBD5E1] rounded-md font-mono text-xs"
-                  />
-                </label>
-                <label className="space-y-1 text-xs">
-                  <span className="text-[#475569] font-medium">Время окончания</span>
-                  <input
-                    type="time"
-                    value={timeEnd}
-                    onChange={(e) => setTimeEnd(e.target.value)}
-                    className="w-full px-2.5 py-1.5 bg-white border border-[#CBD5E1] rounded-md font-mono text-xs"
-                  />
-                </label>
+          <div className="bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 space-y-3">
+            {!shelfConfigured && (
+              <div className="text-xs text-[#121417] dark:text-[#F3F5F7] bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800]/60 dark:border-[#E6C800]/40 rounded-md px-3 py-2">
+                В файле <span className="font-mono">.env</span> не указаны учётные данные{' '}
+                <span className="font-mono">SHELF_LOGIN</span> /{' '}
+                <span className="font-mono">SHELF_PASSWORD</span>. Заполните их на ПК станции, чтобы
+                включить автоматическую загрузку реализации из Shelf.
               </div>
+            )}
 
-              <div className="flex flex-wrap items-end gap-3">
-                <label className="space-y-1 text-xs flex-1 min-w-[220px]">
-                  <span className="text-[#475569] font-medium">Код отчёта реализации Shelf</span>
-                  {discoveredReports.length > 0 ? (
-                    <select
-                      value={reportCode}
-                      onChange={(e) => setReportCode(e.target.value)}
-                      className="w-full px-2.5 py-1.5 bg-white border border-[#CBD5E1] rounded-md text-xs"
-                    >
-                      {discoveredReports.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label} ({opt.value})
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      type="text"
-                      value={reportCode}
-                      onChange={(e) => setReportCode(e.target.value)}
-                      placeholder="Например: ReportSale или ReportShift"
-                      className="w-full px-2.5 py-1.5 bg-white border border-[#CBD5E1] rounded-md font-mono text-xs"
-                    />
-                  )}
-                </label>
-
-                <button
-                  type="button"
-                  disabled={!shelfConfigured || isDiscovering}
-                  onClick={() => void handleDiscoverReports()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-md hover:bg-[#F1F5F9] disabled:opacity-50 whitespace-nowrap"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isDiscovering ? 'animate-spin' : ''}`} />
-                  Определить отчёты Shelf
-                </button>
-
-                <button
-                  type="button"
-                  disabled={!shelfConfigured || isLoading}
-                  onClick={() => void handleFetchFromServer()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0F172A] rounded-md hover:bg-[#1E293B] disabled:opacity-50 whitespace-nowrap"
-                >
-                  <CloudDownload className="w-3.5 h-3.5" />
-                  {isLoading ? 'Загрузка...' : 'Загрузить и сверить'}
-                </button>
-              </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <label className="space-y-1 text-xs">
+                <span className="text-[#5B6470] dark:text-[#A7B0BA] font-medium">Дата начала</span>
+                <input
+                  type="date"
+                  value={dateBegin}
+                  onChange={(e) => setDateBegin(e.target.value)}
+                  className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-xs"
+                />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="text-[#5B6470] dark:text-[#A7B0BA] font-medium">Время начала</span>
+                <input
+                  type="time"
+                  value={timeBegin}
+                  onChange={(e) => setTimeBegin(e.target.value)}
+                  className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-xs"
+                />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="text-[#5B6470] dark:text-[#A7B0BA] font-medium">Дата окончания</span>
+                <input
+                  type="date"
+                  value={dateEnd}
+                  onChange={(e) => setDateEnd(e.target.value)}
+                  className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-xs"
+                />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="text-[#5B6470] dark:text-[#A7B0BA] font-medium">Время окончания</span>
+                <input
+                  type="time"
+                  value={timeEnd}
+                  onChange={(e) => setTimeEnd(e.target.value)}
+                  className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-xs"
+                />
+              </label>
             </div>
-          ) : (
-            <div className="bg-[#F8FAFC] border border-dashed border-[#CBD5E1] rounded-lg p-5 text-center space-y-2.5">
-              <input
-                ref={csvInputRef}
-                type="file"
-                accept=".csv,text/csv"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) void handleUploadCsv(file);
-                  e.target.value = '';
-                }}
-              />
-              <p className="text-xs font-semibold text-[#0F172A]">
-                Выберите CSV-выгрузку отчёта реализации из Shelf GasStation
-              </p>
-              <p className="text-xs text-[#64748B] max-w-lg mx-auto">
-                Поддерживаются как почековые отчёты (с датой, временем, объёмом м³ и типом оплаты), так и сводные отчёты за смену в кодировке Windows-1251 или UTF-8.
-              </p>
+
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="space-y-1 text-xs flex-1 min-w-[220px]">
+                <span className="text-[#5B6470] dark:text-[#A7B0BA] font-medium">Код отчёта реализации Shelf</span>
+                {discoveredReports.length > 0 ? (
+                  <select
+                    value={reportCode}
+                    onChange={(e) => setReportCode(e.target.value)}
+                    className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md text-xs"
+                  >
+                    {discoveredReports.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label} ({opt.value})
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={reportCode}
+                    onChange={(e) => setReportCode(e.target.value)}
+                    placeholder="Например: ReportSale или ReportShift"
+                    className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] placeholder:text-[#7A8491] dark:placeholder:text-[#7B8591] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono text-xs"
+                  />
+                )}
+              </label>
+
               <button
                 type="button"
-                onClick={() => csvInputRef.current?.click()}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#0F172A] rounded-lg hover:bg-[#1E293B]"
+                disabled={!shelfConfigured || isDiscovering}
+                onClick={() => void handleDiscoverReports()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] bg-white dark:bg-[#1B1F24] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md hover:bg-[#ECEFF2] dark:hover:bg-[#2B313A] disabled:opacity-50 whitespace-nowrap"
               >
-                <Upload className="w-3.5 h-3.5" />
-                Выбрать CSV-файл реализации
+                <RefreshCw className={`w-3.5 h-3.5 ${isDiscovering ? 'animate-spin' : ''}`} />
+                Определить отчёты Shelf
               </button>
-              {lastFileName && (
-                <p className="text-[11px] font-mono text-[#475569]">Файл: {lastFileName}</p>
-              )}
+
+              <button
+                type="button"
+                disabled={!shelfConfigured || isLoading}
+                onClick={() => void handleFetchFromServer()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md disabled:opacity-50 whitespace-nowrap"
+              >
+                <CloudDownload className="w-3.5 h-3.5" />
+                {isLoading ? 'Загрузка...' : 'Загрузить и сверить'}
+              </button>
             </div>
-          )}
+          </div>
 
           {error && (
-            <div className="bg-[#FEF2F2] border border-[#FCA5A5] text-[#B91C1C] rounded-lg px-3.5 py-2.5 text-xs">
+            <div className="bg-[#FEF2F2] dark:bg-[#2A1519] border border-[#DC2626]/60 dark:border-[#F87171]/50 text-[#DC2626] dark:text-[#FCA5A5] rounded-lg px-3.5 py-2.5 text-xs">
               {error}
             </div>
           )}
 
           {/* Unmatched payment types resolver */}
           {parseResult && parseResult.unmatchedLabels.length > 0 && (
-            <div className="bg-[#FFFBEB] border border-[#FDE68A] rounded-lg p-3.5 space-y-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#92400E]">
+            <div className="bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800]/60 dark:border-[#E6C800]/40 rounded-lg p-3.5 space-y-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#9A7B00] dark:text-[#E6C800]">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 Найдены новые названия видов оплаты — укажите, в какую колонку их засчитать:
               </div>
               <div className="space-y-1.5">
                 {parseResult.unmatchedLabels.map((label) => (
-                  <div key={label} className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-mono text-[#0F172A]">«{label}»</span>
+                  <div
+                    key={label}
+                    className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <span className="font-mono text-[#121417] dark:text-[#F3F5F7]">«{label}»</span>
                     <div className="flex items-center gap-1.5">
                       {(Object.keys(BUCKET_LABELS) as PaymentBucketKey[]).map((key) => (
                         <button
@@ -412,8 +362,8 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
                           onClick={() => handleApplyUnmatchedOverride(label, key)}
                           className={`px-2 py-1 rounded border text-[11px] font-medium transition-colors ${
                             unmatchedOverrides[label] === key
-                              ? 'bg-[#0F172A] text-white border-[#0F172A]'
-                              : 'bg-white text-[#334155] border-[#CBD5E1] hover:bg-[#F1F5F9]'
+                              ? 'bg-[#E6C800] text-[#121417] border-[#E6C800] font-semibold'
+                              : 'bg-white dark:bg-[#1B1F24] text-[#5B6470] dark:text-[#A7B0BA] border-[#BFC7D1] dark:border-[#3A414B] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]'
                           }`}
                         >
                           {BUCKET_LABELS[key]}
@@ -429,23 +379,28 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
           {/* Diff Preview Table */}
           {parseResult && (
             <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs text-[#475569]">
+              <div className="flex items-center justify-between text-xs text-[#5B6470] dark:text-[#A7B0BA]">
                 <span>
-                  Разобрано строк: <strong className="font-mono">{parseResult.totalRowsParsed}</strong> · Режим:{' '}
-                  <strong>{parseResult.mode === 'receipts' ? 'Почековый (авторазбивка по сменам)' : 'Сводный'}</strong>
+                  Разобрано строк:{' '}
+                  <strong className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">{parseResult.totalRowsParsed}</strong> · Режим:{' '}
+                  <strong className="text-[#121417] dark:text-[#F3F5F7]">
+                    {parseResult.mode === 'receipts'
+                      ? 'Почековый (авторазбивка по сменам)'
+                      : 'Сводный'}
+                  </strong>
                 </span>
                 <span>Смен к обновлению: {chosenCount}</span>
               </div>
 
               {parseResult.shifts.length === 0 ? (
-                <div className="p-6 text-center text-xs text-[#64748B] border border-[#E2E8F0] rounded-lg">
-                  Не найдено смен с ненулевой реализацией в загруженном отчёте.
+                <div className="p-6 text-center text-xs text-[#5B6470] dark:text-[#A7B0BA] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg">
+                  Не найдено смен с ненулевой реализацией за выбранный период.
                 </div>
               ) : (
-                <div className="border border-[#E2E8F0] rounded-lg overflow-x-auto">
+                <div className="border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-x-auto">
                   <table className="w-full text-xs border-collapse">
                     <thead>
-                      <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[#475569]">
+                      <tr className="bg-[#ECEFF2] dark:bg-[#23282F] border-b border-[#D4DAE1] dark:border-[#3A414B] text-[#5B6470] dark:text-[#A7B0BA]">
                         <th className="p-2 text-center w-8">✓</th>
                         <th className="p-2 text-left">Дата и смена</th>
                         <th className="p-2 text-right">Авто (было → станет)</th>
@@ -461,7 +416,7 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
                         const existing = entryMap.get(key);
                         const checked = Boolean(selectedShiftKeys[key]);
                         return (
-                          <tr key={key} className="border-b border-[#E2E8F0] last:border-b-0">
+                          <tr key={key} className="border-b border-[#D4DAE1] dark:border-[#2B313A] last:border-b-0 text-[#121417] dark:text-[#F3F5F7]">
                             <td className="p-2 text-center">
                               <input
                                 type="checkbox"
@@ -472,24 +427,25 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
                                     [key]: e.target.checked,
                                   }))
                                 }
+                                className="accent-[#2E8B3C] dark:accent-[#E6C800]"
                               />
                             </td>
                             <td className="p-2 whitespace-nowrap">
-                              <span className="font-mono font-medium text-[#0F172A]">
+                              <span className="font-mono tabular-nums font-medium text-[#121417] dark:text-[#F3F5F7]">
                                 {isoToRuDate(s.isoDate)}
                               </span>{' '}
-                              <span className="text-[#475569]">{shiftKindLabel(s.shiftKind)}</span>
+                              <span className="text-[#5B6470] dark:text-[#A7B0BA]">{shiftKindLabel(s.shiftKind)}</span>
                               {!existing && (
-                                <span className="ml-1.5 text-[10px] text-[#16A34A] font-medium">
+                                <span className="ml-1.5 text-[10px] text-[#2E8B3C] dark:text-[#46B958] font-medium">
                                   (новая смена)
                                 </span>
                               )}
                             </td>
                             <td className="p-2 text-right font-mono tabular-nums whitespace-nowrap">
-                              <span className="text-[#94A3B8]">
+                              <span className="text-[#7A8491] dark:text-[#7B8591]">
                                 {existing?.vehiclesCount ?? '—'}
                               </span>{' '}
-                              → <strong className="text-[#0F172A]">{s.vehiclesCount}</strong>
+                              → <strong className="text-[#121417] dark:text-[#F3F5F7]">{s.vehiclesCount}</strong>
                             </td>
                             <td className="p-2 text-right font-mono tabular-nums">
                               {formatRuNum(s.soldCashM3, 2)}
@@ -515,11 +471,11 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3 border-t border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-end gap-2.5">
+        <div className="px-5 py-3 border-t border-[#D4DAE1] dark:border-[#3A414B] bg-[#ECEFF2] dark:bg-[#23282F] flex items-center justify-end gap-2.5">
           <button
             type="button"
             onClick={onClose}
-            className="px-3.5 py-1.5 text-xs font-medium text-[#475569] bg-white border border-[#CBD5E1] rounded-md hover:bg-[#F1F5F9]"
+            className="px-3.5 py-1.5 text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] bg-white dark:bg-[#1B1F24] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md hover:bg-[#F4F5F7] dark:hover:bg-[#2B313A]"
           >
             Отмена
           </button>
@@ -527,7 +483,7 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
             type="button"
             disabled={chosenCount === 0}
             onClick={handleConfirmApply}
-            className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-[#0F172A] rounded-md hover:bg-[#1E293B] disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md disabled:opacity-40"
           >
             <Check className="w-3.5 h-3.5" />
             Применить к журналу ({chosenCount})

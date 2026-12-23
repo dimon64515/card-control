@@ -79,6 +79,20 @@ export interface ShelfRealizationConfig {
   paymentMapping: ShelfPaymentMappingRules;
 }
 
+export interface EquipmentBackupConfig {
+  enabled: boolean;
+  minIntervalMinutes: number; // 0 = every save, 15, 30, 60, 1440
+  maxBackups: number; // rotation limit (e.g. 30)
+}
+
+export interface EquipmentBackupItem {
+  fileName: string;
+  createdAt: string;
+  sizeBytes: number;
+  shiftCount: number | null;
+  reason: 'auto' | 'manual' | 'pre-restore' | 'pre-import';
+}
+
 export interface EquipmentSettings {
   elecMultiplier: number; // Служебный!$D$2 = 200
   dailyColNMode: DailyCumulativeMode; // 'excel_exact' mirrors =IF(K>0, K+prevN, 0)
@@ -86,6 +100,7 @@ export interface EquipmentSettings {
   machinists: string[];
   fillers: string[];
   shelfConfig: ShelfRealizationConfig;
+  backupConfig: EquipmentBackupConfig;
 }
 
 export interface EquipmentJournalDocument {

@@ -68,13 +68,13 @@ export function parseHoursMinutes(raw: unknown): number | null {
   const str = String(raw).trim();
   if (!str) return null;
 
-  // Match HHHHH:MM or HHHHH:MM:SS (allow 1-digit minutes like "14524:7" from Excel!)
+  // Match HHHHH:MM or HHHHH:MM:SS (allow 1-digit minutes like "14524:7" and ":60" rollover like "13366:60" from Excel)
   const colonMatch = /^(\d{1,6})[:.;](\d{1,2})(?::(\d{1,2}))?$/.exec(str);
   if (colonMatch) {
     const h = Number(colonMatch[1]);
     const m = Number(colonMatch[2]);
     const s = colonMatch[3] ? Number(colonMatch[3]) : 0;
-    if (!Number.isFinite(h) || !Number.isFinite(m) || m > 59) return null;
+    if (!Number.isFinite(h) || !Number.isFinite(m) || m > 60) return null;
     return h * 60 + m + (s >= 30 ? 1 : 0);
   }
 

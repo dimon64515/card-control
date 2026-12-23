@@ -73,10 +73,10 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
   return (
     <div className="space-y-5">
       {/* Filters */}
-      <div className="bg-white border border-[#E2E8F0] rounded-lg p-4 space-y-3">
+      <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 space-y-3">
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="inline-flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-lg">
+            <div className="inline-flex items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
               {(
                 [
                   ['all', 'Все чеки'],
@@ -89,10 +89,10 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
                   key={val}
                   type="button"
                   onClick={() => updateFilter(() => setRiskFilter(val))}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
                     riskFilter === val
-                      ? 'bg-white text-[#0F172A] shadow-xs'
-                      : 'text-[#64748B] hover:text-[#0F172A]'
+                      ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                   }`}
                 >
                   {label}
@@ -100,7 +100,7 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
               ))}
             </div>
 
-            <div className="inline-flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-lg">
+            <div className="inline-flex items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
               {(
                 [
                   ['all', 'Любая оплата'],
@@ -114,8 +114,8 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
                   onClick={() => updateFilter(() => setPaymentFilter(val))}
                   className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                     paymentFilter === val
-                      ? 'bg-white text-[#0F172A] shadow-xs'
-                      : 'text-[#64748B] hover:text-[#0F172A]'
+                      ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] shadow-xs'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                   }`}
                 >
                   {label}
@@ -123,7 +123,7 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
               ))}
             </div>
 
-            <div className="inline-flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-lg">
+            <div className="inline-flex items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
               {(
                 [
                   ['all', 'Все смены'],
@@ -137,8 +137,8 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
                   onClick={() => updateFilter(() => setShiftFilter(val))}
                   className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                     shiftFilter === val
-                      ? 'bg-white text-[#0F172A] shadow-xs'
-                      : 'text-[#64748B] hover:text-[#0F172A]'
+                      ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] shadow-xs'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                   }`}
                 >
                   {label}
@@ -152,7 +152,7 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
               aria-label="Фильтр по наполнителю"
               value={fillerFilter}
               onChange={(e) => updateFilter(() => setFillerFilter(e.target.value))}
-              className="px-3 py-1.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#0F172A]"
+              className="px-3 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg text-[#121417] dark:text-[#F3F5F7] focus:outline-none focus:border-[#E6C800]"
             >
               <option value="all">Все наполнители</option>
               {fillerOptions.map((name) => (
@@ -164,22 +164,25 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
             </select>
 
             <div className="relative sm:w-64">
-              <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-[#5B6470] dark:text-[#A7B0BA] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => updateFilter(() => setSearch(e.target.value))}
                 placeholder="№ чека, карта, ФИО..."
-                className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#0F172A]"
+                className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg text-[#121417] dark:text-[#F3F5F7] placeholder:text-[#7A8491] dark:placeholder:text-[#7B8591] focus:outline-none focus:border-[#E6C800]"
               />
             </div>
           </div>
         </div>
 
-        <div className="flex items-center justify-between text-xs text-[#64748B] pt-1 border-t border-[#F1F5F9]">
+        <div className="flex items-center justify-between text-xs text-[#5B6470] dark:text-[#A7B0BA] pt-1 border-t border-[#ECEFF2] dark:border-[#3A414B]">
           <span className="tabular-nums">
-            Найдено чеков: <strong className="text-[#0F172A]">{formatInt(filtered.length)}</strong> из{' '}
-            {formatInt(analysis.receipts.length)}
+            Найдено чеков:{' '}
+            <strong className="text-[#121417] dark:text-[#F3F5F7]">
+              {formatInt(filtered.length)}
+            </strong>{' '}
+            из {formatInt(analysis.receipts.length)}
           </span>
           <span className="tabular-nums">
             Страница {safePage} из {totalPages}
@@ -188,11 +191,11 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
       </div>
 
       {/* High-density Ledger Table */}
-      <section className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
+      <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#64748B]">
+              <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] bg-[#ECEFF2] dark:bg-[#23282F] text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA]">
                 <th className="py-2.5 px-4">Дата и время</th>
                 <th className="py-2.5 px-3">№ чека</th>
                 <th className="py-2.5 px-3">Дисконтная карта</th>
@@ -204,10 +207,10 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
                 <th className="py-2.5 px-4">Сигналы риска</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E2E8F0] text-xs">
+            <tbody className="divide-y divide-[#D4DAE1] dark:divide-[#2B313A] text-xs">
               {pageSlice.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-10 text-center text-[#64748B]">
+                  <td colSpan={9} className="py-10 text-center text-[#5B6470] dark:text-[#A7B0BA]">
                     По выбранным фильтрам чеков нет.
                   </td>
                 </tr>
@@ -216,62 +219,76 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
                   <tr
                     key={r.id}
                     onClick={() => onInspect({ type: 'card', cardNumber: r.cardNumber })}
-                    className="hover:bg-[#F8FAFC] transition-colors cursor-pointer"
+                    className="hover:bg-[#F4F5F7] dark:hover:bg-[#23282F] transition-colors cursor-pointer"
                   >
-                    <td className="py-2.5 px-4 font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
+                    <td className="py-2.5 px-4 font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap">
                       {formatShortDateTimeFromUtcMs(r.timestampMs)}
                     </td>
-                    <td className="py-2.5 px-3 font-mono tabular-nums text-[#64748B] whitespace-nowrap">
+                    <td className="py-2.5 px-3 font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap">
                       {r.docNumber}
                     </td>
-                    <td className="py-2.5 px-3 font-mono tabular-nums font-semibold text-[#0F172A] whitespace-nowrap">
+                    <td className="py-2.5 px-3 font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap">
                       {r.cardNumber}
                     </td>
                     <td className="py-2.5 px-3 whitespace-nowrap">
-                      <div className="text-[#0F172A] font-medium">
-                        {r.fillerName || <span className="text-[#94A3B8] font-normal">Нет в табеле</span>}
-                        <span className="mx-1.5 text-[#CBD5E1]">·</span>
-                        <span className="text-[#64748B] font-normal">
+                      <div className="text-[#121417] dark:text-[#F3F5F7] font-medium">
+                        {r.fillerName || (
+                          <span className="text-[#7A8491] dark:text-[#7B8591] font-normal">
+                            Нет в табеле
+                          </span>
+                        )}
+                        <span className="mx-1.5 text-[#BFC7D1] dark:text-[#3A414B]">·</span>
+                        <span className="text-[#5B6470] dark:text-[#A7B0BA] font-normal">
                           {shiftTypeRuLabel(r.shiftType, r.shiftLabel)}
                         </span>
                       </div>
                       {r.machinistName && (
-                        <div className="text-[11px] text-[#94A3B8]">Маш.: {r.machinistName}</div>
+                        <div className="text-[11px] text-[#7A8491] dark:text-[#7B8591]">
+                          Маш.: {r.machinistName}
+                        </div>
                       )}
                     </td>
-                    <td className="py-2.5 px-3 text-[#64748B] whitespace-nowrap">
+                    <td className="py-2.5 px-3 text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap">
                       {r.paymentTypeRaw}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium text-[#0F172A] whitespace-nowrap">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap">
                       {formatMoney(r.amount)}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                      <span className={r.isCashExactDiscount ? 'text-[#D97706] font-semibold' : 'text-[#64748B]'}>
+                      <span
+                        className={
+                          r.isCashExactDiscount
+                            ? 'text-[#9A7B00] dark:text-[#E6C800] font-semibold'
+                            : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                        }
+                      >
                         {formatMoney(r.change)}
                       </span>
-                      <span className="text-[#CBD5E1] mx-1">/</span>
-                      <span className="text-[#64748B]">{formatMoney(r.estimatedDiscount)}</span>
+                      <span className="text-[#BFC7D1] dark:text-[#3A414B] mx-1">/</span>
+                      <span className="text-[#5B6470] dark:text-[#A7B0BA]">
+                        {formatMoney(r.estimatedDiscount)}
+                      </span>
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
                       {r.prevCardGapSec !== null ? (
                         <span
                           className={
                             r.isRapidRepeat && r.cardStatus !== 'whitelist'
-                              ? 'text-[#DC2626] font-semibold'
-                              : 'text-[#64748B]'
+                              ? 'text-[#DC2626] dark:text-[#F87171] font-semibold'
+                              : 'text-[#5B6470] dark:text-[#A7B0BA]'
                           }
                         >
                           +{formatDurationSec(r.prevCardGapSec)}
                         </span>
                       ) : (
-                        <span className="text-[#CBD5E1]">—</span>
+                        <span className="text-[#BFC7D1] dark:text-[#3A414B]">—</span>
                       )}
                     </td>
                     <td className="py-2.5 px-4">
                       <div className="flex items-center gap-2">
                         <RiskLevelText level={r.riskLevel} />
                         {r.flags.length > 0 && (
-                          <span className="text-[11px] text-[#64748B] truncate max-w-[200px]">
+                          <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] truncate max-w-[200px]">
                             · {r.flags.map((f) => f.label).join(', ')}
                           </span>
                         )}
@@ -286,8 +303,8 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
 
         {/* Pagination Footer */}
         {totalPages > 1 && (
-          <div className="px-4 py-3 border-t border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between text-xs">
-            <span className="text-[#64748B] tabular-nums">
+          <div className="px-4 py-3 border-t border-[#D4DAE1] dark:border-[#3A414B] bg-[#ECEFF2] dark:bg-[#23282F] flex items-center justify-between text-xs">
+            <span className="text-[#5B6470] dark:text-[#A7B0BA] tabular-nums">
               Показаны {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filtered.length)} из{' '}
               {formatInt(filtered.length)}
             </span>
@@ -296,7 +313,7 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
                 type="button"
                 disabled={safePage <= 1}
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="inline-flex items-center gap-1 px-3 py-1.5 bg-white border border-[#E2E8F0] rounded-md text-[#0F172A] disabled:opacity-40 hover:bg-[#F1F5F9] transition-colors"
+                className="inline-flex items-center gap-1 px-3 py-1.5 bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7] disabled:opacity-40 hover:bg-[#F4F5F7] dark:hover:bg-[#2C333C] transition-colors"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
                 Назад
@@ -305,7 +322,7 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
                 type="button"
                 disabled={safePage >= totalPages}
                 onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                className="inline-flex items-center gap-1 px-3 py-1.5 bg-white border border-[#E2E8F0] rounded-md text-[#0F172A] disabled:opacity-40 hover:bg-[#F1F5F9] transition-colors"
+                className="inline-flex items-center gap-1 px-3 py-1.5 bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7] disabled:opacity-40 hover:bg-[#F4F5F7] dark:hover:bg-[#2C333C] transition-colors"
               >
                 Вперёд
                 <ChevronRight className="w-3.5 h-3.5" />

@@ -35,6 +35,7 @@ import {
   isoToRuDate,
 } from '../lib/formatters';
 import { CardStatusText, RiskLevelText } from './StatusText';
+import { useTheme } from '../lib/theme';
 
 interface OverviewViewProps {
   analysis: AuditAnalysis;
@@ -83,6 +84,7 @@ export function OverviewView({
   onInspect,
   onQuickUploadXlsm,
 }: OverviewViewProps) {
+  const { isDark } = useTheme();
   const { kpis, shifts, receipts, cards, fillers, dailySeries, hourlySeries } = analysis;
 
   // Chronological shifts (oldest -> newest) for intuitive Left/Right stepping
@@ -410,13 +412,28 @@ export function OverviewView({
     filteredShifts.length > 0 &&
     (activeShiftIdx === -1 || activeShiftIdx < filteredShifts.length - 1);
 
+  const chartGridStroke = isDark ? '#3A414B' : '#D4DAE1';
+  const chartTickFill = isDark ? '#A7B0BA' : '#5B6470';
+  const chartPrimaryBar = isDark ? '#F3F5F7' : '#121417';
+  const chartSecondaryBar = isDark ? '#66707D' : '#8E97A4';
+  const chartDangerBar = isDark ? '#F87171' : '#DC2626';
+  const chartCashBar = '#E6C800';
+  const chartTooltipStyle = {
+    backgroundColor: isDark ? '#23282F' : '#FFFFFF',
+    border: isDark ? '1px solid #3A414B' : '1px solid #D4DAE1',
+    borderRadius: '8px',
+    fontSize: '12px',
+    fontFamily: 'Manrope',
+    color: isDark ? '#F3F5F7' : '#121417',
+  };
+
   return (
     <div className="space-y-4">
       {/* Compact XLSM prompt when timesheet is missing or mismatched */}
       {(!timesheet || kpis.matchedReceiptsPct === 0) && (
-        <div className="bg-white border border-[#E2E8F0] rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <p className="text-xs text-[#475569]">
-            <strong className="text-[#0F172A]">
+        <div className="bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800]/60 dark:border-[#E6C800]/40 rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+            <strong className="text-[#121417] dark:text-[#F3F5F7]">
               {!timesheet ? 'Табель смен не загружен.' : 'Даты табеля не совпадают с отчётом.'}
             </strong>{' '}
             Загрузите файл <span className="font-mono">.xlsx / .xlsm</span>, чтобы фильтровать и листать смены по фамилиям наполнителей.
@@ -424,7 +441,7 @@ export function OverviewView({
           <button
             type="button"
             onClick={onQuickUploadXlsm}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#0F172A] rounded-md hover:bg-[#1E293B] transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-md transition-colors whitespace-nowrap shrink-0"
           >
             <Upload className="w-3.5 h-3.5" />
             Загрузить табель
@@ -433,12 +450,12 @@ export function OverviewView({
       )}
 
       {/* Unified Filter Bar + KPI Strip + Compact Shift Ribbon */}
-      <section className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
+      <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
         {/* Top Control Row: Date Range, Filler, Shift Stepper, Chart Toggle */}
-        <div className="px-4 py-3 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
+        <div className="px-4 py-3 border-b border-[#D4DAE1] dark:border-[#3A414B] flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
             {/* Period by Days */}
-            <div className="inline-flex items-center gap-1.5 text-xs text-[#64748B]">
+            <div className="inline-flex items-center gap-1.5 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
               <span>Дни:</span>
               <input
                 type="date"
@@ -447,7 +464,7 @@ export function OverviewView({
                 min={reportMinIso}
                 max={dateTo || reportMaxIso}
                 onChange={(e) => setDateFrom(e.target.value)}
-                className="px-2 py-1 text-xs font-mono bg-[#F8FAFC] border border-[#E2E8F0] rounded-md text-[#0F172A]"
+                className="px-2 py-1 text-xs font-mono tabular-nums bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7]"
               />
               <span>—</span>
               <input
@@ -457,7 +474,7 @@ export function OverviewView({
                 min={dateFrom || reportMinIso}
                 max={reportMaxIso}
                 onChange={(e) => setDateTo(e.target.value)}
-                className="px-2 py-1 text-xs font-mono bg-[#F8FAFC] border border-[#E2E8F0] rounded-md text-[#0F172A]"
+                className="px-2 py-1 text-xs font-mono tabular-nums bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7]"
               />
               {isDateFiltered && (
                 <button
@@ -466,7 +483,7 @@ export function OverviewView({
                     setDateFrom(reportMinIso);
                     setDateTo(reportMaxIso);
                   }}
-                  className="text-xs font-medium text-[#0F172A] hover:text-[#CA8A04] underline underline-offset-2 ml-0.5 whitespace-nowrap"
+                  className="text-xs font-medium text-[#121417] dark:text-[#F3F5F7] hover:text-[#9A7B00] dark:hover:text-[#E6C800] underline underline-offset-2 ml-0.5 whitespace-nowrap"
                 >
                   Все дни
                 </button>
@@ -481,7 +498,7 @@ export function OverviewView({
                 setSelectedFiller(e.target.value);
                 setSelectedShiftKey(null);
               }}
-              className="px-2.5 py-1 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-md text-[#0F172A] max-w-[230px]"
+              className="px-2.5 py-1 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7] max-w-[230px]"
             >
               <option value="all">Все наполнители ({fillers.length})</option>
               {fillerOptions.map((opt) => (
@@ -492,13 +509,13 @@ export function OverviewView({
             </select>
 
             {/* Shift Stepper Left / Select / Right */}
-            <div className="inline-flex items-center border border-[#E2E8F0] rounded-md bg-[#F8FAFC] overflow-hidden">
+            <div className="inline-flex items-center border border-[#D4DAE1] dark:border-[#3A414B] rounded-md bg-[#F4F5F7] dark:bg-[#23282F] overflow-hidden">
               <button
                 type="button"
                 disabled={!canStepLeft}
                 onClick={() => stepShift(-1)}
                 title="Предыдущая смена (клавиша ←)"
-                className="px-2 py-1 text-[#0F172A] hover:bg-[#E2E8F0]/70 disabled:text-[#CBD5E1] disabled:hover:bg-transparent transition-colors border-r border-[#E2E8F0]"
+                className="px-2 py-1 text-[#121417] dark:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2C333C] disabled:text-[#BFC7D1] dark:disabled:text-[#4E5763] disabled:hover:bg-transparent transition-colors border-r border-[#D4DAE1] dark:border-[#3A414B]"
                 aria-label="Предыдущая смена"
               >
                 <ChevronLeft className="w-4 h-4" />
@@ -510,7 +527,7 @@ export function OverviewView({
                 onChange={(e) =>
                   setSelectedShiftKey(e.target.value === '__all__' ? null : e.target.value)
                 }
-                className="px-2.5 py-1 text-xs font-medium bg-transparent text-[#0F172A] focus:outline-none max-w-[260px]"
+                className="px-2.5 py-1 text-xs font-medium bg-transparent text-[#121417] dark:text-[#F3F5F7] focus:outline-none max-w-[260px]"
               >
                 <option value="__all__">
                   Весь период ({filteredShifts.length} см.)
@@ -528,7 +545,7 @@ export function OverviewView({
                 disabled={!canStepRight}
                 onClick={() => stepShift(1)}
                 title="Следующая смена (клавиша →)"
-                className="px-2 py-1 text-[#0F172A] hover:bg-[#E2E8F0]/70 disabled:text-[#CBD5E1] disabled:hover:bg-transparent transition-colors border-l border-[#E2E8F0]"
+                className="px-2 py-1 text-[#121417] dark:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2C333C] disabled:text-[#BFC7D1] dark:disabled:text-[#4E5763] disabled:hover:bg-transparent transition-colors border-l border-[#D4DAE1] dark:border-[#3A414B]"
                 aria-label="Следующая смена"
               >
                 <ChevronRight className="w-4 h-4" />
@@ -540,10 +557,10 @@ export function OverviewView({
           <button
             type="button"
             onClick={() => setShowChart((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap shrink-0 ${
               showChart
-                ? 'bg-[#0F172A] text-white border-[#0F172A]'
-                : 'bg-[#F8FAFC] text-[#475569] border-[#E2E8F0] hover:text-[#0F172A]'
+                ? 'bg-[#E6C800] text-[#121417] border-[#E6C800]'
+                : 'bg-[#F4F5F7] dark:bg-[#23282F] text-[#5B6470] dark:text-[#A7B0BA] border-[#D4DAE1] dark:border-[#3A414B] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
             }`}
           >
             <BarChart2 className="w-3.5 h-3.5" />
@@ -552,32 +569,32 @@ export function OverviewView({
         </div>
 
         {/* Compact 4-Metric Strip (Reacts Immediately to Selected Period / Shift) */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#E2E8F0] border-b border-[#E2E8F0]">
+        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#D4DAE1] dark:divide-[#3A414B] border-b border-[#D4DAE1] dark:border-[#3A414B]">
           <div className="px-4 py-3.5">
-            <p className="text-[11px] text-[#64748B]">
+            <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
               {activeShift ? 'Проведений за смену' : 'Проведений за период'}
             </p>
-            <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#0F172A]">
+            <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
               {formatInt(scopeStats.receiptCount)}
             </p>
-            <p className="mt-0.5 text-[11px] text-[#64748B] tabular-nums">
+            <p className="mt-0.5 text-[11px] text-[#5B6470] dark:text-[#A7B0BA] tabular-nums">
               Уник. карт: {formatInt(scopeStats.uniqueCardsCount)}
               {activeShift && ` · За период: ${formatInt(periodTotals.receiptCount)}`}
             </p>
           </div>
 
           <div className="px-4 py-3.5">
-            <p className="text-[11px] text-[#64748B]">
+            <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
               {activeShift ? 'Скидок за смену' : 'Скидок за выбранный период'}
             </p>
-            <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#0F172A]">
+            <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
               {formatMoney(scopeStats.totalDiscount)}
             </p>
-            <p className="mt-0.5 text-[11px] text-[#64748B] tabular-nums">
+            <p className="mt-0.5 text-[11px] text-[#5B6470] dark:text-[#A7B0BA] tabular-nums">
               {activeShift ? (
                 <>
                   Всего за период:{' '}
-                  <span className="font-mono text-[#0F172A]">
+                  <span className="font-mono text-[#121417] dark:text-[#F3F5F7]">
                     {formatMoney(periodTotals.totalDiscount)}
                   </span>{' '}
                   ({formatPct(scopeStats.shareOfPeriodDiscountPct, 1)})
@@ -592,19 +609,23 @@ export function OverviewView({
           </div>
 
           <div className="px-4 py-3.5">
-            <p className="text-[11px] text-[#64748B]">Карт в зоне риска</p>
+            <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">Карт в зоне риска</p>
             <p
               className={`mt-1 text-xl font-bold font-mono tabular-nums ${
-                riskCardsInScopeCount > 0 ? 'text-[#DC2626]' : 'text-[#0F172A]'
+                riskCardsInScopeCount > 0
+                  ? 'text-[#DC2626] dark:text-[#F87171]'
+                  : 'text-[#121417] dark:text-[#F3F5F7]'
               }`}
             >
               {formatInt(riskCardsInScopeCount)}
             </p>
-            <p className="mt-0.5 text-[11px] text-[#64748B] tabular-nums">
+            <p className="mt-0.5 text-[11px] text-[#5B6470] dark:text-[#A7B0BA] tabular-nums">
               Быстрых повторов:{' '}
               <span
                 className={
-                  scopeStats.rapidRepeatCount > 0 ? 'text-[#D97706] font-semibold' : ''
+                  scopeStats.rapidRepeatCount > 0
+                    ? 'text-[#9A7B00] dark:text-[#E6C800] font-semibold'
+                    : ''
                 }
               >
                 {formatInt(scopeStats.rapidRepeatCount)}
@@ -613,15 +634,15 @@ export function OverviewView({
           </div>
 
           <div className="px-4 py-3.5">
-            <p className="text-[11px] text-[#64748B]">
+            <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
               {activeShift ? 'Дежурная смена' : 'Наличные со сдачей ~5%'}
             </p>
             {activeShift ? (
               <>
-                <p className="mt-1 text-sm font-semibold text-[#0F172A] truncate">
+                <p className="mt-1 text-sm font-semibold text-[#121417] dark:text-[#F3F5F7] truncate">
                   {activeShift.fillerName || 'Наполнитель не назначен'}
                 </p>
-                <p className="mt-1 text-[11px] text-[#64748B] truncate tabular-nums">
+                <p className="mt-1 text-[11px] text-[#5B6470] dark:text-[#A7B0BA] truncate tabular-nums">
                   {activeShift.dateStr} · {shortShiftTag(activeShift)}
                   {activeShift.machinistName ? ` · маш. ${activeShift.machinistName}` : ''} · Нал. 5%:{' '}
                   {scopeStats.cashExactCount}
@@ -629,10 +650,10 @@ export function OverviewView({
               </>
             ) : (
               <>
-                <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#0F172A]">
+                <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
                   {formatInt(scopeStats.cashExactCount)}
                 </p>
-                <p className="mt-0.5 text-[11px] text-[#64748B] tabular-nums">
+                <p className="mt-0.5 text-[11px] text-[#5B6470] dark:text-[#A7B0BA] tabular-nums">
                   Смен в выборке: {formatInt(filteredShifts.length)}
                 </p>
               </>
@@ -641,16 +662,16 @@ export function OverviewView({
         </div>
 
         {/* Compact Horizontal Shift Ribbon (Direct Jump + Discount per Shift) */}
-        <div className="px-4 py-2.5 bg-[#F8FAFC]">
+        <div className="px-4 py-2.5 bg-[#F4F5F7] dark:bg-[#121417]">
           <div className="flex items-center justify-between gap-2 mb-2">
-            <span className="text-[11px] font-medium text-[#64748B]">
+            <span className="text-[11px] font-medium text-[#5B6470] dark:text-[#A7B0BA]">
               Лента смен — нажмите на смену или листайте клавишами ← / →
             </span>
             {activeShift && (
               <button
                 type="button"
                 onClick={() => setSelectedShiftKey(null)}
-                className="text-[11px] font-semibold text-[#0F172A] hover:text-[#CA8A04] whitespace-nowrap"
+                className="text-[11px] font-semibold text-[#121417] dark:text-[#F3F5F7] hover:text-[#9A7B00] dark:hover:text-[#E6C800] whitespace-nowrap"
               >
                 Показать весь период ({filteredShifts.length} см.)
               </button>
@@ -658,7 +679,7 @@ export function OverviewView({
           </div>
 
           {filteredShifts.length === 0 ? (
-            <p className="text-xs text-[#64748B] py-2">
+            <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA] py-2">
               За выбранные даты и наполнителя смен не найдено.
             </p>
           ) : (
@@ -669,8 +690,8 @@ export function OverviewView({
                 onClick={() => setSelectedShiftKey(null)}
                 className={`shrink-0 text-left px-3 py-2 rounded-md border transition-colors min-w-[144px] ${
                   selectedShiftKey === null
-                    ? 'bg-[#0F172A] text-white border-[#0F172A]'
-                    : 'bg-white text-[#0F172A] border-[#E2E8F0] hover:border-[#94A3B8]'
+                    ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] border-[#121417] dark:border-[#E6C800]'
+                    : 'bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border-[#D4DAE1] dark:border-[#3A414B] hover:border-[#8E97A4] dark:hover:border-[#5A6472]'
                 }`}
               >
                 <div className="text-[11px] font-semibold">
@@ -678,7 +699,9 @@ export function OverviewView({
                 </div>
                 <div
                   className={`text-[11px] truncate mt-0.5 ${
-                    selectedShiftKey === null ? 'text-[#CBD5E1]' : 'text-[#64748B]'
+                    selectedShiftKey === null
+                      ? 'text-[#A7B0BA]'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA]'
                   }`}
                 >
                   {selectedFiller === 'all'
@@ -692,8 +715,8 @@ export function OverviewView({
                   <span
                     className={
                       selectedShiftKey === null
-                        ? 'text-[#FACC15] font-semibold'
-                        : 'text-[#0F172A] font-semibold'
+                        ? 'text-[#E6C800] font-semibold'
+                        : 'text-[#121417] dark:text-[#F3F5F7] font-semibold'
                     }
                   >
                     {formatMoneyCompact(periodTotals.totalDiscount)}
@@ -716,8 +739,8 @@ export function OverviewView({
                     onClick={() => setSelectedShiftKey(s.shiftKey)}
                     className={`shrink-0 text-left px-3 py-2 rounded-md border transition-colors min-w-[148px] ${
                       isSelected
-                        ? 'bg-[#0F172A] text-white border-[#0F172A]'
-                        : 'bg-white text-[#0F172A] border-[#E2E8F0] hover:border-[#94A3B8]'
+                        ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] border-[#121417] dark:border-[#E6C800]'
+                        : 'bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border-[#D4DAE1] dark:border-[#3A414B] hover:border-[#8E97A4] dark:hover:border-[#5A6472]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1.5 text-[11px]">
@@ -727,7 +750,9 @@ export function OverviewView({
                       {(hasHighRisk || hasMedRisk) && (
                         <span
                           className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            hasHighRisk ? 'bg-[#DC2626]' : 'bg-[#D97706]'
+                            hasHighRisk
+                              ? 'bg-[#DC2626] dark:bg-[#F87171]'
+                              : 'bg-[#E6C800]'
                           }`}
                           title={hasHighRisk ? 'Высокий риск в смене' : 'Есть повторы в смене'}
                         />
@@ -735,7 +760,7 @@ export function OverviewView({
                     </div>
                     <div
                       className={`text-[11px] truncate mt-0.5 max-w-[140px] ${
-                        isSelected ? 'text-[#CBD5E1]' : 'text-[#64748B]'
+                        isSelected ? 'text-[#A7B0BA]' : 'text-[#5B6470] dark:text-[#A7B0BA]'
                       }`}
                     >
                       {s.fillerName || 'Без наполнителя'}
@@ -745,8 +770,8 @@ export function OverviewView({
                       <span
                         className={
                           isSelected
-                            ? 'text-[#FACC15] font-semibold'
-                            : 'text-[#0F172A] font-semibold'
+                            ? 'text-[#E6C800] font-semibold'
+                            : 'text-[#121417] dark:text-[#F3F5F7] font-semibold'
                         }
                       >
                         {formatMoneyCompact(s.totalDiscount)}
@@ -762,26 +787,26 @@ export function OverviewView({
 
       {/* Collapsible Activity Chart (Hidden by Default) */}
       {showChart && (
-        <section className="bg-white border border-[#E2E8F0] rounded-lg p-5">
+        <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
             <div>
-              <h2 className="text-sm font-semibold text-[#0F172A]">
+              <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
                 Динамика проведений дисконтных карт
               </h2>
-              <p className="text-xs text-[#64748B] mt-0.5">
+              <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA] mt-0.5">
                 {chartMode === 'daily'
                   ? 'Распределение чеков по дням (дневная и ночная смены + чеки с риском)'
                   : 'Почасовая активность (00:00–23:59) по текущему отчёту'}
               </p>
             </div>
-            <div className="inline-flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-lg self-start sm:self-auto">
+            <div className="inline-flex items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg self-start sm:self-auto">
               <button
                 type="button"
                 onClick={() => setChartMode('daily')}
-                className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                   chartMode === 'daily'
-                    ? 'bg-white text-[#0F172A] shadow-xs'
-                    : 'text-[#64748B] hover:text-[#0F172A]'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                 }`}
               >
                 По дням и сменам
@@ -789,10 +814,10 @@ export function OverviewView({
               <button
                 type="button"
                 onClick={() => setChartMode('hourly')}
-                className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                   chartMode === 'hourly'
-                    ? 'bg-white text-[#0F172A] shadow-xs'
-                    : 'text-[#64748B] hover:text-[#0F172A]'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                 }`}
               >
                 По часам суток
@@ -804,90 +829,74 @@ export function OverviewView({
             <ResponsiveContainer width="100%" height="100%">
               {chartMode === 'daily' ? (
                 <BarChart data={dailySeries} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={chartGridStroke} />
                   <XAxis
                     dataKey="dateLabel"
-                    tick={{ fontSize: 12, fill: '#64748B', fontFamily: 'JetBrains Mono' }}
-                    axisLine={{ stroke: '#E2E8F0' }}
+                    tick={{ fontSize: 12, fill: chartTickFill, fontFamily: 'JetBrains Mono' }}
+                    axisLine={{ stroke: chartGridStroke }}
                     tickLine={false}
                   />
                   <YAxis
-                    tick={{ fontSize: 12, fill: '#64748B', fontFamily: 'JetBrains Mono' }}
+                    tick={{ fontSize: 12, fill: chartTickFill, fontFamily: 'JetBrains Mono' }}
                     axisLine={false}
                     tickLine={false}
                   />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: '#FFFFFF',
-                      border: '1px solid #E2E8F0',
-                      borderRadius: '8px',
-                      fontSize: '12px',
-                      fontFamily: 'Manrope',
-                    }}
-                  />
+                  <Tooltip contentStyle={chartTooltipStyle} />
                   <Bar
                     dataKey="dayCount"
                     name="Дневная смена"
-                    fill="#0F172A"
+                    fill={chartPrimaryBar}
                     radius={[3, 3, 0, 0]}
                     maxBarSize={28}
                   />
                   <Bar
                     dataKey="nightCount"
                     name="Ночная смена"
-                    fill="#94A3B8"
+                    fill={chartSecondaryBar}
                     radius={[3, 3, 0, 0]}
                     maxBarSize={28}
                   />
                   <Bar
                     dataKey="flaggedCount"
                     name="С признаками риска"
-                    fill="#DC2626"
+                    fill={chartDangerBar}
                     radius={[3, 3, 0, 0]}
                     maxBarSize={28}
                   />
                 </BarChart>
               ) : (
                 <BarChart data={hourlySeries} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={chartGridStroke} />
                   <XAxis
                     dataKey="hourLabel"
-                    tick={{ fontSize: 11, fill: '#64748B', fontFamily: 'JetBrains Mono' }}
-                    axisLine={{ stroke: '#E2E8F0' }}
+                    tick={{ fontSize: 11, fill: chartTickFill, fontFamily: 'JetBrains Mono' }}
+                    axisLine={{ stroke: chartGridStroke }}
                     tickLine={false}
                   />
                   <YAxis
-                    tick={{ fontSize: 12, fill: '#64748B', fontFamily: 'JetBrains Mono' }}
+                    tick={{ fontSize: 12, fill: chartTickFill, fontFamily: 'JetBrains Mono' }}
                     axisLine={false}
                     tickLine={false}
                   />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: '#FFFFFF',
-                      border: '1px solid #E2E8F0',
-                      borderRadius: '8px',
-                      fontSize: '12px',
-                      fontFamily: 'Manrope',
-                    }}
-                  />
+                  <Tooltip contentStyle={chartTooltipStyle} />
                   <Bar
                     dataKey="totalCount"
                     name="Всего чеков"
-                    fill="#0F172A"
+                    fill={chartPrimaryBar}
                     radius={[3, 3, 0, 0]}
                     maxBarSize={16}
                   />
                   <Bar
                     dataKey="cashExactCount"
                     name="Наличные 5%"
-                    fill="#CA8A04"
+                    fill={chartCashBar}
                     radius={[3, 3, 0, 0]}
                     maxBarSize={16}
                   />
                   <Bar
                     dataKey="flaggedCount"
                     name="С признаками риска"
-                    fill="#DC2626"
+                    fill={chartDangerBar}
                     radius={[3, 3, 0, 0]}
                     maxBarSize={16}
                   />
@@ -899,63 +908,63 @@ export function OverviewView({
       )}
 
       {/* Primary Focus: Sorted Cards List for Active Period / Shift */}
-      <section className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-[#E2E8F0] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[#D4DAE1] dark:border-[#3A414B] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-[#0F172A]">
+            <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
               {activeShift
                 ? `Карты за смену ${activeShift.dateStr} · ${shortShiftTag(activeShift)}${activeShift.fillerName ? ` (${activeShift.fillerName})` : ''}`
                 : `Карты за период ${dateFrom ? isoToRuDate(dateFrom) : ''} — ${dateTo ? isoToRuDate(dateTo) : ''}`}
             </h2>
-            <p className="text-xs text-[#64748B] mt-0.5 tabular-nums">
+            <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA] mt-0.5 tabular-nums">
               Отсортировано по числу проведений · показано {formatInt(visibleCards.length)} из{' '}
               {formatInt(scopedCards.length)} карт · кликните по карте для полного разбора
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <label className="inline-flex items-center gap-1.5 text-xs text-[#475569] cursor-pointer whitespace-nowrap">
+            <label className="inline-flex items-center gap-1.5 text-xs text-[#5B6470] dark:text-[#A7B0BA] cursor-pointer whitespace-nowrap">
               <input
                 type="checkbox"
                 checked={onlyRepeats}
                 onChange={(e) => setOnlyRepeats(e.target.checked)}
-                className="rounded border-[#CBD5E1]"
+                className="rounded border-[#BFC7D1] dark:border-[#3A414B] accent-[#E6C800]"
               />
               <span>Только повторы (2+)</span>
             </label>
 
-            <label className="inline-flex items-center gap-1.5 text-xs text-[#475569] cursor-pointer whitespace-nowrap">
+            <label className="inline-flex items-center gap-1.5 text-xs text-[#5B6470] dark:text-[#A7B0BA] cursor-pointer whitespace-nowrap">
               <input
                 type="checkbox"
                 checked={hideWhitelist}
                 onChange={(e) => setHideWhitelist(e.target.checked)}
-                className="rounded border-[#CBD5E1]"
+                className="rounded border-[#BFC7D1] dark:border-[#3A414B] accent-[#E6C800]"
               />
               <span>Скрыть белый список</span>
             </label>
 
             <div className="relative w-52">
-              <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-[#5B6470] dark:text-[#A7B0BA] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={cardQuery}
                 onChange={(e) => setCardQuery(e.target.value)}
                 placeholder="Поиск карты..."
-                className="w-full pl-8 pr-2.5 py-1 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-md"
+                className="w-full pl-8 pr-2.5 py-1 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7] placeholder:text-[#7A8491] dark:placeholder:text-[#7B8591]"
               />
             </div>
           </div>
         </div>
 
         {visibleCards.length === 0 ? (
-          <div className="px-5 py-12 text-center text-xs text-[#64748B]">
+          <div className="px-5 py-12 text-center text-xs text-[#5B6470] dark:text-[#A7B0BA]">
             По текущему фильтру карт не найдено.
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#64748B]">
+                <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] bg-[#ECEFF2] dark:bg-[#23282F] text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA]">
                   <th className="py-2.5 pl-5 pr-2 w-10">#</th>
                   <th className="py-2.5 px-3">Дисконтная карта</th>
                   <th className="py-2.5 px-3 text-right">Проведений</th>
@@ -968,7 +977,7 @@ export function OverviewView({
                   <th className="py-2.5 pl-3 pr-5 text-right">Статус</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E2E8F0] text-xs">
+              <tbody className="divide-y divide-[#D4DAE1] dark:divide-[#2B313A] text-xs">
                 {visibleCards.map((row, idx) => {
                   const status = row.globalCard?.status ?? 'normal';
                   const hasFastGap = row.rapidRepeatCount > 0;
@@ -984,75 +993,80 @@ export function OverviewView({
                     <tr
                       key={row.cardNumber}
                       onClick={() => onInspect({ type: 'card', cardNumber: row.cardNumber })}
-                      className="hover:bg-[#F8FAFC] transition-colors cursor-pointer"
+                      className="hover:bg-[#F4F5F7] dark:hover:bg-[#23282F] transition-colors cursor-pointer"
                     >
-                      <td className="py-2.5 pl-5 pr-2 font-mono tabular-nums text-[#94A3B8]">
+                      <td className="py-2.5 pl-5 pr-2 font-mono tabular-nums text-[#7A8491] dark:text-[#7B8591]">
                         {idx + 1}
                       </td>
                       <td className="py-2.5 px-3">
                         <div className="flex items-center gap-2">
-                          <span className="font-mono font-semibold text-[#0F172A] tabular-nums">
+                          <span className="font-mono font-semibold text-[#121417] dark:text-[#F3F5F7] tabular-nums">
                             {row.cardNumber}
                           </span>
                           {status !== 'normal' && <CardStatusText status={status} />}
                         </div>
                         {topFlagText && (
-                          <div className="text-[11px] text-[#64748B] truncate max-w-[280px] mt-0.5">
+                          <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] truncate max-w-[280px] mt-0.5">
                             {topFlagText}
                           </div>
                         )}
                       </td>
                       <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                        <span className="font-mono tabular-nums text-sm font-bold text-[#0F172A]">
+                        <span className="font-mono tabular-nums text-sm font-bold text-[#121417] dark:text-[#F3F5F7]">
                           {formatInt(row.count)}
                         </span>
                         {!activeShift && row.shiftsCount > 1 && (
-                          <span className="ml-1.5 text-[11px] font-mono tabular-nums text-[#64748B]">
+                          <span className="ml-1.5 text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
                             ({row.shiftsCount} см.)
                           </span>
                         )}
                       </td>
                       <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                        <div className="font-mono tabular-nums font-semibold text-[#0F172A]">
+                        <div className="font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7]">
                           {formatMoney(row.totalDiscount)}
                         </div>
-                        <div className="text-[11px] font-mono tabular-nums text-[#64748B]">
+                        <div className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
                           {formatPct(row.discountSharePct, 1)} от среза
                         </div>
                       </td>
                       <td
                         className={`py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap ${
-                          hasFastGap ? 'text-[#DC2626] font-semibold' : 'text-[#64748B]'
+                          hasFastGap
+                            ? 'text-[#DC2626] dark:text-[#F87171] font-semibold'
+                            : 'text-[#5B6470] dark:text-[#A7B0BA]'
                         }`}
                       >
                         {formatDurationSec(row.minGapSec)}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap text-[#0F172A]">
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap text-[#121417] dark:text-[#F3F5F7]">
                         {row.cashExactCount > 0 ? (
                           <span>
                             {row.cashExactCount}
-                            <span className="text-[#94A3B8]"> / {row.cashCount}</span>
+                            <span className="text-[#7A8491] dark:text-[#7B8591]">
+                              {' '}
+                              / {row.cashCount}
+                            </span>
                           </span>
                         ) : (
-                          <span className="text-[#94A3B8]">0</span>
+                          <span className="text-[#7A8491] dark:text-[#7B8591]">0</span>
                         )}
                       </td>
-                      <td className="py-2.5 px-3 text-[#475569] whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap">
                         {activeShift ? (
-                          <span className="font-mono tabular-nums text-[#64748B]">
+                          <span className="font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
                             {formatShortDateTimeFromUtcMs(row.lastTimestampMs)}
                           </span>
                         ) : row.topFillerName ? (
-                          <span>
+                          <span className="text-[#121417] dark:text-[#F3F5F7]">
                             {row.topFillerName}
                             {row.uniqueFillersCount > 1 ? (
-                              <span className="text-[#94A3B8] ml-1">
+                              <span className="text-[#7A8491] dark:text-[#7B8591] ml-1">
                                 +{row.uniqueFillersCount - 1}
                               </span>
                             ) : null}
                           </span>
                         ) : (
-                          <span className="text-[#94A3B8]">—</span>
+                          <span className="text-[#7A8491] dark:text-[#7B8591]">—</span>
                         )}
                       </td>
                       <td className="py-2.5 pl-3 pr-5 text-right whitespace-nowrap">

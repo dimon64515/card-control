@@ -9,17 +9,20 @@ import {
   LayoutDashboard,
   ListChecks,
   Menu,
+  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
   Scale,
   Settings2,
   SlidersHorizontal,
+  Sun,
   Table2,
   Upload,
   Users,
   X,
 } from 'lucide-react';
+import { useTheme } from './lib/theme';
 import {
   ActiveView,
   AuditRules,
@@ -92,6 +95,7 @@ const EQUIPMENT_VIEW_TITLES: Record<EquipmentSubView, string> = {
 };
 
 export default function App() {
+  const { theme, isDark, setTheme, toggleTheme } = useTheme();
   const [reports, setReports] = useState<ReportDataset[]>(() => loadStoredReports());
   const [activeReportId, setActiveReportId] = useState<string | null>(() => loadActiveReportId());
   const [timesheet, setTimesheet] = useState<TimesheetState | null>(() => loadStoredTimesheet());
@@ -687,10 +691,10 @@ export default function App() {
   };
 
   const renderSidebarContent = (isCompact: boolean, isMobile = false) => (
-    <div className="flex flex-col h-full bg-white border-r border-[#E2E8F0]">
+    <div className="flex flex-col h-full bg-white dark:bg-[#1B1F24] border-r border-[#D4DAE1] dark:border-[#3A414B]">
       {/* Brand Wordmark + Collapse/Expand Toggle */}
       <div
-        className={`h-14 border-b border-[#E2E8F0] flex items-center shrink-0 ${
+        className={`h-14 border-b border-[#D4DAE1] dark:border-[#3A414B] flex items-center shrink-0 ${
           isCompact ? 'justify-center px-2' : 'justify-between px-4'
         }`}
       >
@@ -708,15 +712,29 @@ export default function App() {
             aria-hidden="true"
             className="shrink-0"
           >
-            <rect width="24" height="24" rx="6" fill="#0F172A" />
-            <path
-              d="M7.5 14.5C7.5 10.6 10.6 7.5 14.5 7.5C15.5 7.5 16.5 7.8 16.5 8.5C16.5 12.4 13.4 15.5 9.5 15.5C8.5 15.5 7.5 15.2 7.5 14.5Z"
-              fill="#FACC15"
+            <rect
+              width="24"
+              height="24"
+              rx="6"
+              className="fill-[#121417] dark:fill-[#23282F]"
             />
-            <path d="M9.5 16.5L15 11" stroke="#0F172A" strokeWidth="1.4" strokeLinecap="round" />
+            <path
+              d="M7.2 15.2C7.2 11.4 10.2 8.4 14 8.4C15 8.4 16 8.7 16 9.4C16 13.2 13 16.2 9.2 16.2C8.2 16.2 7.2 15.9 7.2 15.2Z"
+              fill="#E6C800"
+            />
+            <path
+              d="M14.2 8.1C14.8 6.2 16.5 5.2 18.2 5.4C17.8 7.1 16.4 8.3 14.2 8.1Z"
+              fill="#2E8B3C"
+            />
+            <path
+              d="M9.3 17L14.5 11.8"
+              className="stroke-[#121417] dark:stroke-[#23282F]"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+            />
           </svg>
           {!isCompact && (
-            <span className="text-[15px] font-bold tracking-tight text-[#0F172A]">
+            <span className="text-[15px] font-bold tracking-tight text-[#121417] dark:text-[#F3F5F7]">
               АГНКС «Лимон»
             </span>
           )}
@@ -726,7 +744,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setMobileNavOpen(false)}
-            className="p-1 text-[#64748B] hover:text-[#0F172A]"
+            className="p-1 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]"
             aria-label="Закрыть меню"
           >
             <X className="w-5 h-5" />
@@ -737,7 +755,7 @@ export default function App() {
             onClick={() => setCollapsedPersist(!sidebarCollapsed)}
             title={sidebarCollapsed ? 'Закрепить панель развёрнутой' : 'Свернуть панель влево'}
             aria-label={sidebarCollapsed ? 'Развернуть панель' : 'Свернуть панель'}
-            className="p-1.5 rounded-md text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9] transition-colors shrink-0"
+            className="p-1.5 rounded-md text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F] transition-colors shrink-0"
           >
             {sidebarCollapsed ? (
               <PanelLeftOpen className="w-4 h-4" />
@@ -750,13 +768,13 @@ export default function App() {
 
       {/* Explicit Expand Button in Collapsed Icon Strip */}
       {isCompact && !isMobile && (
-        <div className="px-2 pt-2.5 pb-1.5 border-b border-[#E2E8F0] flex justify-center shrink-0">
+        <div className="px-2 pt-2.5 pb-1.5 border-b border-[#D4DAE1] dark:border-[#3A414B] flex justify-center shrink-0">
           <button
             type="button"
             onClick={() => setCollapsedPersist(false)}
             title="Развернуть левую панель"
             aria-label="Развернуть левую панель"
-            className="w-9 h-9 inline-flex items-center justify-center rounded-md bg-[#F8FAFC] border border-[#E2E8F0] text-[#334155] hover:bg-[#0F172A] hover:text-white hover:border-[#0F172A] transition-colors"
+            className="w-9 h-9 inline-flex items-center justify-center rounded-md bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] text-[#121417] dark:text-[#F3F5F7] hover:bg-[#E6C800] hover:text-[#121417] hover:border-[#E6C800] transition-colors"
           >
             <PanelLeftOpen className="w-4 h-4" />
           </button>
@@ -765,12 +783,12 @@ export default function App() {
 
       {/* Top-Level Module Switcher */}
       <div
-        className={`border-b border-[#E2E8F0] shrink-0 ${
+        className={`border-b border-[#D4DAE1] dark:border-[#3A414B] shrink-0 ${
           isCompact ? 'px-2 py-2' : 'px-3 pt-3 pb-2'
         }`}
       >
         {isCompact ? (
-          <div className="flex flex-col items-center gap-1 p-1 bg-[#F1F5F9] rounded-lg">
+          <div className="flex flex-col items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
             <button
               type="button"
               onClick={() => {
@@ -781,8 +799,8 @@ export default function App() {
               aria-label="Контроль дисконтных карт"
               className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
                 activeModule === 'audit'
-                  ? 'bg-white text-[#0F172A] shadow-xs'
-                  : 'text-[#64748B] hover:text-[#0F172A]'
+                  ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
               }`}
             >
               <CreditCard className="w-4 h-4" />
@@ -797,15 +815,15 @@ export default function App() {
               aria-label="Показатели оборудования"
               className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
                 activeModule === 'equipment'
-                  ? 'bg-white text-[#0F172A] shadow-xs'
-                  : 'text-[#64748B] hover:text-[#0F172A]'
+                  ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
               }`}
             >
               <Gauge className="w-4 h-4" />
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-1 p-1 bg-[#F1F5F9] rounded-lg">
+          <div className="grid grid-cols-2 gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
             <button
               type="button"
               onClick={() => {
@@ -814,8 +832,8 @@ export default function App() {
               }}
               className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 activeModule === 'audit'
-                  ? 'bg-white text-[#0F172A] shadow-xs'
-                  : 'text-[#64748B] hover:text-[#0F172A]'
+                  ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
               }`}
             >
               <CreditCard className="w-3.5 h-3.5 shrink-0" />
@@ -829,8 +847,8 @@ export default function App() {
               }}
               className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 activeModule === 'equipment'
-                  ? 'bg-white text-[#0F172A] shadow-xs'
-                  : 'text-[#64748B] hover:text-[#0F172A]'
+                  ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
               }`}
             >
               <Gauge className="w-3.5 h-3.5 shrink-0" />
@@ -860,12 +878,14 @@ export default function App() {
                     aria-label={item.label}
                     className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors shrink-0 ${
                       isActive
-                        ? 'bg-[#0F172A] text-white'
-                        : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]'
+                        ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
+                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                     }`}
                   >
                     <Icon
-                      className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#FACC15]' : 'text-[#64748B]'}`}
+                      className={`w-4 h-4 shrink-0 ${
+                        isActive ? 'text-[#E6C800]' : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                      }`}
                     />
                   </button>
                 );
@@ -877,13 +897,15 @@ export default function App() {
                   onClick={() => handleNavClick(item.id)}
                   className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                     isActive
-                      ? 'bg-[#0F172A] text-white'
-                      : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]'
+                      ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                   }`}
                 >
                   <span className="inline-flex items-center gap-2.5 truncate">
                     <Icon
-                      className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#FACC15]' : 'text-[#64748B]'}`}
+                      className={`w-4 h-4 shrink-0 ${
+                        isActive ? 'text-[#E6C800]' : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                      }`}
                     />
                     <span className="truncate">{item.label}</span>
                   </span>
@@ -891,10 +913,10 @@ export default function App() {
                     <span
                       className={`font-mono tabular-nums text-[11px] shrink-0 ${
                         isActive
-                          ? 'text-[#CBD5E1]'
+                          ? 'text-[#E6C800]'
                           : item.id === 'cards' && item.count > 0
-                            ? 'text-[#DC2626] font-semibold'
-                            : 'text-[#94A3B8]'
+                            ? 'text-[#DC2626] dark:text-[#F87171] font-semibold'
+                            : 'text-[#7A8491] dark:text-[#7B8591]'
                       }`}
                     >
                       {formatInt(item.count)}
@@ -916,12 +938,14 @@ export default function App() {
                     aria-label={item.label}
                     className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors shrink-0 ${
                       isActive
-                        ? 'bg-[#0F172A] text-white'
-                        : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]'
+                        ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
+                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                     }`}
                   >
                     <Icon
-                      className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#FACC15]' : 'text-[#64748B]'}`}
+                      className={`w-4 h-4 shrink-0 ${
+                        isActive ? 'text-[#E6C800]' : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                      }`}
                     />
                   </button>
                 );
@@ -933,20 +957,22 @@ export default function App() {
                   onClick={() => handleEquipmentNavClick(item.id)}
                   className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                     isActive
-                      ? 'bg-[#0F172A] text-white'
-                      : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]'
+                      ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                   }`}
                 >
                   <span className="inline-flex items-center gap-2.5 truncate">
                     <Icon
-                      className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#FACC15]' : 'text-[#64748B]'}`}
+                      className={`w-4 h-4 shrink-0 ${
+                        isActive ? 'text-[#E6C800]' : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                      }`}
                     />
                     <span className="truncate">{item.label}</span>
                   </span>
                   {item.count !== undefined && (
                     <span
                       className={`font-mono tabular-nums text-[11px] shrink-0 ${
-                        isActive ? 'text-[#CBD5E1]' : 'text-[#94A3B8]'
+                        isActive ? 'text-[#E6C800]' : 'text-[#7A8491] dark:text-[#7B8591]'
                       }`}
                     >
                       {formatInt(item.count)}
@@ -957,15 +983,69 @@ export default function App() {
             })}
       </nav>
 
+      {/* Theme Switcher (Expanded segmented control or Compact icon button) */}
+      <div
+        className={`border-t border-[#D4DAE1] dark:border-[#3A414B] shrink-0 ${
+          isCompact ? 'px-2 py-2.5 flex justify-center' : 'px-3 py-2.5'
+        }`}
+      >
+        {isCompact ? (
+          <button
+            type="button"
+            onClick={toggleTheme}
+            title={isDark ? 'Включить светлую тему' : 'Включить тёмную тему'}
+            aria-label={isDark ? 'Включить светлую тему' : 'Включить тёмную тему'}
+            className="w-9 h-9 inline-flex items-center justify-center rounded-md bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] text-[#121417] dark:text-[#E6C800] hover:bg-[#E6C800] hover:text-[#121417] hover:border-[#E6C800] transition-colors"
+          >
+            {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+        ) : (
+          <div
+            role="group"
+            aria-label="Тема оформления"
+            className="grid grid-cols-2 gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg"
+          >
+            <button
+              type="button"
+              onClick={() => setTheme('light')}
+              aria-pressed={theme === 'light'}
+              className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                theme === 'light'
+                  ? 'bg-white text-[#121417] shadow-xs'
+                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+              }`}
+            >
+              <Sun className="w-3.5 h-3.5 shrink-0" />
+              Светлая
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme('dark')}
+              aria-pressed={theme === 'dark'}
+              className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                theme === 'dark'
+                  ? 'bg-[#23282F] text-[#E6C800] shadow-xs ring-1 ring-inset ring-[#3A414B]'
+                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+              }`}
+            >
+              <Moon className="w-3.5 h-3.5 shrink-0" />
+              Тёмная
+            </button>
+          </div>
+        )}
+      </div>
+
       {/* Quiet Loaded Data Context (hidden in collapsed icon-only rail) */}
       {!isCompact &&
         (activeModule === 'audit' ? (
-          <div className="p-4 border-t border-[#E2E8F0] text-[11px] text-[#64748B] space-y-1.5 shrink-0">
+          <div className="p-4 border-t border-[#D4DAE1] dark:border-[#3A414B] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] space-y-1.5 shrink-0">
             <div className="flex items-center justify-between gap-2">
               <span>Shelf:</span>
               <span
                 className={`font-medium truncate max-w-[130px] ${
-                  shelfStatus?.configured ? 'text-[#16A34A]' : 'text-[#64748B]'
+                  shelfStatus?.configured
+                    ? 'text-[#2E8B3C] dark:text-[#46B958]'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA]'
                 }`}
               >
                 {shelfStatus?.configured ? 'Подключён' : 'Ручной CSV'}
@@ -975,7 +1055,9 @@ export default function App() {
               <span>Табель XLSM:</span>
               <span
                 className={`font-medium truncate max-w-[130px] ${
-                  timesheet ? 'text-[#16A34A]' : 'text-[#D97706]'
+                  timesheet
+                    ? 'text-[#2E8B3C] dark:text-[#46B958]'
+                    : 'text-[#9A7B00] dark:text-[#E6C800]'
                 }`}
               >
                 {timesheet ? `${timesheet.shifts.length} смен` : 'Не загружен'}
@@ -983,16 +1065,16 @@ export default function App() {
             </div>
             <div className="flex items-center justify-between gap-2">
               <span>Смены:</span>
-              <span className="font-mono tabular-nums text-[#0F172A]">
+              <span className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
                 {rules.dayStartTime} / {rules.nightStartTime}
               </span>
             </div>
           </div>
         ) : (
-          <div className="p-4 border-t border-[#E2E8F0] text-[11px] text-[#64748B] space-y-1.5 shrink-0">
+          <div className="p-4 border-t border-[#D4DAE1] dark:border-[#3A414B] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] space-y-1.5 shrink-0">
             <div className="flex items-center justify-between gap-2">
               <span>Сохранение:</span>
-              <span className="font-medium text-[#0F172A]">
+              <span className="font-medium text-[#121417] dark:text-[#F3F5F7]">
                 {equipmentMeta.saveState === 'saving'
                   ? 'Сохранение...'
                   : equipmentMeta.saveState === 'saved_server'
@@ -1002,7 +1084,7 @@ export default function App() {
             </div>
             <div className="flex items-center justify-between gap-2">
               <span>К-т эл.эн. (D2):</span>
-              <span className="font-mono tabular-nums text-[#0F172A]">
+              <span className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
                 ×{equipmentMeta.elecMultiplier}
               </span>
             </div>
@@ -1010,7 +1092,9 @@ export default function App() {
               <span>Shelf реал.:</span>
               <span
                 className={`font-medium ${
-                  shelfStatus?.configured ? 'text-[#16A34A]' : 'text-[#64748B]'
+                  shelfStatus?.configured
+                    ? 'text-[#2E8B3C] dark:text-[#46B958]'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA]'
                 }`}
               >
                 {shelfStatus?.configured ? 'Подключён' : 'Через CSV'}
@@ -1024,7 +1108,7 @@ export default function App() {
   const isVisualSidebarCompact = sidebarCollapsed && !sidebarHoverExpanded;
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex">
+    <div className="min-h-screen bg-[#F4F5F7] dark:bg-[#121417] text-[#121417] dark:text-[#F3F5F7] flex">
       {/* Hidden quick pickers */}
       <input
         ref={quickCsvInputRef}
@@ -1074,7 +1158,7 @@ export default function App() {
       {mobileNavOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
-            className="fixed inset-0 bg-[#0F172A]/30"
+            className="fixed inset-0 bg-[#121417]/40 dark:bg-black/70"
             onClick={() => setMobileNavOpen(false)}
             aria-hidden="true"
           />
@@ -1085,23 +1169,23 @@ export default function App() {
       {/* Main Content Workspace */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Strict 3-Zone Top Bar */}
-        <header className="h-14 bg-white border-b border-[#E2E8F0] px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-30">
+        <header className="h-14 bg-white dark:bg-[#23282F] border-b border-[#D4DAE1] dark:border-[#3A414B] px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-30">
           {/* Zone 1: Breadcrumb */}
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              className="lg:hidden p-1.5 text-[#475569] hover:text-[#0F172A] rounded-md"
+              className="lg:hidden p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] rounded-md"
               aria-label="Открыть меню"
             >
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0 whitespace-nowrap">
-              <span className="hidden sm:inline text-[#64748B]">
+              <span className="hidden sm:inline text-[#5B6470] dark:text-[#A7B0BA]">
                 {activeModule === 'audit' ? 'Контроль карт' : 'Показатели оборудования'}
               </span>
-              <span className="hidden sm:inline text-[#CBD5E1]">/</span>
-              <h1 className="font-semibold text-[#0F172A] truncate">
+              <span className="hidden sm:inline text-[#BFC7D1] dark:text-[#3A414B]">/</span>
+              <h1 className="font-semibold text-[#121417] dark:text-[#F3F5F7] truncate">
                 {activeModule === 'audit'
                   ? VIEW_TITLES[activeView]
                   : EQUIPMENT_VIEW_TITLES[equipmentSubView]}
@@ -1110,7 +1194,7 @@ export default function App() {
           </div>
 
           {/* Zone 2: Active Period Metadata (clean unboxed text or report selector) */}
-          <div className="hidden md:flex items-center gap-2 text-xs text-[#64748B] whitespace-nowrap">
+          <div className="hidden md:flex items-center gap-2 text-xs text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap">
             {activeModule === 'audit' ? (
               activeReport && (
                 <>
@@ -1119,7 +1203,7 @@ export default function App() {
                       aria-label="Выбор загруженного отчёта"
                       value={activeReport.id}
                       onChange={(e) => handleSelectReport(e.target.value)}
-                      className="px-2.5 py-1 text-xs font-mono bg-[#F8FAFC] border border-[#E2E8F0] rounded-md text-[#0F172A]"
+                      className="px-2.5 py-1 text-xs font-mono bg-[#F4F5F7] dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7]"
                     >
                       {reports.map((rep) => (
                         <option key={rep.id} value={rep.id}>
@@ -1129,7 +1213,7 @@ export default function App() {
                       ))}
                     </select>
                   ) : (
-                    <span className="font-mono tabular-nums text-[#0F172A]">
+                    <span className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
                       {formatDateFromUtcMs(activeReport.metadata.periodStartMs)} –{' '}
                       {formatDateFromUtcMs(activeReport.metadata.periodEndMs)}
                     </span>
@@ -1140,7 +1224,7 @@ export default function App() {
               )
             ) : (
               <>
-                <span className="tabular-nums text-[#0F172A] font-mono">
+                <span className="tabular-nums text-[#121417] dark:text-[#F3F5F7] font-mono">
                   {formatInt(equipmentMeta.shiftCount)} смен
                 </span>
                 <span aria-hidden="true">·</span>
@@ -1157,7 +1241,7 @@ export default function App() {
                 onClick={() =>
                   setEquipmentSubView((v) => (v === 'journal' ? 'analytics' : 'journal'))
                 }
-                className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0F172A] rounded-lg hover:bg-[#1E293B] transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 {equipmentSubView === 'journal' ? (
                   <>
@@ -1176,7 +1260,7 @@ export default function App() {
                 type="button"
                 disabled={isSyncingShelf}
                 onClick={() => void handleSyncShelf()}
-                className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0F172A] rounded-lg hover:bg-[#1E293B] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSyncingShelf ? 'animate-spin' : ''}`} />
                 {isSyncingShelf ? 'Обновление...' : 'Обновить с Shelf'}
@@ -1185,7 +1269,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveView('files')}
-                className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0F172A] rounded-lg hover:bg-[#1E293B] transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <Upload className="w-3.5 h-3.5" />
                 Загрузить файлы
@@ -1198,12 +1282,12 @@ export default function App() {
         {activeModule === 'audit' && activeView !== 'files' && (uploadError || uploadSuccess) && (
           <div className="px-4 sm:px-6 pt-4">
             {uploadError && (
-              <div className="bg-white border border-[#DC2626] rounded-lg px-4 py-2.5 text-xs text-[#DC2626] font-medium">
+              <div className="bg-white dark:bg-[#23181B] border border-[#DC2626] dark:border-[#F87171]/60 rounded-lg px-4 py-2.5 text-xs text-[#DC2626] dark:text-[#FCA5A5] font-medium">
                 {uploadError}
               </div>
             )}
             {uploadSuccess && (
-              <div className="bg-white border border-[#16A34A] rounded-lg px-4 py-2.5 text-xs text-[#16A34A] font-medium">
+              <div className="bg-[#EDF7EF] dark:bg-[#16291A] border border-[#2E8B3C] dark:border-[#2E8B3C] rounded-lg px-4 py-2.5 text-xs text-[#2E8B3C] dark:text-[#46B958] font-medium">
                 {uploadSuccess}
               </div>
             )}
@@ -1212,8 +1296,10 @@ export default function App() {
 
         {/* Viewport Content */}
         <main
-          className={`flex-1 p-4 sm:p-6 w-full mx-auto ${
-            activeModule === 'equipment' ? 'max-w-full' : 'max-w-[1440px]'
+          className={`flex-1 w-full mx-auto ${
+            activeModule === 'equipment'
+              ? 'max-w-full flex flex-col p-0'
+              : 'max-w-[1440px] p-4 sm:p-6'
           }`}
         >
           {activeModule === 'equipment' ? (
@@ -1225,11 +1311,11 @@ export default function App() {
               onMetaChange={setEquipmentMeta}
             />
           ) : isInitializing ? (
-            <div className="bg-white border border-[#E2E8F0] rounded-lg p-12 text-center space-y-2">
-              <p className="text-sm font-semibold text-[#0F172A]">
+            <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-12 text-center space-y-2">
+              <p className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
                 Загрузка и анализ отчёта Shelf GasStation...
               </p>
-              <p className="text-xs text-[#64748B]">
+              <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">
                 Декодирование Windows-1251 и расчёт повторов дисконтных карт
               </p>
             </div>
@@ -1269,18 +1355,18 @@ export default function App() {
               onInspect={setInspectorTarget}
             />
           ) : !activeReport || !analysis ? (
-            <div className="bg-white border border-[#E2E8F0] rounded-lg p-10 text-center space-y-4 max-w-xl mx-auto mt-6">
-              <h2 className="text-base font-semibold text-[#0F172A]">
+            <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-10 text-center space-y-4 max-w-xl mx-auto mt-6">
+              <h2 className="text-base font-semibold text-[#121417] dark:text-[#F3F5F7]">
                 Загрузите отчёт Shelf GasStation для начала анализа
               </h2>
-              <p className="text-xs text-[#64748B] leading-relaxed">
+              <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA] leading-relaxed">
                 Выберите выгрузку «Документы по дисконтным картам» (.csv) и, при необходимости, табель смен «Журнал показателей» (.xlsm). Все данные обрабатываются и сохраняются локально на вашем компьютере.
               </p>
               <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
                 <button
                   type="button"
                   onClick={() => quickCsvInputRef.current?.click()}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#0F172A] rounded-lg hover:bg-[#1E293B] transition-colors"
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   Загрузить CSV-отчёт
@@ -1288,7 +1374,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => quickXlsmInputRef.current?.click()}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#0F172A] bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg hover:bg-[#F1F5F9] transition-colors"
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#121417] dark:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg hover:bg-[#ECEFF2] dark:hover:bg-[#2C333C] transition-colors"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" />
                   Загрузить табель XLSM

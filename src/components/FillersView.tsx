@@ -54,19 +54,19 @@ export function FillersView({
   return (
     <div className="space-y-5">
       {!timesheet && (
-        <div className="bg-white border border-[#E2E8F0] rounded-lg px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800]/60 dark:border-[#E6C800]/40 rounded-lg px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h2 className="text-sm font-semibold text-[#0F172A]">
+            <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
               Табель XLSM не загружен — смены сгруппированы автоматически по времени
             </h2>
-            <p className="text-xs text-[#64748B] mt-0.5">
+            <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA] mt-0.5">
               Загрузите «Журнал показателей» (.xlsm), чтобы вместо отметки «Не привязано» отобразились фамилии наполнителей и машинистов.
             </p>
           </div>
           <button
             type="button"
             onClick={onQuickUploadXlsm}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#0F172A] rounded-lg hover:bg-[#1E293B] transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             <Upload className="w-3.5 h-3.5" />
             Загрузить XLSM
@@ -75,16 +75,16 @@ export function FillersView({
       )}
 
       {/* Controls Bar */}
-      <div className="bg-white border border-[#E2E8F0] rounded-lg p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="inline-flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-lg">
+          <div className="inline-flex items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
             <button
               type="button"
               onClick={() => setMode('fillers')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 mode === 'fillers'
-                  ? 'bg-white text-[#0F172A] shadow-xs'
-                  : 'text-[#64748B] hover:text-[#0F172A]'
+                  ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
               }`}
             >
               По наполнителям ({analysis.fillers.length})
@@ -92,10 +92,10 @@ export function FillersView({
             <button
               type="button"
               onClick={() => setMode('shifts')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 mode === 'shifts'
-                  ? 'bg-white text-[#0F172A] shadow-xs'
-                  : 'text-[#64748B] hover:text-[#0F172A]'
+                  ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
               }`}
             >
               По сменам ({analysis.shifts.length})
@@ -103,7 +103,7 @@ export function FillersView({
           </div>
 
           {mode === 'shifts' && (
-            <div className="inline-flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-lg">
+            <div className="inline-flex items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
               {(
                 [
                   ['all', 'Все'],
@@ -118,8 +118,8 @@ export function FillersView({
                   onClick={() => setShiftFilter(val)}
                   className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                     shiftFilter === val
-                      ? 'bg-white text-[#0F172A] shadow-xs'
-                      : 'text-[#64748B] hover:text-[#0F172A]'
+                      ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] shadow-xs'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                   }`}
                 >
                   {label}
@@ -130,7 +130,7 @@ export function FillersView({
         </div>
 
         <div className="relative w-full lg:w-72">
-          <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search className="w-3.5 h-3.5 text-[#5B6470] dark:text-[#A7B0BA] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={search}
@@ -140,18 +140,18 @@ export function FillersView({
                 ? 'Поиск по фамилии или карте...'
                 : 'Поиск по дате, наполнителю, машинисту...'
             }
-            className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#0F172A]"
+            className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg text-[#121417] dark:text-[#F3F5F7] placeholder:text-[#7A8491] dark:placeholder:text-[#7B8591] focus:outline-none focus:border-[#E6C800]"
           />
         </div>
       </div>
 
       {/* Main Data Table */}
-      <section className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
+      <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
         {mode === 'fillers' ? (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#64748B]">
+                <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] bg-[#ECEFF2] dark:bg-[#23282F] text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA]">
                   <th className="py-2.5 px-5">Наполнитель</th>
                   <th className="py-2.5 px-3 text-right">Смен (д/н)</th>
                   <th className="py-2.5 px-3 text-right">Чеков всего</th>
@@ -165,10 +165,10 @@ export function FillersView({
                   <th className="py-2.5 px-5 text-right">Риск</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E2E8F0] text-xs">
+              <tbody className="divide-y divide-[#D4DAE1] dark:divide-[#2B313A] text-xs">
                 {filteredFillers.length === 0 ? (
                   <tr>
-                    <td colSpan={11} className="py-10 text-center text-[#64748B]">
+                    <td colSpan={11} className="py-10 text-center text-[#5B6470] dark:text-[#A7B0BA]">
                       Совпадений по фильтру не найдено.
                     </td>
                   </tr>
@@ -179,45 +179,49 @@ export function FillersView({
                       <tr
                         key={f.fillerName}
                         onClick={() => onInspect({ type: 'filler', fillerName: f.fillerName })}
-                        className="hover:bg-[#F8FAFC] transition-colors cursor-pointer"
+                        className="hover:bg-[#F4F5F7] dark:hover:bg-[#23282F] transition-colors cursor-pointer"
                       >
-                        <td className="py-3 px-5 font-semibold text-[#0F172A] whitespace-nowrap">
+                        <td className="py-3 px-5 font-semibold text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap">
                           {f.fillerName}
                         </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums text-[#64748B] whitespace-nowrap">
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap">
                           {f.shiftsCount} ({f.dayShiftsCount}/{f.nightShiftsCount + f.customShiftsCount})
                         </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-[#0F172A]">
+                        <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7]">
                           {formatInt(f.receiptCount)}
                         </td>
                         <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                          <span className="text-[#0F172A]">{formatDecimal(f.avgReceiptsPerShift, 1)}</span>
+                          <span className="text-[#121417] dark:text-[#F3F5F7]">
+                            {formatDecimal(f.avgReceiptsPerShift, 1)}
+                          </span>
                           {f.deviationFromAvgPct !== null && (
                             <span
                               className={`ml-1.5 ${
-                                f.isElevated ? 'text-[#DC2626] font-semibold' : 'text-[#64748B]'
+                                f.isElevated
+                                  ? 'text-[#DC2626] dark:text-[#F87171] font-semibold'
+                                  : 'text-[#5B6470] dark:text-[#A7B0BA]'
                               }`}
                             >
                               ({formatPct(f.deviationFromAvgPct, 0)})
                             </span>
                           )}
                         </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums text-[#0F172A]">
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
                           {formatInt(f.uniqueCardsCount)}
                         </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums text-[#0F172A]">
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
                           {formatDecimal(f.repeatRatio, 2)}
                         </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums text-[#DC2626] font-medium">
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-[#DC2626] dark:text-[#F87171] font-medium">
                           {f.rapidRepeatCount}
                         </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap">
                           {f.cashExactDiscountCount} ({formatPct(f.cashExactDiscountSharePct, 0)})
                         </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap">
                           {formatMoney(f.totalDiscount)}
                         </td>
-                        <td className="py-3 px-3 font-mono tabular-nums text-[#64748B] whitespace-nowrap">
+                        <td className="py-3 px-3 font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap">
                           {topCard ? `${topCard.cardNumber} (${topCard.count}×)` : '—'}
                         </td>
                         <td className="py-3 px-5 text-right">
@@ -234,7 +238,7 @@ export function FillersView({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#64748B]">
+                <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] bg-[#ECEFF2] dark:bg-[#23282F] text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA]">
                   <th className="py-2.5 px-5">Дата и смена</th>
                   <th className="py-2.5 px-3">Наполнитель</th>
                   <th className="py-2.5 px-3">Машинист</th>
@@ -248,10 +252,10 @@ export function FillersView({
                   <th className="py-2.5 px-5 text-right">Риск</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E2E8F0] text-xs">
+              <tbody className="divide-y divide-[#D4DAE1] dark:divide-[#2B313A] text-xs">
                 {filteredShifts.length === 0 ? (
                   <tr>
-                    <td colSpan={11} className="py-10 text-center text-[#64748B]">
+                    <td colSpan={11} className="py-10 text-center text-[#5B6470] dark:text-[#A7B0BA]">
                       Смены по заданному фильтру не найдены.
                     </td>
                   </tr>
@@ -260,48 +264,50 @@ export function FillersView({
                     <tr
                       key={s.shiftKey}
                       onClick={() => onInspect({ type: 'shift', shiftKey: s.shiftKey })}
-                      className="hover:bg-[#F8FAFC] transition-colors cursor-pointer"
+                      className="hover:bg-[#F4F5F7] dark:hover:bg-[#23282F] transition-colors cursor-pointer"
                     >
                       <td className="py-2.5 px-5 whitespace-nowrap">
-                        <span className="font-mono tabular-nums font-medium text-[#0F172A]">
+                        <span className="font-mono tabular-nums font-medium text-[#121417] dark:text-[#F3F5F7]">
                           {s.dateStr}
                         </span>
-                        <span className="mx-1.5 text-[#CBD5E1]">·</span>
+                        <span className="mx-1.5 text-[#BFC7D1] dark:text-[#3A414B]">·</span>
                         <span
                           className={
                             s.shiftType === 'day'
-                              ? 'text-[#A16207] font-medium'
-                              : 'text-[#475569] font-medium'
+                              ? 'text-[#9A7B00] dark:text-[#E6C800] font-medium'
+                              : 'text-[#5B6470] dark:text-[#A7B0BA] font-medium'
                           }
                         >
                           {shiftTypeRuLabel(s.shiftType, s.shiftLabel)}
                         </span>
                       </td>
-                      <td className="py-2.5 px-3 font-medium text-[#0F172A] whitespace-nowrap">
-                        {s.fillerName || <span className="text-[#94A3B8]">Не назначен</span>}
+                      <td className="py-2.5 px-3 font-medium text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap">
+                        {s.fillerName || (
+                          <span className="text-[#7A8491] dark:text-[#7B8591]">Не назначен</span>
+                        )}
                       </td>
-                      <td className="py-2.5 px-3 text-[#64748B] whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap">
                         {s.machinistName || '—'}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#0F172A]">
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7]">
                         {s.receiptCount}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#0F172A]">
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
                         {s.uniqueCardsCount}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#0F172A]">
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
                         {s.repeatSwipesCount}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#DC2626] font-medium">
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#DC2626] dark:text-[#F87171] font-medium">
                         {s.rapidRepeatCount}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#0F172A]">
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
                         {s.cashExactDiscountCount}
                       </td>
-                      <td className="py-2.5 px-3 font-mono tabular-nums text-[#64748B] whitespace-nowrap">
+                      <td className="py-2.5 px-3 font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap">
                         {s.topCardNumber ? `${s.topCardNumber} (${s.topCardCount}×)` : '—'}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap">
                         {formatMoney(s.totalDiscount)}
                       </td>
                       <td className="py-2.5 px-5 text-right">

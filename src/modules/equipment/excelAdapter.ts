@@ -77,45 +77,134 @@ export interface ExcelImportResult {
   fillers: string[];
 }
 
-export function importEquipmentFromWorkbook(
-  buffer: ArrayBuffer,
-  currentSettings: EquipmentSettings
-): ExcelImportResult {
-  const wb = XLSX.read(buffer, {
-    type: 'array',
-    cellDates: false,
-    cellNF: false,
-    cellStyles: false,
-  });
-
-  if (wb.SheetNames.length === 0) {
-    throw new Error('В файле Excel не найдено ни одного листа.');
+function decodeCsvBuffer(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  // UTF-8 BOM check
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return new TextDecoder('utf-8').decode(bytes.subarray(3));
   }
+  const utf8 = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  // If UTF-8 produced replacement characters, decode as Windows-1251
+  if (utf8.includes('\uFFFD')) {
+    return new TextDecoder('windows-1251').decode(bytes);
+  }
+  return utf8;
+}
 
-  // Try to read Служебный!$D$2 electricity multiplier if sheet exists
-  let detectedElecMultiplier: number | null = null;
-  const serviceSheetName = wb.SheetNames.find((s) => s.toLowerCase().includes('служеб'));
-  if (serviceSheetName) {
-    const sSheet = wb.Sheets[serviceSheetName];
-    const d2 = sSheet?.['D2']?.v;
-    const parsedD2 = parseLocalizedNumber(d2);
-    if (parsedD2 !== null && parsedD2 > 0 && parsedD2 <= 100_000) {
-      detectedElecMultiplier = parsedD2;
+function parseSemicolonCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ';') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\r') {
+      if (text[i + 1] === '\n') i++;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+    } else if (ch === '\n') {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
     }
   }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
 
-  // Locate main journal sheet
-  const targetSheetName =
-    wb.SheetNames.find((s) => s.toLowerCase().includes('журнал показателей')) ||
-    wb.SheetNames.find((s) => s.toLowerCase().includes('журнал')) ||
-    wb.SheetNames[0];
+function isLikelyCsvBuffer(buffer: ArrayBuffer, fileName?: string): boolean {
+  if (fileName && fileName.toLowerCase().endsWith('.csv')) return true;
+  const bytes = new Uint8Array(buffer);
+  // ZIP (xlsx/xlsm) starts with PK\x03\x04; OLE2 (xls) starts with D0 CF 11 E0
+  if (bytes.length >= 4) {
+    if (bytes[0] === 0x50 && bytes[1] === 0x4b) return false;
+    if (bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0) return false;
+  }
+  const head = decodeCsvBuffer(buffer.slice(0, 512));
+  return head.includes(';');
+}
 
-  const sheet = wb.Sheets[targetSheetName];
-  const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-    header: 1,
-    raw: true,
-    defval: '',
-  });
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function round3(n: number): number {
+  return Math.round(n * 1000) / 1000;
+}
+
+export function importEquipmentFromWorkbook(
+  buffer: ArrayBuffer,
+  currentSettings: EquipmentSettings,
+  fileName?: string
+): ExcelImportResult {
+  let detectedElecMultiplier: number | null = null;
+  let targetSheetName = 'CSV';
+  let rows: unknown[][] = [];
+
+  if (isLikelyCsvBuffer(buffer, fileName)) {
+    const csvText = decodeCsvBuffer(buffer);
+    rows = parseSemicolonCsv(csvText);
+    targetSheetName = fileName || 'CSV';
+  } else {
+    const wb = XLSX.read(buffer, {
+      type: 'array',
+      cellDates: false,
+      cellNF: false,
+      cellStyles: false,
+    });
+
+    if (wb.SheetNames.length === 0) {
+      throw new Error('В файле Excel не найдено ни одного листа.');
+    }
+
+    // Try to read Служебный!$D$2 electricity multiplier if sheet exists
+    const serviceSheetName = wb.SheetNames.find((s) => s.toLowerCase().includes('служеб'));
+    if (serviceSheetName) {
+      const sSheet = wb.Sheets[serviceSheetName];
+      const d2 = sSheet?.['D2']?.v;
+      const parsedD2 = parseLocalizedNumber(d2);
+      if (parsedD2 !== null && parsedD2 > 0 && parsedD2 <= 100_000) {
+        detectedElecMultiplier = parsedD2;
+      }
+    }
+
+    // Locate main journal sheet
+    targetSheetName =
+      wb.SheetNames.find((s) => s.toLowerCase().includes('журнал показателей')) ||
+      wb.SheetNames.find((s) => s.toLowerCase().includes('журнал')) ||
+      wb.SheetNames[0];
+
+    const sheet = wb.Sheets[targetSheetName];
+    rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+      header: 1,
+      raw: true,
+      defval: '',
+    });
+  }
 
   // Find header row
   let headerIdx = -1;
@@ -151,18 +240,31 @@ export function importEquipmentFromWorkbook(
   const colKu1 = findCol(['ввод ку 1', 'показания ку 1'], 4);
   const colKu2 = findCol(['ввод ку 2', 'показания ку 2'], 5);
   const colKu3 = findCol(['ввод ку 3', 'показания ку 3'], 6);
+  const colKu1Delta = findCol(['наработка ску 1', 'наработка  ску 1'], 10);
+  const colKu2Delta = findCol(['наработка ску 2', 'наработка  ску 2'], 11);
+  const colKu3Delta = findCol(['наработка ску 3', 'наработка  ску 3'], 12);
+  const colKuTotal = findCol(['наработка ску с начала месяца'], 13);
   const colElec = findCol(['показания счетчика эл', 'показания счётчика эл'], 14);
+  const colElecConsumed = findCol(['расход счетчика эл', 'расход счётчика эл'], 15);
   const colVehicles = findCol(['заправлено автомоб', 'заправлено авто'], 17);
   const colCash = findCol(['реализовано наличк', 'наличк'], 18);
   const colBank = findCol(['реализовано банковск', 'банковск'], 19);
   const colFuel = findCol(['реализовано топлив', 'топливн'], 20);
   const colStmt = findCol(['ведомост'], 21);
+  const colSoldTotal = findCol(['реализовано всего. м3', 'реализовано всего'], 22);
   const colUzgDirect = findCol(['узг прямой', 'узг'], 24);
+  const colGasInShift = findCol(['поступило газа на вход'], 26);
 
   const entries: EquipmentShiftEntry[] = [];
+  const seenIds = new Set<string>();
   const machinistSet = new Set<string>(currentSettings.machinists);
   const fillerSet = new Set<string>(currentSettings.fillers);
   let lastIsoDate: string | null = null;
+
+  // Keep raw rows of the very first populated day so we can back-calculate a mid-month baseline
+  let firstDayIso: string | null = null;
+  const firstDayShiftRawRows: unknown[][] = [];
+  let firstDayDailyRawRow: unknown[] | null = null;
 
   for (let i = headerIdx + 1; i < rows.length; i++) {
     const row = rows[i];
@@ -174,15 +276,13 @@ export function importEquipmentFromWorkbook(
     const kind = parseShiftKind(shiftRaw);
 
     if (kind === 'daily') {
+      if (firstDayIso && lastIsoDate === firstDayIso && !firstDayDailyRawRow) {
+        firstDayDailyRawRow = row;
+      }
       continue;
     }
 
     if (!lastIsoDate || !kind) continue;
-
-    const machinist = colMachinist >= 0 ? normalizeText(row[colMachinist]) : '';
-    const filler = colFiller >= 0 ? normalizeText(row[colFiller]) : '';
-    if (machinist) machinistSet.add(machinist);
-    if (filler) fillerSet.add(filler);
 
     const ku1ReadingMin = colKu1 >= 0 ? parseHoursMinutes(row[colKu1]) : null;
     const ku2ReadingMin = colKu2 >= 0 ? parseHoursMinutes(row[colKu2]) : null;
@@ -196,7 +296,34 @@ export function importEquipmentFromWorkbook(
     const soldStatementM3 = colStmt >= 0 ? parseLocalizedNumber(row[colStmt]) : null;
     const uzgDirectM3 = colUzgDirect >= 0 ? parseLocalizedNumber(row[colUzgDirect]) : null;
 
-    const id = `${lastIsoDate}_${kind === '00:00 - 08:00' ? '00-08' : kind}_${i}`;
+    // Skip blank future template rows (e.g. rows with #ЗНАЧ! and no readings/sales)
+    const hasAnyValue =
+      ku1ReadingMin !== null ||
+      ku2ReadingMin !== null ||
+      ku3ReadingMin !== null ||
+      elecReading !== null ||
+      vehiclesCount !== null ||
+      soldCashM3 !== null ||
+      soldBankM3 !== null ||
+      soldFuelCardM3 !== null ||
+      soldStatementM3 !== null ||
+      uzgDirectM3 !== null;
+    if (!hasAnyValue) continue;
+
+    const machinist = colMachinist >= 0 ? normalizeText(row[colMachinist]) : '';
+    const filler = colFiller >= 0 ? normalizeText(row[colFiller]) : '';
+    if (machinist) machinistSet.add(machinist);
+    if (filler) fillerSet.add(filler);
+
+    if (!firstDayIso) firstDayIso = lastIsoDate;
+    if (lastIsoDate === firstDayIso) {
+      firstDayShiftRawRows.push(row);
+    }
+
+    const baseId = `${lastIsoDate}_${kind === '00:00 - 08:00' ? '00-08' : kind}`;
+    const id = seenIds.has(baseId) ? `${baseId}_${i}` : baseId;
+    seenIds.add(id);
+
     entries.push({
       id,
       isoDate: lastIsoDate,
@@ -210,8 +337,8 @@ export function importEquipmentFromWorkbook(
       vehiclesCount,
       soldCashM3,
       soldBankM3,
-      soldFuelCardM3,
-      soldStatementM3,
+      soldFuelCardM3: soldFuelCardM3 ?? 0,
+      soldStatementM3: soldStatementM3 ?? 0,
       uzgDirectM3,
       realizationSource: 'manual',
     });
@@ -219,13 +346,125 @@ export function importEquipmentFromWorkbook(
 
   if (entries.length === 0) {
     throw new Error(
-      `На листе «${targetSheetName}» не найдено ни одной сменной строки (день / ночь / 00:00 - 08:00).`
+      `На листе «${targetSheetName}» не найдено ни одной заполненной сменной строки (день / ночь / 00:00 - 08:00).`
     );
+  }
+
+  // Auto-back-calculate baseline if the sheet starts mid-month and includes delta / сутки columns
+  let baseline: EquipmentBaseline | null = null;
+  const mult = detectedElecMultiplier ?? currentSettings.elecMultiplier ?? 200;
+  if (firstDayIso && firstDayShiftRawRows.length > 0) {
+    const firstRow = firstDayShiftRawRows[0];
+    const rKu1 = entries[0].ku1ReadingMin;
+    const rKu2 = entries[0].ku2ReadingMin;
+    const rKu3 = entries[0].ku3ReadingMin;
+    const rElec = entries[0].elecReading;
+    const rUzg = entries[0].uzgDirectM3;
+
+    const dKu1 = colKu1Delta >= 0 ? parseHoursMinutes(firstRow[colKu1Delta]) : null;
+    const dKu2 = colKu2Delta >= 0 ? parseHoursMinutes(firstRow[colKu2Delta]) : null;
+    const dKu3 = colKu3Delta >= 0 ? parseHoursMinutes(firstRow[colKu3Delta]) : null;
+    const dElec = colElecConsumed >= 0 ? parseLocalizedNumber(firstRow[colElecConsumed]) : null;
+    const dUzg = colGasInShift >= 0 ? parseLocalizedNumber(firstRow[colGasInShift]) : null;
+
+    const prevKu1 = rKu1 !== null && dKu1 !== null && rKu1 >= dKu1 ? rKu1 - dKu1 : null;
+    const prevKu2 = rKu2 !== null && dKu2 !== null && rKu2 >= dKu2 ? rKu2 - dKu2 : null;
+    const prevKu3 = rKu3 !== null && dKu3 !== null && rKu3 >= dKu3 ? rKu3 - dKu3 : null;
+    const prevElec =
+      rElec !== null && dElec !== null && dElec >= 0 ? round3(rElec - dElec / mult) : null;
+    const prevUzg = rUzg !== null && dUzg !== null && rUzg >= dUzg ? round2(rUzg - dUzg) : null;
+
+    if (prevKu1 !== null || prevElec !== null || prevUzg !== null) {
+      let cumKuTotalMin = 0;
+      let cumColNMin = 0;
+      let cumElecKwh = 0;
+      let cumVehicles = 0;
+      let cumSoldCashM3 = 0;
+      let cumSoldBankM3 = 0;
+      let cumSoldFuelCardM3 = 0;
+      let cumSoldTotalM3 = 0;
+      let cumGasInM3 = 0;
+
+      if (!firstDayIso.endsWith('-01') && firstDayDailyRawRow) {
+        const dayKuSum = firstDayShiftRawRows.reduce(
+          (acc, r) => acc + (colKuTotal >= 0 ? (parseHoursMinutes(r[colKuTotal]) ?? 0) : 0),
+          0
+        );
+        const dayElecSum = firstDayShiftRawRows.reduce(
+          (acc, r) => acc + (colElecConsumed >= 0 ? (parseLocalizedNumber(r[colElecConsumed]) ?? 0) : 0),
+          0
+        );
+        const dayVehSum = firstDayShiftRawRows.reduce(
+          (acc, r) => acc + (colVehicles >= 0 ? (parseLocalizedNumber(r[colVehicles]) ?? 0) : 0),
+          0
+        );
+        const dayCashSum = firstDayShiftRawRows.reduce(
+          (acc, r) => acc + (colCash >= 0 ? (parseLocalizedNumber(r[colCash]) ?? 0) : 0),
+          0
+        );
+        const dayBankSum = firstDayShiftRawRows.reduce(
+          (acc, r) => acc + (colBank >= 0 ? (parseLocalizedNumber(r[colBank]) ?? 0) : 0),
+          0
+        );
+        const dayFuelSum = firstDayShiftRawRows.reduce(
+          (acc, r) => acc + (colFuel >= 0 ? (parseLocalizedNumber(r[colFuel]) ?? 0) : 0),
+          0
+        );
+        const daySoldSum = firstDayShiftRawRows.reduce(
+          (acc, r) => acc + (colSoldTotal >= 0 ? (parseLocalizedNumber(r[colSoldTotal]) ?? 0) : 0),
+          0
+        );
+        const dayGasSum = firstDayShiftRawRows.reduce(
+          (acc, r) => acc + (colGasInShift >= 0 ? (parseLocalizedNumber(r[colGasInShift]) ?? 0) : 0),
+          0
+        );
+
+        const dailyKuCum = colKu1Delta >= 0 ? parseHoursMinutes(firstDayDailyRawRow[colKu1Delta]) : null;
+        const dailyColN = colKuTotal >= 0 ? parseHoursMinutes(firstDayDailyRawRow[colKuTotal]) : null;
+        const dailyElec = colElecConsumed >= 0 ? parseLocalizedNumber(firstDayDailyRawRow[colElecConsumed]) : null;
+        const dailyVeh = colVehicles >= 0 ? parseLocalizedNumber(firstDayDailyRawRow[colVehicles]) : null;
+        const dailyCash = colCash >= 0 ? parseLocalizedNumber(firstDayDailyRawRow[colCash]) : null;
+        const dailyBank = colBank >= 0 ? parseLocalizedNumber(firstDayDailyRawRow[colBank]) : null;
+        const dailyFuel = colFuel >= 0 ? parseLocalizedNumber(firstDayDailyRawRow[colFuel]) : null;
+        const dailySold = colSoldTotal >= 0 ? parseLocalizedNumber(firstDayDailyRawRow[colSoldTotal]) : null;
+        const dailyGas = colGasInShift >= 0 ? parseLocalizedNumber(firstDayDailyRawRow[colGasInShift]) : null;
+
+        if (dailyKuCum !== null && dailyKuCum >= dayKuSum) cumKuTotalMin = dailyKuCum - dayKuSum;
+        if (dailyColN !== null && dailyKuCum !== null && dailyColN >= dailyKuCum) {
+          cumColNMin = dailyColN - dailyKuCum;
+        }
+        if (dailyElec !== null && dailyElec >= dayElecSum) cumElecKwh = round2(dailyElec - dayElecSum);
+        if (dailyVeh !== null && dailyVeh >= dayVehSum) cumVehicles = Math.round(dailyVeh - dayVehSum);
+        if (dailyCash !== null && dailyCash >= dayCashSum) cumSoldCashM3 = round2(dailyCash - dayCashSum);
+        if (dailyBank !== null && dailyBank >= dayBankSum) cumSoldBankM3 = round2(dailyBank - dayBankSum);
+        if (dailyFuel !== null && dailyFuel >= dayFuelSum) cumSoldFuelCardM3 = round2(dailyFuel - dayFuelSum);
+        if (dailySold !== null && dailySold >= daySoldSum) cumSoldTotalM3 = round2(dailySold - daySoldSum);
+        if (dailyGas !== null && dailyGas >= dayGasSum) cumGasInM3 = round2(dailyGas - dayGasSum);
+      }
+
+      baseline = {
+        monthKey: firstDayIso.slice(0, 7),
+        prevKu1ReadingMin: prevKu1,
+        prevKu2ReadingMin: prevKu2,
+        prevKu3ReadingMin: prevKu3,
+        prevElecReading: prevElec,
+        prevUzgDirectM3: prevUzg,
+        cumKuTotalMin,
+        cumColNMin,
+        cumElecKwh,
+        cumVehicles,
+        cumSoldCashM3,
+        cumSoldBankM3,
+        cumSoldFuelCardM3,
+        cumSoldTotalM3,
+        cumGasInM3,
+      };
+    }
   }
 
   return {
     entries,
-    baseline: null,
+    baseline,
     detectedElecMultiplier,
     sheetName: targetSheetName,
     machinists: Array.from(machinistSet).sort((a, b) => a.localeCompare(b, 'ru')),

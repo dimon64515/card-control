@@ -34,10 +34,12 @@ function getConfiguredTimesheetPath(): { fullPath: string; fileName: string } | 
 async function createApp() {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '64kb' }));
 
-  // Mount isolated Equipment Production Metrics module router
+  // Mount isolated Equipment Production Metrics module router before the 64kb parser
+  // so multi-year JSON journals (up to 20 MB) save cleanly to disk.
   app.use('/api/equipment', createEquipmentRouter(ROOT_DIR));
+
+  app.use(express.json({ limit: '64kb' }));
 
   // Status endpoint — never returns credentials, cookies, or full filesystem paths
   app.get('/api/shelf/status', (_req: Request, res: Response) => {

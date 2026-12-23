@@ -7,12 +7,10 @@ import {
   EquipmentSubView,
   ParsedShelfShiftData,
 } from './types';
-import { createSeedEquipmentJournal } from './seedData';
 import {
   addDaysIso,
   computeEquipmentRows,
   createDayShifts,
-  generateMonthShifts,
   getMonthKey,
   sortEntries,
 } from './formulaEngine';
@@ -88,6 +86,13 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
       const { doc: loaded, storageMode } = await loadEquipmentJournal();
       if (cancelled) return;
       setDoc(loaded);
+      // For multi-year datasets (>90 shifts), auto-select the latest month so the grid renders instantly
+      if (loaded.entries.length > 90) {
+        const months = Array.from(new Set(loaded.entries.map((e) => getMonthKey(e.isoDate)))).sort();
+        if (months.length > 0) {
+          setSelectedMonth(months[months.length - 1]);
+        }
+      }
       didHydrateRef.current = true;
       setSaveState(storageMode === 'server' ? 'saved_server' : 'saved_browser');
     })();
@@ -193,35 +198,6 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
     });
   }, [selectedMonth, updateDoc]);
 
-  const handleGenerateNextMonth = useCallback(() => {
-    updateDoc((prev) => {
-      const sorted = sortEntries(prev.entries);
-      const last = sorted[sorted.length - 1];
-      let targetYear: number;
-      let targetMonth: number;
-      if (last) {
-        const [y, m] = last.isoDate.split('-').map(Number);
-        targetMonth = m === 12 ? 1 : m + 1;
-        targetYear = m === 12 ? y + 1 : y;
-      } else {
-        const now = new Date();
-        targetYear = now.getFullYear();
-        targetMonth = now.getMonth() + 1;
-      }
-      const existingKeys = new Set(prev.entries.map((e) => `${e.isoDate}__${e.shiftKind}`));
-      const generated = generateMonthShifts(targetYear, targetMonth).filter(
-        (e) => !existingKeys.has(`${e.isoDate}__${e.shiftKind}`)
-      );
-      const mKey = `${targetYear}-${String(targetMonth).padStart(2, '0')}`;
-      setSelectedMonth(mKey);
-      showNotice('ok', `Сформированы сутки за ${mKey} (${generated.length} смен, включая 00:00 - 08:00 на 1-е число).`);
-      return {
-        ...prev,
-        entries: sortEntries([...prev.entries, ...generated]),
-      };
-    });
-  }, [showNotice, updateDoc]);
-
   const handleDeleteDay = useCallback(
     (isoDate: string) => {
       updateDoc((prev) => ({
@@ -237,28 +213,49 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
       if (!doc) return;
       try {
         const buffer = await file.arrayBuffer();
-        const imported = importEquipmentFromWorkbook(buffer, doc.settings);
-        updateDoc((prev) => ({
-          ...prev,
+        const imported = importEquipmentFromWorkbook(buffer, doc.settings, file.name);
+        const sortedEntries = sortEntries(imported.entries);
+        const nextDoc: EquipmentJournalDocument = {
+          ...doc,
           sourceLabel: file.name,
           baseline: imported.baseline,
           settings: {
-            ...prev.settings,
-            elecMultiplier: imported.detectedElecMultiplier ?? prev.settings.elecMultiplier,
+            ...doc.settings,
+            elecMultiplier: imported.detectedElecMultiplier ?? doc.settings.elecMultiplier,
             machinists: imported.machinists,
             fillers: imported.fillers,
           },
-          entries: sortEntries(imported.entries),
-        }));
-        setSelectedMonth('ALL');
-        showNotice(
-          'ok',
-          `Импортирован лист «${imported.sheetName}» (${imported.entries.length} смен)${
-            imported.detectedElecMultiplier
-              ? `, коэффициент эл.эн. ${imported.detectedElecMultiplier}`
-              : ''
-          }.`
-        );
+          entries: sortedEntries,
+        };
+        setDoc(nextDoc);
+
+        // Save immediately with pre-import backup of previous JSON on server
+        setSaveState('saving');
+        const saveRes = await persistEquipmentJournal(nextDoc, { backupReason: 'pre-import' });
+        setSaveState(saveRes.savedOnServer ? 'saved_server' : 'saved_browser');
+
+        // Auto-select latest month if multi-month/multi-year workbook to keep grid fast
+        const importedMonths = Array.from(
+          new Set(sortedEntries.map((e) => getMonthKey(e.isoDate)))
+        ).sort();
+        if (importedMonths.length > 1 || sortedEntries.length > 90) {
+          setSelectedMonth(importedMonths[importedMonths.length - 1] || 'ALL');
+        } else {
+          setSelectedMonth('ALL');
+        }
+
+        if (saveRes.error) {
+          showNotice('err', `Импортировано, но ошибка сохранения на сервер: ${saveRes.error}`);
+        } else {
+          showNotice(
+            'ok',
+            `Импортирован лист «${imported.sheetName}» (${sortedEntries.length} смен, ${importedMonths.length} мес.)${
+              imported.detectedElecMultiplier
+                ? `, к-т эл.эн. ${imported.detectedElecMultiplier}`
+                : ''
+            }. Предыдущая версия сохранена в бэкап.`
+          );
+        }
       } catch (err) {
         showNotice(
           'err',
@@ -266,7 +263,20 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
         );
       }
     },
-    [doc, showNotice, updateDoc]
+    [doc, showNotice]
+  );
+
+  const handleRestoreBackupDoc = useCallback(
+    (restored: EquipmentJournalDocument, fileName: string) => {
+      setDoc(restored);
+      setSaveState('saved_server');
+      const months = Array.from(
+        new Set(restored.entries.map((e) => getMonthKey(e.isoDate)))
+      ).sort();
+      setSelectedMonth(restored.entries.length > 90 && months.length > 0 ? months[months.length - 1] : 'ALL');
+      showNotice('ok', `Журнал восстановлен из резервной копии ${fileName}.`);
+    },
+    [showNotice]
   );
 
   const handleExportExcel = useCallback(() => {
@@ -363,14 +373,6 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
     [updateDoc]
   );
 
-  const handleResetToSeed = useCallback(() => {
-    const seed = createSeedEquipmentJournal();
-    setDoc(seed);
-    scheduleSave(seed);
-    setSelectedMonth('ALL');
-    showNotice('ok', 'Восстановлен эталонный фрагмент журнала (27.10.2026 – 03.11.2026).');
-  }, [scheduleSave, showNotice]);
-
   const handleClearAllEntries = useCallback(() => {
     updateDoc((prev) => ({
       ...prev,
@@ -379,32 +381,118 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
       entries: [],
     }));
     setSelectedMonth('ALL');
-    showNotice('ok', 'Журнал очищен. Нажмите «+ Сутки» или «Импорт XLSM» для начала работы.');
+    showNotice('ok', 'Журнал очищен. Нажмите «+ Сутки» или «Импорт Excel / CSV» для начала работы.');
   }, [showNotice, updateDoc]);
 
   if (!doc) {
     return (
-      <div className="bg-white border border-[#E2E8F0] rounded-lg p-12 text-center text-xs text-[#64748B]">
-        Загрузка журнала производственных показателей...
+      <div className="p-4 sm:p-6">
+        <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-12 text-center text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+          Загрузка журнала производственных показателей...
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="space-y-3">
-      {/* Familiar Excel Workbook Sheet Tab Bar */}
-      <div className="bg-[#F1F5F9] border border-[#CBD5E1] rounded-lg px-2 pt-1.5 flex items-end gap-1 overflow-x-auto">
+    <div className="flex-1 flex flex-col min-h-0">
+      <div className="flex-1 p-4 sm:p-6 space-y-3">
+        {notice && (
+          <div
+            className={`border rounded-lg px-4 py-2.5 text-xs font-medium ${
+              notice.type === 'err'
+                ? 'bg-[#FEF2F2] dark:bg-[#2A1519] border-[#DC2626] dark:border-[#F87171]/60 text-[#DC2626] dark:text-[#FCA5A5]'
+                : 'bg-[#EDF7EF] dark:bg-[#16291A] border-[#2E8B3C] dark:border-[#46B958]/60 text-[#2E8B3C] dark:text-[#46B958]'
+            }`}
+          >
+            {notice.text}
+          </div>
+        )}
+
+        {activeSubView === 'journal' && (
+          <EquipmentGridView
+            doc={doc}
+            computedRows={computedRows}
+            selectedMonth={selectedMonth}
+            availableMonths={availableMonths}
+            shelfConfigured={shelfConfigured}
+            onSelectMonth={setSelectedMonth}
+            onUpdateEntry={handleUpdateEntry}
+            onDeleteDay={handleDeleteDay}
+            onAddNextDay={handleAddNextDay}
+            onExportExcel={handleExportExcel}
+            onOpenShelfModal={(preset) => {
+              setShelfModalPreset(preset || null);
+              setShelfModalOpen(true);
+            }}
+          />
+        )}
+
+        {(activeSubView === 'moto' ||
+          activeSubView === 'kso' ||
+          activeSubView === 'balance') && (
+          <EquipmentPivotSheetsView
+            sheet={activeSubView}
+            computedRows={computedRows}
+            onExportSheet={handleExportPivotSheet}
+            onJumpToMonthInJournal={(monthKey) => {
+              setSelectedMonth(monthKey);
+              onSelectSubView('journal');
+            }}
+          />
+        )}
+
+        {activeSubView === 'analytics' && (
+          <EquipmentAnalyticsView
+            computedRows={computedRows}
+            selectedMonth={selectedMonth}
+            availableMonths={availableMonths}
+            onSelectMonth={setSelectedMonth}
+          />
+        )}
+
+        {activeSubView === 'settings' && (
+          <EquipmentSettingsView
+            doc={doc}
+            shelfConfigured={shelfConfigured}
+            onUpdateSettings={handleUpdateSettings}
+            onRestoreBackupDoc={handleRestoreBackupDoc}
+            onImportExcelFile={(f) => void handleImportExcelFile(f)}
+            onClearAllEntries={handleClearAllEntries}
+            onSyncShiftsToAuditTimesheet={
+              onExportShiftsToAuditTimesheet
+                ? () => {
+                    onExportShiftsToAuditTimesheet(doc.entries);
+                    showNotice(
+                      'ok',
+                      'Смены с фамилиями наполнителей переданы в табель модуля «Контроль карт».'
+                    );
+                  }
+                : undefined
+            }
+          />
+        )}
+      </div>
+
+      {/* Excel-style Bottom Workbook Sheet Tab Bar */}
+      <div
+        role="tablist"
+        aria-label="Листы книги оборудования"
+        className="sticky bottom-0 z-30 bg-[#ECEFF2] dark:bg-[#23282F] border-t border-[#D4DAE1] dark:border-[#3A414B] px-3 sm:px-4 pb-1.5 pt-0 flex items-start gap-1 overflow-x-auto shadow-[0_-2px_8px_rgba(18,20,23,0.06)] dark:shadow-[0_-2px_10px_rgba(0,0,0,0.35)]"
+      >
         {EXCEL_SHEET_TABS.map((tab) => {
           const isActive = activeSubView === tab.id;
           return (
             <button
               key={tab.id}
               type="button"
+              role="tab"
+              aria-selected={isActive}
               onClick={() => onSelectSubView(tab.id)}
-              className={`px-3.5 py-1.5 text-xs rounded-t-md border-t border-x transition-colors whitespace-nowrap shrink-0 -mb-px ${
+              className={`px-3.5 py-1.5 text-xs rounded-b-md border-b border-x transition-colors whitespace-nowrap shrink-0 -mt-px ${
                 isActive
-                  ? 'bg-white text-[#16A34A] font-semibold border-[#CBD5E1] border-b-2 border-b-[#16A34A]'
-                  : 'bg-[#E2E8F0]/70 text-[#475569] border-transparent hover:bg-white/70 hover:text-[#0F172A]'
+                  ? 'bg-[#E6C800] text-[#121417] font-semibold border-[#E6C800] shadow-xs'
+                  : 'bg-[#F4F5F7]/80 dark:bg-[#1B1F24]/80 text-[#5B6470] dark:text-[#A7B0BA] border-transparent hover:bg-white dark:hover:bg-[#1B1F24] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
               }`}
             >
               {tab.label}
@@ -412,83 +500,6 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
           );
         })}
       </div>
-
-      {notice && (
-        <div
-          className={`bg-white border rounded-lg px-4 py-2.5 text-xs font-medium ${
-            notice.type === 'err'
-              ? 'border-[#DC2626] text-[#DC2626]'
-              : 'border-[#16A34A] text-[#16A34A]'
-          }`}
-        >
-          {notice.text}
-        </div>
-      )}
-
-      {activeSubView === 'journal' && (
-        <EquipmentGridView
-          doc={doc}
-          computedRows={computedRows}
-          selectedMonth={selectedMonth}
-          availableMonths={availableMonths}
-          shelfConfigured={shelfConfigured}
-          onSelectMonth={setSelectedMonth}
-          onUpdateEntry={handleUpdateEntry}
-          onDeleteDay={handleDeleteDay}
-          onAddNextDay={handleAddNextDay}
-          onGenerateNextMonth={handleGenerateNextMonth}
-          onImportExcelFile={(f) => void handleImportExcelFile(f)}
-          onExportExcel={handleExportExcel}
-          onOpenShelfModal={(preset) => {
-            setShelfModalPreset(preset || null);
-            setShelfModalOpen(true);
-          }}
-        />
-      )}
-
-      {(activeSubView === 'moto' ||
-        activeSubView === 'kso' ||
-        activeSubView === 'balance') && (
-        <EquipmentPivotSheetsView
-          sheet={activeSubView}
-          computedRows={computedRows}
-          onExportSheet={handleExportPivotSheet}
-          onJumpToMonthInJournal={(monthKey) => {
-            setSelectedMonth(monthKey);
-            onSelectSubView('journal');
-          }}
-        />
-      )}
-
-      {activeSubView === 'analytics' && (
-        <EquipmentAnalyticsView
-          computedRows={computedRows}
-          selectedMonth={selectedMonth}
-          availableMonths={availableMonths}
-          onSelectMonth={setSelectedMonth}
-        />
-      )}
-
-      {activeSubView === 'settings' && (
-        <EquipmentSettingsView
-          doc={doc}
-          shelfConfigured={shelfConfigured}
-          onUpdateSettings={handleUpdateSettings}
-          onResetToSeed={handleResetToSeed}
-          onClearAllEntries={handleClearAllEntries}
-          onSyncShiftsToAuditTimesheet={
-            onExportShiftsToAuditTimesheet
-              ? () => {
-                  onExportShiftsToAuditTimesheet(doc.entries);
-                  showNotice(
-                    'ok',
-                    'Смены с фамилиями наполнителей переданы в табель модуля «Контроль карт».'
-                  );
-                }
-              : undefined
-          }
-        />
-      )}
 
       {shelfModalOpen && (
         <ShelfRealizationModal

@@ -11,11 +11,28 @@ import {
   validateShelfReportRequest,
 } from './shelfSession.ts';
 
-const MAX_JOURNAL_JSON_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_JOURNAL_JSON_BYTES = 20 * 1024 * 1024; // 20 MB (~25+ years of shifts)
+const BACKUP_FILE_RE = /^equipment-journal_(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})_(auto|manual|pre-restore|pre-import)\.json$/;
 
 interface SelectOption {
   value: string;
   label: string;
+}
+
+interface BackupConfig {
+  enabled: boolean;
+  minIntervalMinutes: number;
+  maxBackups: number;
+}
+
+type BackupReason = 'auto' | 'manual' | 'pre-restore' | 'pre-import';
+
+export interface BackupListItem {
+  fileName: string;
+  createdAt: string;
+  sizeBytes: number;
+  shiftCount: number | null;
+  reason: BackupReason;
 }
 
 function decodeHtmlEntities(raw: string): string {
@@ -58,16 +75,136 @@ function isValidJournalPayload(body: unknown): body is Record<string, unknown> {
   const obj = body as Record<string, unknown>;
   if (!Array.isArray(obj.entries)) return false;
   if (!obj.settings || typeof obj.settings !== 'object') return false;
-  if (obj.entries.length > 50_000) return false;
+  if (obj.entries.length > 100_000) return false;
   return true;
+}
+
+function extractBackupConfig(body: Record<string, unknown>): BackupConfig {
+  const settings = body.settings as Record<string, unknown> | undefined;
+  const raw = settings?.backupConfig as Record<string, unknown> | undefined;
+  const enabled = typeof raw?.enabled === 'boolean' ? raw.enabled : true;
+  const minIntervalRaw = Number(raw?.minIntervalMinutes);
+  const minIntervalMinutes =
+    Number.isFinite(minIntervalRaw) && minIntervalRaw >= 0 && minIntervalRaw <= 10_080
+      ? Math.round(minIntervalRaw)
+      : 30;
+  const maxRaw = Number(raw?.maxBackups);
+  const maxBackups =
+    Number.isFinite(maxRaw) && maxRaw >= 3 && maxRaw <= 200 ? Math.round(maxRaw) : 30;
+  return { enabled, minIntervalMinutes, maxBackups };
+}
+
+function formatBackupTimestamp(d: Date): string {
+  const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(
+    d.getHours()
+  )}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
+}
+
+function listBackupFiles(backupsDir: string): BackupListItem[] {
+  if (!fs.existsSync(backupsDir)) return [];
+  const names = fs.readdirSync(backupsDir);
+  const items: BackupListItem[] = [];
+
+  for (const fileName of names) {
+    const match = BACKUP_FILE_RE.exec(fileName);
+    if (!match) continue;
+    const fullPath = path.join(backupsDir, fileName);
+    try {
+      const stat = fs.statSync(fullPath);
+      if (!stat.isFile()) continue;
+      let shiftCount: number | null = null;
+      try {
+        const raw = fs.readFileSync(fullPath, 'utf-8');
+        const parsed = JSON.parse(raw) as { entries?: unknown[] };
+        if (Array.isArray(parsed.entries)) {
+          shiftCount = parsed.entries.length;
+        }
+      } catch {
+        shiftCount = null;
+      }
+      items.push({
+        fileName,
+        createdAt: stat.mtime.toISOString(),
+        sizeBytes: stat.size,
+        shiftCount,
+        reason: match[2] as BackupReason,
+      });
+    } catch {
+      // Skip unreadable entries
+    }
+  }
+
+  items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return items;
+}
+
+function pruneOldBackups(backupsDir: string, maxBackups: number): void {
+  const all = listBackupFiles(backupsDir);
+  if (all.length <= maxBackups) return;
+  const toDelete = all.slice(maxBackups);
+  for (const item of toDelete) {
+    try {
+      fs.unlinkSync(path.join(backupsDir, item.fileName));
+    } catch {
+      // Ignore cleanup error
+    }
+  }
+}
+
+function createBackupFromDiskFile(
+  journalFilePath: string,
+  backupsDir: string,
+  reason: BackupReason,
+  maxBackups: number
+): BackupListItem | null {
+  if (!fs.existsSync(journalFilePath)) return null;
+  fs.mkdirSync(backupsDir, { recursive: true });
+  const now = new Date();
+  let fileName = `equipment-journal_${formatBackupTimestamp(now)}_${reason}.json`;
+  let targetPath = path.join(backupsDir, fileName);
+  // Prevent same-second overwrite
+  if (fs.existsSync(targetPath)) {
+    const nextSec = new Date(now.getTime() + 1000);
+    fileName = `equipment-journal_${formatBackupTimestamp(nextSec)}_${reason}.json`;
+    targetPath = path.join(backupsDir, fileName);
+  }
+  fs.copyFileSync(journalFilePath, targetPath);
+  pruneOldBackups(backupsDir, maxBackups);
+
+  const stat = fs.statSync(targetPath);
+  let shiftCount: number | null = null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(targetPath, 'utf-8')) as { entries?: unknown[] };
+    if (Array.isArray(parsed.entries)) shiftCount = parsed.entries.length;
+  } catch {
+    shiftCount = null;
+  }
+  return {
+    fileName,
+    createdAt: stat.mtime.toISOString(),
+    sizeBytes: stat.size,
+    shiftCount,
+    reason,
+  };
+}
+
+function shouldCreateAutoBackup(backupsDir: string, minIntervalMinutes: number): boolean {
+  if (minIntervalMinutes <= 0) return true;
+  const existing = listBackupFiles(backupsDir);
+  if (existing.length === 0) return true;
+  const latestMs = new Date(existing[0].createdAt).getTime();
+  if (!Number.isFinite(latestMs)) return true;
+  return Date.now() - latestMs >= minIntervalMinutes * 60_000;
 }
 
 export function createEquipmentRouter(rootDir: string): Router {
   const router = express.Router();
   const dataDir = path.join(rootDir, 'data');
+  const backupsDir = path.join(dataDir, 'equipment-backups');
   const journalFilePath = path.join(dataDir, 'equipment-journal.json');
 
-  router.use(express.json({ limit: '10mb' }));
+  router.use(express.json({ limit: '20mb' }));
 
   // Load saved local equipment journal JSON
   router.get('/journal', (_req: Request, res: Response) => {
@@ -94,7 +231,7 @@ export function createEquipmentRouter(rootDir: string): Router {
     }
   });
 
-  // Save equipment journal JSON atomically to disk
+  // Save equipment journal JSON atomically to disk (+ automatic rotated backups)
   router.put('/journal', (req: Request, res: Response) => {
     if (!isSameOriginOrFetchHeader(req)) {
       res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
@@ -108,13 +245,42 @@ export function createEquipmentRouter(rootDir: string): Router {
 
     try {
       fs.mkdirSync(dataDir, { recursive: true });
+      const backupCfg = extractBackupConfig(req.body);
+      const forceReason =
+        req.query.backupReason === 'pre-import' ? ('pre-import' as const) : null;
+
+      let backupCreated: string | null = null;
+      if (fs.existsSync(journalFilePath)) {
+        if (forceReason) {
+          const created = createBackupFromDiskFile(
+            journalFilePath,
+            backupsDir,
+            forceReason,
+            backupCfg.maxBackups
+          );
+          backupCreated = created?.fileName ?? null;
+        } else if (
+          backupCfg.enabled &&
+          shouldCreateAutoBackup(backupsDir, backupCfg.minIntervalMinutes)
+        ) {
+          const created = createBackupFromDiskFile(
+            journalFilePath,
+            backupsDir,
+            'auto',
+            backupCfg.maxBackups
+          );
+          backupCreated = created?.fileName ?? null;
+        }
+      }
+
       const payload = {
         ...req.body,
         updatedAt: new Date().toISOString(),
       };
-      const serialized = JSON.stringify(payload, null, 2);
+      // Compact JSON keeps multi-year files small and fast to write
+      const serialized = JSON.stringify(payload);
       if (Buffer.byteLength(serialized, 'utf-8') > MAX_JOURNAL_JSON_BYTES) {
-        res.status(413).json({ error: 'Размер данных журнала превышает 10 МБ.' });
+        res.status(413).json({ error: 'Размер данных журнала превышает 20 МБ.' });
         return;
       }
       const tmpPath = `${journalFilePath}.tmp`;
@@ -122,9 +288,147 @@ export function createEquipmentRouter(rootDir: string): Router {
       fs.renameSync(tmpPath, journalFilePath);
 
       res.setHeader('Cache-Control', 'no-store');
-      res.status(200).json({ ok: true, updatedAt: payload.updatedAt });
+      res.status(200).json({
+        ok: true,
+        updatedAt: payload.updatedAt,
+        backupCreated,
+      });
     } catch {
       res.status(500).json({ error: 'Не удалось сохранить журнал оборудования на диск.' });
+    }
+  });
+
+  // List available JSON backups
+  router.get('/backups', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const backups = listBackupFiles(backupsDir);
+      let currentSizeBytes = 0;
+      if (fs.existsSync(journalFilePath)) {
+        currentSizeBytes = fs.statSync(journalFilePath).size;
+      }
+      res.status(200).json({ backups, currentSizeBytes });
+    } catch {
+      res.status(500).json({ error: 'Не удалось получить список резервных копий.' });
+    }
+  });
+
+  // Create an immediate manual backup
+  router.post('/backups', (req: Request, res: Response) => {
+    if (!isSameOriginOrFetchHeader(req)) {
+      res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+      return;
+    }
+    try {
+      const maxBackupsRaw = Number(req.body?.maxBackups);
+      const maxBackups =
+        Number.isFinite(maxBackupsRaw) && maxBackupsRaw >= 3 && maxBackupsRaw <= 200
+          ? Math.round(maxBackupsRaw)
+          : 30;
+      const reason: BackupReason =
+        req.body?.reason === 'pre-import' ? 'pre-import' : 'manual';
+
+      // If current payload was supplied and disk file doesn't exist yet, persist it first
+      if (!fs.existsSync(journalFilePath) && isValidJournalPayload(req.body?.doc)) {
+        fs.mkdirSync(dataDir, { recursive: true });
+        fs.writeFileSync(journalFilePath, JSON.stringify(req.body.doc), 'utf-8');
+      }
+
+      const created = createBackupFromDiskFile(journalFilePath, backupsDir, reason, maxBackups);
+      if (!created) {
+        res.status(404).json({
+          error: 'Файл журнала на сервере ещё не создан. Сохраните данные, чтобы сделать копию.',
+        });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json({ ok: true, backup: created });
+    } catch {
+      res.status(500).json({ error: 'Не удалось создать резервную копию журнала.' });
+    }
+  });
+
+  // Restore journal from a specific backup (creates a safety pre-restore backup first)
+  router.post('/backups/restore', (req: Request, res: Response) => {
+    if (!isSameOriginOrFetchHeader(req)) {
+      res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+      return;
+    }
+    const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.trim() : '';
+    if (!BACKUP_FILE_RE.test(fileName)) {
+      res.status(400).json({ error: 'Некорректное имя файла резервной копии.' });
+      return;
+    }
+    const sourcePath = path.join(backupsDir, fileName);
+    if (!fs.existsSync(sourcePath)) {
+      res.status(404).json({ error: 'Указанная резервная копия не найдена.' });
+      return;
+    }
+
+    try {
+      const raw = fs.readFileSync(sourcePath, 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (!isValidJournalPayload(parsed)) {
+        res.status(400).json({ error: 'Файл резервной копии повреждён.' });
+        return;
+      }
+
+      // Safety snapshot before restoring
+      if (fs.existsSync(journalFilePath)) {
+        createBackupFromDiskFile(journalFilePath, backupsDir, 'pre-restore', 50);
+      }
+
+      fs.mkdirSync(dataDir, { recursive: true });
+      const tmpPath = `${journalFilePath}.tmp`;
+      fs.writeFileSync(tmpPath, raw, 'utf-8');
+      fs.renameSync(tmpPath, journalFilePath);
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json({ ok: true, data: parsed });
+    } catch {
+      res.status(500).json({ error: 'Не удалось восстановить журнал из резервной копии.' });
+    }
+  });
+
+  // Download a backup JSON file
+  router.get('/backups/:fileName/download', (req: Request, res: Response) => {
+    const fileName = typeof req.params.fileName === 'string' ? req.params.fileName.trim() : '';
+    if (!BACKUP_FILE_RE.test(fileName)) {
+      res.status(400).json({ error: 'Некорректное имя файла резервной копии.' });
+      return;
+    }
+    const sourcePath = path.join(backupsDir, fileName);
+    if (!fs.existsSync(sourcePath)) {
+      res.status(404).json({ error: 'Файл резервной копии не найден.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(sourcePath);
+  });
+
+  // Delete a specific backup file
+  router.delete('/backups/:fileName', (req: Request, res: Response) => {
+    if (!isSameOriginOrFetchHeader(req)) {
+      res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+      return;
+    }
+    const fileName = typeof req.params.fileName === 'string' ? req.params.fileName.trim() : '';
+    if (!BACKUP_FILE_RE.test(fileName)) {
+      res.status(400).json({ error: 'Некорректное имя файла резервной копии.' });
+      return;
+    }
+    const targetPath = path.join(backupsDir, fileName);
+    if (!fs.existsSync(targetPath)) {
+      res.status(404).json({ error: 'Файл резервной копии не найден.' });
+      return;
+    }
+    try {
+      fs.unlinkSync(targetPath);
+      res.status(200).json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Не удалось удалить файл резервной копии.' });
     }
   });
 

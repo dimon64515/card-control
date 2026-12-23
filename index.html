@@ -21,8 +21,26 @@
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Manrope:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('limon_theme_v1');
+          var isDark =
+            saved === 'dark' ||
+            (saved !== 'light' &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches);
+          if (isDark) {
+            document.documentElement.classList.add('dark');
+            document.documentElement.style.colorScheme = 'dark';
+          } else {
+            document.documentElement.style.colorScheme = 'light';
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-[#F8FAFC] text-[#0F172A] antialiased selection:bg-[#FEF08A] selection:text-[#0F172A]">
+  <body class="bg-[#F4F5F7] text-[#121417] dark:bg-[#121417] dark:text-[#F3F5F7] antialiased selection:bg-[#E6C800] selection:text-[#121417]">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

@@ -1,25 +1,38 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRightLeft,
+  Archive,
+  Download,
+  History,
   Plus,
   RefreshCw,
   RotateCcw,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
+  EquipmentBackupItem,
   EquipmentJournalDocument,
   EquipmentSettings,
   PaymentBucketKey,
   ShelfSelectOption,
 } from '../types';
 import { discoverShelfReportsFromServer } from '../shelfRealization';
+import {
+  createManualEquipmentBackup,
+  deleteEquipmentBackup,
+  fetchEquipmentBackups,
+  getEquipmentBackupDownloadUrl,
+  restoreEquipmentBackup,
+} from '../storageClient';
 
 interface EquipmentSettingsViewProps {
   doc: EquipmentJournalDocument;
   shelfConfigured: boolean;
   onUpdateSettings: (next: EquipmentSettings) => void;
-  onResetToSeed: () => void;
+  onRestoreBackupDoc: (restored: EquipmentJournalDocument, fileName: string) => void;
+  onImportExcelFile: (file: File) => void;
   onClearAllEntries: () => void;
   onSyncShiftsToAuditTimesheet?: () => void;
 }
@@ -31,11 +44,38 @@ const BUCKET_META: { key: PaymentBucketKey; label: string; hint: string }[] = [
   { key: 'statement', label: 'Ведомость м³', hint: 'Например: ведомост, договор, безнал, контрагент' },
 ];
 
+const REASON_LABELS: Record<EquipmentBackupItem['reason'], string> = {
+  auto: 'Автобэкап',
+  manual: 'Ручной',
+  'pre-restore': 'Перед откатом',
+  'pre-import': 'Перед импортом',
+};
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} Б`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} КБ`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} МБ`;
+}
+
+function formatBackupDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
 export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
   doc,
   shelfConfigured,
   onUpdateSettings,
-  onResetToSeed,
+  onRestoreBackupDoc,
+  onImportExcelFile,
   onClearAllEntries,
   onSyncShiftsToAuditTimesheet,
 }) => {
@@ -46,6 +86,95 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
   const [isDiscovering, setIsDiscovering] = useState(false);
   const [discoverMsg, setDiscoverMsg] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+
+  // Backups management state
+  const [backups, setBackups] = useState<EquipmentBackupItem[]>([]);
+  const [currentSizeBytes, setCurrentSizeBytes] = useState<number>(0);
+  const [isLoadingBackups, setIsLoadingBackups] = useState(false);
+  const [isCreatingBackup, setIsCreatingBackup] = useState(false);
+  const [restoringFile, setRestoringFile] = useState<string | null>(null);
+  const [confirmRestoreFile, setConfirmRestoreFile] = useState<string | null>(null);
+  const [backupNotice, setBackupNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+
+  const excelInputRef = useRef<HTMLInputElement>(null);
+
+  const loadBackups = useCallback(async () => {
+    setIsLoadingBackups(true);
+    try {
+      const res = await fetchEquipmentBackups();
+      setBackups(res.backups);
+      setCurrentSizeBytes(res.currentSizeBytes);
+    } catch (err) {
+      setBackupNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Не удалось загрузить список бэкапов.',
+      });
+    } finally {
+      setIsLoadingBackups(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadBackups();
+  }, [loadBackups]);
+
+  const handleCreateManualBackup = async () => {
+    setIsCreatingBackup(true);
+    setBackupNotice(null);
+    try {
+      const created = await createManualEquipmentBackup(doc);
+      setBackupNotice({
+        type: 'ok',
+        text: `Создана резервная копия ${created.fileName} (${formatBytes(created.sizeBytes)}).`,
+      });
+      await loadBackups();
+    } catch (err) {
+      setBackupNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Ошибка создания резервной копии.',
+      });
+    } finally {
+      setIsCreatingBackup(false);
+    }
+  };
+
+  const handleConfirmRestore = async (fileName: string) => {
+    setRestoringFile(fileName);
+    setBackupNotice(null);
+    try {
+      const restored = await restoreEquipmentBackup(fileName);
+      setConfirmRestoreFile(null);
+      onRestoreBackupDoc(restored, fileName);
+      setBackupNotice({
+        type: 'ok',
+        text: `Журнал восстановлен из копии ${fileName}. Текущая версия перед откатом сохранена автоматически.`,
+      });
+      await loadBackups();
+    } catch (err) {
+      setBackupNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Ошибка восстановления резервной копии.',
+      });
+    } finally {
+      setRestoringFile(null);
+    }
+  };
+
+  const handleDeleteBackup = async (fileName: string) => {
+    setBackupNotice(null);
+    try {
+      await deleteEquipmentBackup(fileName);
+      setBackups((prev) => prev.filter((b) => b.fileName !== fileName));
+      setBackupNotice({ type: 'ok', text: `Резервная копия ${fileName} удалена.` });
+    } catch (err) {
+      setBackupNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Не удалось удалить копию.',
+      });
+    }
+  };
 
   const handleAddPerson = (role: 'machinists' | 'fillers') => {
     const val = (role === 'machinists' ? newMachinist : newFiller).trim();
@@ -86,20 +215,32 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
 
   return (
     <div className="space-y-4 max-w-5xl">
+      <input
+        ref={excelInputRef}
+        type="file"
+        accept=".xlsm,.xlsx,.xls,.csv"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) onImportExcelFile(f);
+          e.target.value = '';
+        }}
+      />
+
       {/* Formula & Service Sheet Parameters (mirroring лист «Служебный») */}
-      <section className="bg-white border border-[#E2E8F0] rounded-lg p-5 space-y-4">
+      <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-5 space-y-4">
         <div>
-          <h2 className="text-sm font-semibold text-[#0F172A]">
+          <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
             Служебные коэффициенты и формулы (аналог листа «Служебный»)
           </h2>
-          <p className="text-xs text-[#64748B]">
+          <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">
             Изменение коэффициентов мгновенно пересчитывает весь журнал без потери введённых показаний
           </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <label className="space-y-1 text-xs">
-            <span className="font-medium text-[#334155]">
+            <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">
               Коэффициент эл.счётчика (D2)
             </span>
             <input
@@ -113,13 +254,13 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
                   onUpdateSettings({ ...settings, elecMultiplier: v });
                 }
               }}
-              className="w-full px-3 py-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-md font-mono tabular-nums text-xs"
+              className="w-full px-3 py-1.5 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-xs"
             />
-            <span className="text-[11px] text-[#64748B] block">По умолчанию: 200</span>
+            <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] block">По умолчанию: 200</span>
           </label>
 
           <label className="space-y-1 text-xs">
-            <span className="font-medium text-[#334155]">
+            <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">
               Порог светофора расбаланса, м³
             </span>
             <input
@@ -132,15 +273,15 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
                   onUpdateSettings({ ...settings, imbalanceGreenMaxM3: v });
                 }
               }}
-              className="w-full px-3 py-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-md font-mono tabular-nums text-xs"
+              className="w-full px-3 py-1.5 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-xs"
             />
-            <span className="text-[11px] text-[#64748B] block">
+            <span className="text-[11px] text-[#2E8B3C] dark:text-[#46B958] block">
               Зелёный при значении ≤ {settings.imbalanceGreenMaxM3} м³
             </span>
           </label>
 
           <label className="space-y-1 text-xs">
-            <span className="font-medium text-[#334155]">
+            <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">
               Колонка N в строке «сутки»
             </span>
             <select
@@ -151,26 +292,243 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
                   dailyColNMode: e.target.value as EquipmentSettings['dailyColNMode'],
                 })
               }
-              className="w-full px-2.5 py-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-md text-xs"
+              className="w-full px-2.5 py-1.5 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md text-xs"
             >
               <option value="excel_exact">Как в Excel (K_сутки + N_пред)</option>
               <option value="daily_sum">Чистая сумма за сутки (день + ночь)</option>
             </select>
-            <span className="text-[11px] text-[#64748B] block">
+            <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] block">
               Режим 1-в-1 повторяет ваш файл Excel
             </span>
           </label>
         </div>
       </section>
 
-      {/* Shelf Realization Integration Config */}
-      <section className="bg-white border border-[#E2E8F0] rounded-lg p-5 space-y-4">
+      {/* Automatic JSON Backups & Recovery Management */}
+      <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-[#0F172A]">
-              Интеграция реализации с Shelf GasStation
+            <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7] inline-flex items-center gap-2">
+              <Archive className="w-4 h-4 text-[#5B6470] dark:text-[#A7B0BA]" />
+              Резервные копии журнала (автобэкапы JSON)
             </h2>
-            <p className="text-xs text-[#64748B]">
+            <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA] mt-0.5">
+              Журнал хранится на сервере в <span className="font-mono">data/equipment-journal.json</span>{' '}
+              ({currentSizeBytes > 0 ? formatBytes(currentSizeBytes) : 'ещё не записан'}, лимит 20 МБ).
+              Копии складываются в <span className="font-mono">data/equipment-backups/</span>.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={isLoadingBackups}
+              onClick={() => void loadBackups()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#23282F] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md hover:bg-[#ECEFF2] dark:hover:bg-[#2B313A] disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoadingBackups ? 'animate-spin' : ''}`} />
+              Обновить
+            </button>
+            <button
+              type="button"
+              disabled={isCreatingBackup}
+              onClick={() => void handleCreateManualBackup()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md disabled:opacity-50 whitespace-nowrap"
+            >
+              <History className="w-3.5 h-3.5" />
+              {isCreatingBackup ? 'Создание...' : 'Создать бэкап сейчас'}
+            </button>
+          </div>
+        </div>
+
+        {/* Auto-backup settings */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-3.5">
+          <label className="flex items-center gap-2.5 text-xs cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={settings.backupConfig.enabled}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  backupConfig: {
+                    ...settings.backupConfig,
+                    enabled: e.target.checked,
+                  },
+                })
+              }
+              className="w-4 h-4 rounded border-[#BFC7D1] dark:border-[#3A414B] accent-[#2E8B3C] dark:accent-[#E6C800]"
+            />
+            <span>
+              <span className="font-semibold text-[#121417] dark:text-[#F3F5F7] block">Автобэкап при сохранении</span>
+              <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
+                Создавать копию перед перезаписью
+              </span>
+            </span>
+          </label>
+
+          <label className="space-y-1 text-xs">
+            <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">Частота автобэкапа</span>
+            <select
+              value={settings.backupConfig.minIntervalMinutes}
+              disabled={!settings.backupConfig.enabled}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  backupConfig: {
+                    ...settings.backupConfig,
+                    minIntervalMinutes: Number(e.target.value),
+                  },
+                })
+              }
+              className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md text-xs disabled:opacity-50"
+            >
+              <option value={0}>При каждом сохранении</option>
+              <option value={15}>Не чаще 1 раза в 15 минут</option>
+              <option value={30}>Не чаще 1 раза в 30 минут</option>
+              <option value={60}>Не чаще 1 раза в час</option>
+              <option value={1440}>Не чаще 1 раза в сутки</option>
+            </select>
+          </label>
+
+          <label className="space-y-1 text-xs">
+            <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">Хранить последних копий</span>
+            <select
+              value={settings.backupConfig.maxBackups}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  backupConfig: {
+                    ...settings.backupConfig,
+                    maxBackups: Number(e.target.value),
+                  },
+                })
+              }
+              className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md text-xs font-mono tabular-nums"
+            >
+              <option value={10}>10 копий</option>
+              <option value={20}>20 копий</option>
+              <option value={30}>30 копий</option>
+              <option value={50}>50 копий</option>
+              <option value={100}>100 копий</option>
+            </select>
+          </label>
+        </div>
+
+        {backupNotice && (
+          <div
+            className={`text-xs rounded-md px-3 py-2 border ${
+              backupNotice.type === 'err'
+                ? 'bg-[#FEF2F2] dark:bg-[#2A1519] border-[#DC2626]/60 dark:border-[#F87171]/50 text-[#DC2626] dark:text-[#FCA5A5]'
+                : 'bg-[#EDF7EF] dark:bg-[#16291A] border-[#2E8B3C]/60 dark:border-[#46B958]/50 text-[#2E8B3C] dark:text-[#46B958]'
+            }`}
+          >
+            {backupNotice.text}
+          </div>
+        )}
+
+        {/* Backups Table */}
+        {backups.length === 0 ? (
+          <div className="border border-dashed border-[#BFC7D1] dark:border-[#3A414B] rounded-lg p-5 text-center text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+            Резервных копий пока нет. Они появятся автоматически при изменении журнала или по кнопке «Создать бэкап сейчас».
+          </div>
+        ) : (
+          <div className="border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-x-auto max-h-64 overflow-y-auto">
+            <table className="w-full text-xs border-collapse">
+              <thead className="sticky top-0 bg-[#ECEFF2] dark:bg-[#23282F] border-b border-[#D4DAE1] dark:border-[#3A414B] text-[#5B6470] dark:text-[#A7B0BA]">
+                <tr>
+                  <th className="px-3 py-2 text-left font-semibold">Дата и время</th>
+                  <th className="px-3 py-2 text-left font-semibold">Тип</th>
+                  <th className="px-3 py-2 text-right font-semibold">Смен</th>
+                  <th className="px-3 py-2 text-right font-semibold">Размер</th>
+                  <th className="px-3 py-2 text-right font-semibold">Действия</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#D4DAE1] dark:divide-[#2B313A]">
+                {backups.map((b) => {
+                  const isConfirming = confirmRestoreFile === b.fileName;
+                  const isRestoring = restoringFile === b.fileName;
+                  return (
+                    <tr key={b.fileName} className="hover:bg-[#F4F5F7] dark:hover:bg-[#23282F]">
+                      <td className="px-3 py-2 font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap">
+                        {formatBackupDate(b.createdAt)}
+                      </td>
+                      <td className="px-3 py-2 text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap">
+                        {REASON_LABELS[b.reason] || b.reason}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
+                        {b.shiftCount !== null ? b.shiftCount : '—'}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap">
+                        {formatBytes(b.sizeBytes)}
+                      </td>
+                      <td className="px-3 py-2 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <a
+                            href={getEquipmentBackupDownloadUrl(b.fileName)}
+                            download={b.fileName}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#121417] dark:text-[#F3F5F7] bg-white dark:bg-[#1B1F24] border border-[#BFC7D1] dark:border-[#3A414B] rounded hover:bg-[#ECEFF2] dark:hover:bg-[#2B313A]"
+                            title="Скачать JSON-копию на ПК"
+                          >
+                            <Download className="w-3 h-3" />
+                            JSON
+                          </a>
+
+                          {isConfirming ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isRestoring}
+                                onClick={() => void handleConfirmRestore(b.fileName)}
+                                className="px-2 py-1 text-[11px] font-semibold bg-[#E6C800] text-[#121417] rounded hover:bg-[#F2D829] disabled:opacity-50"
+                              >
+                                {isRestoring ? 'Откат...' : 'Подтвердить'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRestoreFile(null)}
+                                className="px-2 py-1 text-[11px] text-[#5B6470] dark:text-[#A7B0BA] bg-white dark:bg-[#1B1F24] border border-[#BFC7D1] dark:border-[#3A414B] rounded"
+                              >
+                                Отмена
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRestoreFile(b.fileName)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#121417] dark:text-[#E6C800] bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800]/60 dark:border-[#E6C800]/40 rounded hover:bg-[#E6C800] hover:text-[#121417] transition-colors"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              Восстановить
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteBackup(b.fileName)}
+                            className="p-1 text-[#7A8491] dark:text-[#7B8591] hover:text-[#DC2626] dark:hover:text-[#F87171] rounded"
+                            title="Удалить копию"
+                            aria-label={`Удалить копию ${b.fileName}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Shelf Realization Integration Config */}
+      <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
+              Автоматическая интеграция реализации с Shelf GasStation
+            </h2>
+            <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">
               Настройка отчёта реализации и правил распределения видов оплаты по 4 столбцам журнала
             </p>
           </div>
@@ -178,7 +536,7 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
             type="button"
             disabled={!shelfConfigured || isDiscovering}
             onClick={() => void handleDiscoverShelf()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-[#F8FAFC] border border-[#CBD5E1] rounded-md hover:bg-[#F1F5F9] disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#23282F] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md hover:bg-[#ECEFF2] dark:hover:bg-[#2B313A] disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isDiscovering ? 'animate-spin' : ''}`} />
             Определить отчёты Shelf
@@ -186,14 +544,14 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
         </div>
 
         {discoverMsg && (
-          <div className="text-xs text-[#334155] bg-[#F8FAFC] border border-[#E2E8F0] rounded-md px-3 py-2">
+          <div className="text-xs text-[#121417] dark:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md px-3 py-2">
             {discoverMsg}
           </div>
         )}
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <label className="space-y-1 text-xs sm:col-span-1">
-            <span className="font-medium text-[#334155]">Код отчёта реализации</span>
+            <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">Код отчёта реализации</span>
             {discoveredReports.length > 0 ? (
               <select
                 value={settings.shelfConfig.reportCode}
@@ -208,7 +566,7 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
                     },
                   });
                 }}
-                className="w-full px-2.5 py-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-md text-xs"
+                className="w-full px-2.5 py-1.5 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md text-xs"
               >
                 {discoveredReports.map((r) => (
                   <option key={r.value} value={r.value}>
@@ -229,13 +587,13 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
                     },
                   })
                 }
-                className="w-full px-3 py-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-md font-mono text-xs"
+                className="w-full px-3 py-1.5 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono text-xs"
               />
             )}
           </label>
 
           <label className="space-y-1 text-xs">
-            <span className="font-medium text-[#334155]">Начало дневной смены</span>
+            <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">Начало дневной смены</span>
             <input
               type="time"
               value={settings.shelfConfig.dayStartTime}
@@ -245,12 +603,12 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
                   shelfConfig: { ...settings.shelfConfig, dayStartTime: e.target.value },
                 })
               }
-              className="w-full px-3 py-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-md font-mono text-xs"
+              className="w-full px-3 py-1.5 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-xs"
             />
           </label>
 
           <label className="space-y-1 text-xs">
-            <span className="font-medium text-[#334155]">Начало ночной смены</span>
+            <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">Начало ночной смены</span>
             <input
               type="time"
               value={settings.shelfConfig.nightStartTime}
@@ -260,7 +618,7 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
                   shelfConfig: { ...settings.shelfConfig, nightStartTime: e.target.value },
                 })
               }
-              className="w-full px-3 py-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-md font-mono text-xs"
+              className="w-full px-3 py-1.5 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-xs"
             />
           </label>
         </div>
@@ -268,7 +626,7 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
           {BUCKET_META.map((b) => (
             <label key={b.key} className="space-y-1 text-xs">
-              <span className="font-medium text-[#334155]">{b.label}</span>
+              <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">{b.label}</span>
               <input
                 type="text"
                 value={settings.shelfConfig.paymentMapping[b.key].join(', ')}
@@ -288,9 +646,9 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
                     },
                   });
                 }}
-                className="w-full px-3 py-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-md text-xs"
+                className="w-full px-3 py-1.5 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md text-xs"
               />
-              <span className="text-[11px] text-[#64748B] block">{b.hint}</span>
+              <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] block">{b.hint}</span>
             </label>
           ))}
         </div>
@@ -298,8 +656,8 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
 
       {/* Personnel Directories */}
       <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="bg-white border border-[#E2E8F0] rounded-lg p-5 space-y-3">
-          <h3 className="text-xs font-semibold text-[#0F172A]">Справочник машинистов</h3>
+        <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-5 space-y-3">
+          <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">Справочник машинистов</h3>
           <div className="flex gap-2">
             <input
               type="text"
@@ -307,25 +665,25 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
               onChange={(e) => setNewMachinist(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleAddPerson('machinists')}
               placeholder="Фамилия И.О."
-              className="flex-1 px-3 py-1.5 text-xs bg-[#F8FAFC] border border-[#CBD5E1] rounded-md"
+              className="flex-1 px-3 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] placeholder:text-[#7A8491] dark:placeholder:text-[#7B8591] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md"
             />
             <button
               type="button"
               onClick={() => handleAddPerson('machinists')}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-[#0F172A] rounded-md hover:bg-[#1E293B]"
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md"
             >
               <Plus className="w-3.5 h-3.5" />
               Добавить
             </button>
           </div>
-          <div className="divide-y divide-[#F1F5F9] border border-[#E2E8F0] rounded-md">
+          <div className="divide-y divide-[#D4DAE1] dark:divide-[#2B313A] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md">
             {settings.machinists.map((name) => (
               <div key={name} className="px-3 py-1.5 flex items-center justify-between text-xs">
-                <span className="text-[#0F172A]">{name}</span>
+                <span className="text-[#121417] dark:text-[#F3F5F7]">{name}</span>
                 <button
                   type="button"
                   onClick={() => handleRemovePerson('machinists', name)}
-                  className="text-[#94A3B8] hover:text-[#DC2626] p-0.5"
+                  className="text-[#7A8491] dark:text-[#7B8591] hover:text-[#DC2626] dark:hover:text-[#F87171] p-0.5"
                   aria-label={`Удалить ${name}`}
                 >
                   <X className="w-3.5 h-3.5" />
@@ -335,8 +693,8 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
           </div>
         </div>
 
-        <div className="bg-white border border-[#E2E8F0] rounded-lg p-5 space-y-3">
-          <h3 className="text-xs font-semibold text-[#0F172A]">Справочник наполнителей</h3>
+        <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-5 space-y-3">
+          <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">Справочник наполнителей</h3>
           <div className="flex gap-2">
             <input
               type="text"
@@ -344,25 +702,25 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
               onChange={(e) => setNewFiller(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleAddPerson('fillers')}
               placeholder="Фамилия И.О."
-              className="flex-1 px-3 py-1.5 text-xs bg-[#F8FAFC] border border-[#CBD5E1] rounded-md"
+              className="flex-1 px-3 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] placeholder:text-[#7A8491] dark:placeholder:text-[#7B8591] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md"
             />
             <button
               type="button"
               onClick={() => handleAddPerson('fillers')}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-[#0F172A] rounded-md hover:bg-[#1E293B]"
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md"
             >
               <Plus className="w-3.5 h-3.5" />
               Добавить
             </button>
           </div>
-          <div className="divide-y divide-[#F1F5F9] border border-[#E2E8F0] rounded-md">
+          <div className="divide-y divide-[#D4DAE1] dark:divide-[#2B313A] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md">
             {settings.fillers.map((name) => (
               <div key={name} className="px-3 py-1.5 flex items-center justify-between text-xs">
-                <span className="text-[#0F172A]">{name}</span>
+                <span className="text-[#121417] dark:text-[#F3F5F7]">{name}</span>
                 <button
                   type="button"
                   onClick={() => handleRemovePerson('fillers', name)}
-                  className="text-[#94A3B8] hover:text-[#DC2626] p-0.5"
+                  className="text-[#7A8491] dark:text-[#7B8591] hover:text-[#DC2626] dark:hover:text-[#F87171] p-0.5"
                   aria-label={`Удалить ${name}`}
                 >
                   <X className="w-3.5 h-3.5" />
@@ -373,43 +731,43 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
         </div>
       </section>
 
-      {/* Cross-Module Link & Maintenance */}
-      <section className="bg-white border border-[#E2E8F0] rounded-lg p-5 flex flex-wrap items-center justify-between gap-3">
+      {/* Cross-Module Link, Excel Migration Import & Maintenance */}
+      <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-5 flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
-          <h3 className="text-xs font-semibold text-[#0F172A]">
-            Обслуживание журнала и связь с модулем «Контроль карт»
+          <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
+            Импорт исторических данных Excel и обслуживание журнала
           </h3>
-          <p className="text-[11px] text-[#64748B]">
-            Текущих смен в журнале: <strong className="font-mono">{doc.entries.length}</strong>
+          <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
+            Текущих смен в журнале: <strong className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">{doc.entries.length}</strong> · Перед импортом Excel автоматически создаётся резервная копия.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => excelInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md whitespace-nowrap"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            Импорт из Excel / CSV (.xlsm, .xlsx, .csv)
+          </button>
+
           {onSyncShiftsToAuditTimesheet && (
             <button
               type="button"
               onClick={onSyncShiftsToAuditTimesheet}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0F172A] bg-[#FEF9C3] border border-[#CA8A04]/40 rounded-md hover:bg-[#FEF08A]"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#2E8B3C] dark:text-[#46B958] bg-[#EDF7EF] dark:bg-[#16291A] border border-[#2E8B3C]/40 dark:border-[#46B958]/40 rounded-md hover:bg-[#2E8B3C] hover:text-white dark:hover:bg-[#2E8B3C] dark:hover:text-white transition-colors whitespace-nowrap"
             >
-              <ArrowRightLeft className="w-3.5 h-3.5 text-[#A16207]" />
+              <ArrowRightLeft className="w-3.5 h-3.5" />
               Передать смены в табель карт
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={onResetToSeed}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#475569] bg-[#F8FAFC] border border-[#CBD5E1] rounded-md hover:bg-[#F1F5F9]"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Восстановить эталон 27.10–03.11
-          </button>
 
           {!confirmClear ? (
             <button
               type="button"
               onClick={() => setConfirmClear(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#DC2626] bg-white border border-[#FCA5A5] rounded-md hover:bg-[#FEF2F2]"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#DC2626] dark:text-[#F87171] bg-white dark:bg-[#1B1F24] border border-[#DC2626]/40 dark:border-[#F87171]/50 rounded-md hover:bg-[#FEF2F2] dark:hover:bg-[#2A1519] whitespace-nowrap"
             >
               <Trash2 className="w-3.5 h-3.5" />
               Очистить журнал
@@ -429,7 +787,7 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setConfirmClear(false)}
-                className="px-2.5 py-1.5 text-xs text-[#475569] bg-[#F8FAFC] border border-[#CBD5E1] rounded-md"
+                className="px-2.5 py-1.5 text-xs text-[#5B6470] dark:text-[#A7B0BA] bg-[#F4F5F7] dark:bg-[#23282F] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md"
               >
                 Отмена
               </button>
