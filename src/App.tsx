@@ -1,12 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BarChart3,
+  Clock,
   CreditCard,
   FileSpreadsheet,
+  Gauge,
+  Layers,
   LayoutDashboard,
   ListChecks,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   RefreshCw,
+  Scale,
+  Settings2,
   SlidersHorizontal,
+  Table2,
   Upload,
   Users,
   X,
@@ -24,7 +33,7 @@ import {
   TimesheetState,
 } from './types/audit';
 import { parseShelfCsvArrayBuffer } from './lib/csvParser';
-import { parseTimesheetFile } from './lib/xlsmParser';
+import { buildShiftIntervalMs, parseTimesheetFile } from './lib/xlsmParser';
 import { runAuditAnalysis } from './lib/auditEngine';
 import {
   fetchLocalTimesheetFromServer,
@@ -46,7 +55,7 @@ import {
   saveStoredReports,
   saveStoredTimesheet,
 } from './lib/storage';
-import { formatDateFromUtcMs, formatInt } from './lib/formatters';
+import { formatDateFromUtcMs, formatInt, isoToRuDate, parseTimeToMinutes } from './lib/formatters';
 import { OverviewView } from './components/OverviewView';
 import { FillersView } from './components/FillersView';
 import { CardsView } from './components/CardsView';
@@ -54,6 +63,9 @@ import { ReceiptsView } from './components/ReceiptsView';
 import { FilesTimesheetView } from './components/FilesTimesheetView';
 import { RulesWhitelistView } from './components/RulesWhitelistView';
 import { InspectorDrawer } from './components/InspectorDrawer';
+import { EquipmentModule } from './modules/equipment/EquipmentModule';
+import { EquipmentShiftEntry, EquipmentSubView } from './modules/equipment/types';
+import { shiftKindLabel } from './modules/equipment/formulaEngine';
 
 const PRELOADED_CSV_URL = '/assets/aistudio/ReportDocumentDiscard-20261222094403_f6de4f8f.csv';
 const PRELOADED_CSV_NAME = 'ReportDocumentDiscard-20261222094403.csv';
@@ -67,6 +79,18 @@ const VIEW_TITLES: Record<ActiveView, string> = {
   rules: 'Правила и белый список',
 };
 
+const SIDEBAR_COLLAPSED_KEY = 'limon_sidebar_collapsed_v1';
+const SIDEBAR_HOVER_EXPAND_DELAY_MS = 1050;
+
+const EQUIPMENT_VIEW_TITLES: Record<EquipmentSubView, string> = {
+  journal: 'Журнал показателей (Excel)',
+  moto: 'Сводная «Моточасы»',
+  balance: 'Сводная «Баланс газа»',
+  kso: 'Сводная «КСО»',
+  analytics: 'Сводка и графики',
+  settings: 'Служебные параметры',
+};
+
 export default function App() {
   const [reports, setReports] = useState<ReportDataset[]>(() => loadStoredReports());
   const [activeReportId, setActiveReportId] = useState<string | null>(() => loadActiveReportId());
@@ -76,9 +100,25 @@ export default function App() {
   );
   const [rules, setRules] = useState<AuditRules>(() => loadAuditRules());
 
+  const [activeModule, setActiveModule] = useState<'audit' | 'equipment'>('audit');
+  const [equipmentSubView, setEquipmentSubView] = useState<EquipmentSubView>('journal');
+  const [equipmentMeta, setEquipmentMeta] = useState<{
+    shiftCount: number;
+    elecMultiplier: number;
+    saveState: 'idle' | 'saving' | 'saved_server' | 'saved_browser';
+  }>({ shiftCount: 0, elecMultiplier: 200, saveState: 'idle' });
+
   const [activeView, setActiveView] = useState<ActiveView>('overview');
   const [inspectorTarget, setInspectorTarget] = useState<InspectorTarget>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [sidebarHoverExpanded, setSidebarHoverExpanded] = useState(false);
 
   const [isInitializing, setIsInitializing] = useState(reports.length === 0);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -94,6 +134,7 @@ export default function App() {
   const quickXlsmInputRef = useRef<HTMLInputElement>(null);
   const syncInFlightRef = useRef(false);
   const lastShiftSlotRef = useRef<string | null>(null);
+  const sidebarHoverTimerRef = useRef<number | null>(null);
   const rulesRef = useRef(rules);
   rulesRef.current = rules;
   const shelfSyncRef = useRef(shelfSync);
@@ -508,18 +549,155 @@ export default function App() {
     { id: 'rules', label: 'Правила и белый список', icon: SlidersHorizontal },
   ];
 
+  const handleExportEquipmentShiftsToTimesheet = useCallback(
+    (entries: EquipmentShiftEntry[]) => {
+      const dayStartMin = parseTimeToMinutes(rules.dayStartTime, 8 * 60);
+      const nightStartMin = parseTimeToMinutes(rules.nightStartTime, 20 * 60);
+      const converted: ShiftRecord[] = [];
+      let dayCount = 0;
+      let nightCount = 0;
+      let customCount = 0;
+
+      for (const e of entries) {
+        if (!e.filler.trim()) continue;
+        const parts = e.isoDate.split('-').map(Number);
+        if (parts.length !== 3) continue;
+        const shiftRaw = shiftKindLabel(e.shiftKind);
+        const interval = buildShiftIntervalMs(
+          parts[0],
+          parts[1],
+          parts[2],
+          shiftRaw,
+          dayStartMin,
+          nightStartMin
+        );
+        if (!interval) continue;
+        if (interval.shiftType === 'day') dayCount++;
+        else if (interval.shiftType === 'night') nightCount++;
+        else customCount++;
+
+        converted.push({
+          id: `eq_${e.id}`,
+          dateStr: isoToRuDate(e.isoDate),
+          isoDate: e.isoDate,
+          shiftRaw,
+          shiftType: interval.shiftType,
+          startMs: interval.startMs,
+          endMs: interval.endMs,
+          priority: interval.priority,
+          fillerName: e.filler.trim(),
+          machinistName: e.machinist.trim(),
+          source: 'manual',
+        });
+      }
+
+      if (converted.length === 0) return;
+      converted.sort((a, b) => a.startMs - b.startMs || b.priority - a.priority);
+
+      const nextTimesheet: TimesheetState = {
+        fileName: 'Журнал показателей (модуль оборудования)',
+        importedAt: new Date().toISOString(),
+        sheetName: 'Журнал показателей',
+        availableSheets: ['Журнал показателей'],
+        totalRowsScanned: entries.length,
+        dayShiftsCount: dayCount,
+        nightShiftsCount: nightCount,
+        customShiftsCount: customCount,
+        skippedRowsCount: entries.length - converted.length,
+        dateRangeStart: converted[0].dateStr,
+        dateRangeEnd: converted[converted.length - 1].dateStr,
+        shifts: converted,
+      };
+      setTimesheet(nextTimesheet);
+      saveStoredTimesheet(nextTimesheet);
+    },
+    [rules.dayStartTime, rules.nightStartTime]
+  );
+
+  const equipmentNavItems: {
+    id: EquipmentSubView;
+    label: string;
+    icon: typeof Table2;
+    count?: number;
+  }[] = [
+    {
+      id: 'journal',
+      label: 'Журнал (Excel)',
+      icon: Table2,
+      count: equipmentMeta.shiftCount || undefined,
+    },
+    { id: 'moto', label: 'Моточасы', icon: Clock },
+    { id: 'balance', label: 'Баланс газа', icon: Scale },
+    { id: 'kso', label: 'КСО', icon: Layers },
+    { id: 'analytics', label: 'Сводка и графики', icon: BarChart3 },
+    { id: 'settings', label: 'Служебные параметры', icon: Settings2 },
+  ];
+
+  const clearSidebarHoverTimer = useCallback(() => {
+    if (sidebarHoverTimerRef.current !== null) {
+      window.clearTimeout(sidebarHoverTimerRef.current);
+      sidebarHoverTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => clearSidebarHoverTimer();
+  }, [clearSidebarHoverTimer]);
+
+  const setCollapsedPersist = useCallback(
+    (collapsed: boolean) => {
+      clearSidebarHoverTimer();
+      setSidebarHoverExpanded(false);
+      setSidebarCollapsed(collapsed);
+      try {
+        window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [clearSidebarHoverTimer]
+  );
+
+  const handleSidebarMouseEnter = useCallback(() => {
+    if (!sidebarCollapsed || sidebarHoverExpanded) return;
+    clearSidebarHoverTimer();
+    sidebarHoverTimerRef.current = window.setTimeout(() => {
+      setSidebarHoverExpanded(true);
+      sidebarHoverTimerRef.current = null;
+    }, SIDEBAR_HOVER_EXPAND_DELAY_MS);
+  }, [sidebarCollapsed, sidebarHoverExpanded, clearSidebarHoverTimer]);
+
+  const handleSidebarMouseLeave = useCallback(() => {
+    clearSidebarHoverTimer();
+    if (sidebarHoverExpanded) {
+      setSidebarHoverExpanded(false);
+    }
+  }, [clearSidebarHoverTimer, sidebarHoverExpanded]);
+
   const handleNavClick = (id: ActiveView) => {
+    setActiveModule('audit');
     setActiveView(id);
     setMobileNavOpen(false);
   };
 
-  const sidebarContent = (
+  const handleEquipmentNavClick = (id: EquipmentSubView) => {
+    setActiveModule('equipment');
+    setEquipmentSubView(id);
+    setMobileNavOpen(false);
+  };
+
+  const renderSidebarContent = (isCompact: boolean, isMobile = false) => (
     <div className="flex flex-col h-full bg-white border-r border-[#E2E8F0]">
-      {/* Brand Wordmark */}
-      <div className="h-14 px-5 border-b border-[#E2E8F0] flex items-center justify-between shrink-0">
+      {/* Brand Wordmark + Collapse/Expand Toggle */}
+      <div
+        className={`h-14 border-b border-[#E2E8F0] flex items-center shrink-0 ${
+          isCompact ? 'justify-center px-2' : 'justify-between px-4'
+        }`}
+      >
         <button
           type="button"
           onClick={() => handleNavClick('overview')}
+          title="АГНКС «Лимон»"
           className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0"
         >
           <svg
@@ -537,85 +715,313 @@ export default function App() {
             />
             <path d="M9.5 16.5L15 11" stroke="#0F172A" strokeWidth="1.4" strokeLinecap="round" />
           </svg>
-          <span className="text-[15px] font-bold tracking-tight text-[#0F172A]">
-            АГНКС «Лимон»
-          </span>
+          {!isCompact && (
+            <span className="text-[15px] font-bold tracking-tight text-[#0F172A]">
+              АГНКС «Лимон»
+            </span>
+          )}
         </button>
-        <button
-          type="button"
-          onClick={() => setMobileNavOpen(false)}
-          className="lg:hidden p-1 text-[#64748B] hover:text-[#0F172A]"
-          aria-label="Закрыть меню"
-        >
-          <X className="w-5 h-5" />
-        </button>
+
+        {isMobile ? (
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(false)}
+            className="p-1 text-[#64748B] hover:text-[#0F172A]"
+            aria-label="Закрыть меню"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        ) : !isCompact ? (
+          <button
+            type="button"
+            onClick={() => setCollapsedPersist(!sidebarCollapsed)}
+            title={sidebarCollapsed ? 'Закрепить панель развёрнутой' : 'Свернуть панель влево'}
+            aria-label={sidebarCollapsed ? 'Развернуть панель' : 'Свернуть панель'}
+            className="p-1.5 rounded-md text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9] transition-colors shrink-0"
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="w-4 h-4" />
+            ) : (
+              <PanelLeftClose className="w-4 h-4" />
+            )}
+          </button>
+        ) : null}
+      </div>
+
+      {/* Explicit Expand Button in Collapsed Icon Strip */}
+      {isCompact && !isMobile && (
+        <div className="px-2 pt-2.5 pb-1.5 border-b border-[#E2E8F0] flex justify-center shrink-0">
+          <button
+            type="button"
+            onClick={() => setCollapsedPersist(false)}
+            title="Развернуть левую панель"
+            aria-label="Развернуть левую панель"
+            className="w-9 h-9 inline-flex items-center justify-center rounded-md bg-[#F8FAFC] border border-[#E2E8F0] text-[#334155] hover:bg-[#0F172A] hover:text-white hover:border-[#0F172A] transition-colors"
+          >
+            <PanelLeftOpen className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Top-Level Module Switcher */}
+      <div
+        className={`border-b border-[#E2E8F0] shrink-0 ${
+          isCompact ? 'px-2 py-2' : 'px-3 pt-3 pb-2'
+        }`}
+      >
+        {isCompact ? (
+          <div className="flex flex-col items-center gap-1 p-1 bg-[#F1F5F9] rounded-lg">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveModule('audit');
+                setMobileNavOpen(false);
+              }}
+              title="Контроль дисконтных карт"
+              aria-label="Контроль дисконтных карт"
+              className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
+                activeModule === 'audit'
+                  ? 'bg-white text-[#0F172A] shadow-xs'
+                  : 'text-[#64748B] hover:text-[#0F172A]'
+              }`}
+            >
+              <CreditCard className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveModule('equipment');
+                setMobileNavOpen(false);
+              }}
+              title="Показатели оборудования"
+              aria-label="Показатели оборудования"
+              className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
+                activeModule === 'equipment'
+                  ? 'bg-white text-[#0F172A] shadow-xs'
+                  : 'text-[#64748B] hover:text-[#0F172A]'
+              }`}
+            >
+              <Gauge className="w-4 h-4" />
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-1 p-1 bg-[#F1F5F9] rounded-lg">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveModule('audit');
+                setMobileNavOpen(false);
+              }}
+              className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                activeModule === 'audit'
+                  ? 'bg-white text-[#0F172A] shadow-xs'
+                  : 'text-[#64748B] hover:text-[#0F172A]'
+              }`}
+            >
+              <CreditCard className="w-3.5 h-3.5 shrink-0" />
+              Карты
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveModule('equipment');
+                setMobileNavOpen(false);
+              }}
+              className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                activeModule === 'equipment'
+                  ? 'bg-white text-[#0F172A] shadow-xs'
+                  : 'text-[#64748B] hover:text-[#0F172A]'
+              }`}
+            >
+              <Gauge className="w-3.5 h-3.5 shrink-0" />
+              Оборудование
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Primary Navigation */}
-      <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeView === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => handleNavClick(item.id)}
-              className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                isActive
-                  ? 'bg-[#0F172A] text-white'
-                  : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]'
-              }`}
-            >
-              <span className="inline-flex items-center gap-2.5 truncate">
-                <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#FACC15]' : 'text-[#64748B]'}`} />
-                <span className="truncate">{item.label}</span>
-              </span>
-              {item.count !== undefined && (
-                <span
-                  className={`font-mono tabular-nums text-[11px] shrink-0 ${
+      <nav
+        className={`flex-1 overflow-y-auto ${
+          isCompact ? 'px-2 py-3 space-y-1.5 flex flex-col items-center' : 'px-3 py-4 space-y-1'
+        }`}
+      >
+        {activeModule === 'audit'
+          ? navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeView === item.id;
+              if (isCompact) {
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleNavClick(item.id)}
+                    title={item.label}
+                    aria-label={item.label}
+                    className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors shrink-0 ${
+                      isActive
+                        ? 'bg-[#0F172A] text-white'
+                        : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#FACC15]' : 'text-[#64748B]'}`}
+                    />
+                  </button>
+                );
+              }
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleNavClick(item.id)}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                     isActive
-                      ? 'text-[#CBD5E1]'
-                      : item.id === 'cards' && item.count > 0
-                        ? 'text-[#DC2626] font-semibold'
-                        : 'text-[#94A3B8]'
+                      ? 'bg-[#0F172A] text-white'
+                      : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]'
                   }`}
                 >
-                  {formatInt(item.count)}
-                </span>
-              )}
-            </button>
-          );
-        })}
+                  <span className="inline-flex items-center gap-2.5 truncate">
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#FACC15]' : 'text-[#64748B]'}`}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.count !== undefined && (
+                    <span
+                      className={`font-mono tabular-nums text-[11px] shrink-0 ${
+                        isActive
+                          ? 'text-[#CBD5E1]'
+                          : item.id === 'cards' && item.count > 0
+                            ? 'text-[#DC2626] font-semibold'
+                            : 'text-[#94A3B8]'
+                      }`}
+                    >
+                      {formatInt(item.count)}
+                    </span>
+                  )}
+                </button>
+              );
+            })
+          : equipmentNavItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = equipmentSubView === item.id;
+              if (isCompact) {
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleEquipmentNavClick(item.id)}
+                    title={item.label}
+                    aria-label={item.label}
+                    className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors shrink-0 ${
+                      isActive
+                        ? 'bg-[#0F172A] text-white'
+                        : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#FACC15]' : 'text-[#64748B]'}`}
+                    />
+                  </button>
+                );
+              }
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleEquipmentNavClick(item.id)}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    isActive
+                      ? 'bg-[#0F172A] text-white'
+                      : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2.5 truncate">
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#FACC15]' : 'text-[#64748B]'}`}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.count !== undefined && (
+                    <span
+                      className={`font-mono tabular-nums text-[11px] shrink-0 ${
+                        isActive ? 'text-[#CBD5E1]' : 'text-[#94A3B8]'
+                      }`}
+                    >
+                      {formatInt(item.count)}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
       </nav>
 
-      {/* Quiet Loaded Data Context */}
-      <div className="p-4 border-t border-[#E2E8F0] text-[11px] text-[#64748B] space-y-1.5 shrink-0">
-        <div className="flex items-center justify-between gap-2">
-          <span>Shelf:</span>
-          <span
-            className={`font-medium truncate max-w-[130px] ${
-              shelfStatus?.configured ? 'text-[#16A34A]' : 'text-[#64748B]'
-            }`}
-          >
-            {shelfStatus?.configured ? 'Подключён' : 'Ручной CSV'}
-          </span>
-        </div>
-        <div className="flex items-center justify-between gap-2">
-          <span>Табель XLSM:</span>
-          <span className={`font-medium truncate max-w-[130px] ${timesheet ? 'text-[#16A34A]' : 'text-[#D97706]'}`}>
-            {timesheet ? `${timesheet.shifts.length} смен` : 'Не загружен'}
-          </span>
-        </div>
-        <div className="flex items-center justify-between gap-2">
-          <span>Смены:</span>
-          <span className="font-mono tabular-nums text-[#0F172A]">
-            {rules.dayStartTime} / {rules.nightStartTime}
-          </span>
-        </div>
-      </div>
+      {/* Quiet Loaded Data Context (hidden in collapsed icon-only rail) */}
+      {!isCompact &&
+        (activeModule === 'audit' ? (
+          <div className="p-4 border-t border-[#E2E8F0] text-[11px] text-[#64748B] space-y-1.5 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <span>Shelf:</span>
+              <span
+                className={`font-medium truncate max-w-[130px] ${
+                  shelfStatus?.configured ? 'text-[#16A34A]' : 'text-[#64748B]'
+                }`}
+              >
+                {shelfStatus?.configured ? 'Подключён' : 'Ручной CSV'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span>Табель XLSM:</span>
+              <span
+                className={`font-medium truncate max-w-[130px] ${
+                  timesheet ? 'text-[#16A34A]' : 'text-[#D97706]'
+                }`}
+              >
+                {timesheet ? `${timesheet.shifts.length} смен` : 'Не загружен'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span>Смены:</span>
+              <span className="font-mono tabular-nums text-[#0F172A]">
+                {rules.dayStartTime} / {rules.nightStartTime}
+              </span>
+            </div>
+          </div>
+        ) : (
+          <div className="p-4 border-t border-[#E2E8F0] text-[11px] text-[#64748B] space-y-1.5 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <span>Сохранение:</span>
+              <span className="font-medium text-[#0F172A]">
+                {equipmentMeta.saveState === 'saving'
+                  ? 'Сохранение...'
+                  : equipmentMeta.saveState === 'saved_server'
+                    ? 'ПК сервера'
+                    : 'Браузер'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span>К-т эл.эн. (D2):</span>
+              <span className="font-mono tabular-nums text-[#0F172A]">
+                ×{equipmentMeta.elecMultiplier}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span>Shelf реал.:</span>
+              <span
+                className={`font-medium ${
+                  shelfStatus?.configured ? 'text-[#16A34A]' : 'text-[#64748B]'
+                }`}
+              >
+                {shelfStatus?.configured ? 'Подключён' : 'Через CSV'}
+              </span>
+            </div>
+          </div>
+        ))}
     </div>
   );
+
+  const isVisualSidebarCompact = sidebarCollapsed && !sidebarHoverExpanded;
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex">
@@ -643,9 +1049,25 @@ export default function App() {
         }}
       />
 
-      {/* Desktop Fixed Sidebar (256px) */}
-      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
-        {sidebarContent}
+      {/* Desktop Collapsible Sidebar (256px expanded / 56px icon-only rail + >1s hover overlay) */}
+      <aside
+        className={`hidden lg:block shrink-0 sticky top-0 h-screen z-40 transition-[width] duration-200 ${
+          sidebarCollapsed ? 'w-14' : 'w-64'
+        }`}
+        onMouseEnter={handleSidebarMouseEnter}
+        onMouseLeave={handleSidebarMouseLeave}
+      >
+        <div
+          className={`h-full transition-[width,box-shadow] duration-200 ${
+            sidebarCollapsed && sidebarHoverExpanded
+              ? 'w-64 relative z-50 shadow-xl'
+              : sidebarCollapsed
+                ? 'w-14'
+                : 'w-64'
+          }`}
+        >
+          {renderSidebarContent(isVisualSidebarCompact, false)}
+        </div>
       </aside>
 
       {/* Mobile Sidebar Drawer */}
@@ -656,7 +1078,7 @@ export default function App() {
             onClick={() => setMobileNavOpen(false)}
             aria-hidden="true"
           />
-          <div className="relative z-10 w-64 h-full">{sidebarContent}</div>
+          <div className="relative z-10 w-64 h-full">{renderSidebarContent(false, true)}</div>
         </div>
       )}
 
@@ -675,45 +1097,81 @@ export default function App() {
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0 whitespace-nowrap">
-              <span className="hidden sm:inline text-[#64748B]">Контроль карт</span>
+              <span className="hidden sm:inline text-[#64748B]">
+                {activeModule === 'audit' ? 'Контроль карт' : 'Показатели оборудования'}
+              </span>
               <span className="hidden sm:inline text-[#CBD5E1]">/</span>
-              <h1 className="font-semibold text-[#0F172A] truncate">{VIEW_TITLES[activeView]}</h1>
+              <h1 className="font-semibold text-[#0F172A] truncate">
+                {activeModule === 'audit'
+                  ? VIEW_TITLES[activeView]
+                  : EQUIPMENT_VIEW_TITLES[equipmentSubView]}
+              </h1>
             </div>
           </div>
 
           {/* Zone 2: Active Period Metadata (clean unboxed text or report selector) */}
           <div className="hidden md:flex items-center gap-2 text-xs text-[#64748B] whitespace-nowrap">
-            {activeReport && (
+            {activeModule === 'audit' ? (
+              activeReport && (
+                <>
+                  {reports.length > 1 ? (
+                    <select
+                      aria-label="Выбор загруженного отчёта"
+                      value={activeReport.id}
+                      onChange={(e) => handleSelectReport(e.target.value)}
+                      className="px-2.5 py-1 text-xs font-mono bg-[#F8FAFC] border border-[#E2E8F0] rounded-md text-[#0F172A]"
+                    >
+                      {reports.map((rep) => (
+                        <option key={rep.id} value={rep.id}>
+                          {formatDateFromUtcMs(rep.metadata.periodStartMs)} –{' '}
+                          {formatDateFromUtcMs(rep.metadata.periodEndMs)} ({rep.receipts.length})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span className="font-mono tabular-nums text-[#0F172A]">
+                      {formatDateFromUtcMs(activeReport.metadata.periodStartMs)} –{' '}
+                      {formatDateFromUtcMs(activeReport.metadata.periodEndMs)}
+                    </span>
+                  )}
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">{formatInt(activeReport.receipts.length)} чеков</span>
+                </>
+              )
+            ) : (
               <>
-                {reports.length > 1 ? (
-                  <select
-                    aria-label="Выбор загруженного отчёта"
-                    value={activeReport.id}
-                    onChange={(e) => handleSelectReport(e.target.value)}
-                    className="px-2.5 py-1 text-xs font-mono bg-[#F8FAFC] border border-[#E2E8F0] rounded-md text-[#0F172A]"
-                  >
-                    {reports.map((rep) => (
-                      <option key={rep.id} value={rep.id}>
-                        {formatDateFromUtcMs(rep.metadata.periodStartMs)} –{' '}
-                        {formatDateFromUtcMs(rep.metadata.periodEndMs)} ({rep.receipts.length})
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <span className="font-mono tabular-nums text-[#0F172A]">
-                    {formatDateFromUtcMs(activeReport.metadata.periodStartMs)} –{' '}
-                    {formatDateFromUtcMs(activeReport.metadata.periodEndMs)}
-                  </span>
-                )}
+                <span className="tabular-nums text-[#0F172A] font-mono">
+                  {formatInt(equipmentMeta.shiftCount)} смен
+                </span>
                 <span aria-hidden="true">·</span>
-                <span className="tabular-nums">{formatInt(activeReport.receipts.length)} чеков</span>
+                <span>К-т эл.эн. ×{equipmentMeta.elecMultiplier}</span>
               </>
             )}
           </div>
 
           {/* Zone 3: 1 Primary Action Button */}
           <div className="shrink-0">
-            {shelfStatus?.configured ? (
+            {activeModule === 'equipment' ? (
+              <button
+                type="button"
+                onClick={() =>
+                  setEquipmentSubView((v) => (v === 'journal' ? 'analytics' : 'journal'))
+                }
+                className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0F172A] rounded-lg hover:bg-[#1E293B] transition-colors whitespace-nowrap shrink-0"
+              >
+                {equipmentSubView === 'journal' ? (
+                  <>
+                    <BarChart3 className="w-3.5 h-3.5" />
+                    Сводка и графики
+                  </>
+                ) : (
+                  <>
+                    <Table2 className="w-3.5 h-3.5" />
+                    К журналу (Excel)
+                  </>
+                )}
+              </button>
+            ) : shelfStatus?.configured ? (
               <button
                 type="button"
                 disabled={isSyncingShelf}
@@ -737,7 +1195,7 @@ export default function App() {
         </header>
 
         {/* Global Toast for Quick Uploads outside Files screen */}
-        {activeView !== 'files' && (uploadError || uploadSuccess) && (
+        {activeModule === 'audit' && activeView !== 'files' && (uploadError || uploadSuccess) && (
           <div className="px-4 sm:px-6 pt-4">
             {uploadError && (
               <div className="bg-white border border-[#DC2626] rounded-lg px-4 py-2.5 text-xs text-[#DC2626] font-medium">
@@ -753,8 +1211,20 @@ export default function App() {
         )}
 
         {/* Viewport Content */}
-        <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
-          {isInitializing ? (
+        <main
+          className={`flex-1 p-4 sm:p-6 w-full mx-auto ${
+            activeModule === 'equipment' ? 'max-w-full' : 'max-w-[1440px]'
+          }`}
+        >
+          {activeModule === 'equipment' ? (
+            <EquipmentModule
+              activeSubView={equipmentSubView}
+              onSelectSubView={setEquipmentSubView}
+              shelfConfigured={Boolean(shelfStatus?.configured)}
+              onExportShiftsToAuditTimesheet={handleExportEquipmentShiftsToTimesheet}
+              onMetaChange={setEquipmentMeta}
+            />
+          ) : isInitializing ? (
             <div className="bg-white border border-[#E2E8F0] rounded-lg p-12 text-center space-y-2">
               <p className="text-sm font-semibold text-[#0F172A]">
                 Загрузка и анализ отчёта Shelf GasStation...

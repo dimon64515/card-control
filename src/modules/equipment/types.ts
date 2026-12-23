@@ -1,0 +1,204 @@
+export type EquipmentShiftKind = '00:00 - 08:00' | 'day' | 'night';
+
+export type EquipmentSubView =
+  | 'journal'
+  | 'moto'
+  | 'kso'
+  | 'balance'
+  | 'analytics'
+  | 'settings';
+
+export type PaymentBucketKey = 'cash' | 'bank' | 'fuelCard' | 'statement';
+
+export type DailyCumulativeMode = 'excel_exact' | 'daily_sum';
+
+export interface EquipmentShiftEntry {
+  id: string;
+  isoDate: string; // YYYY-MM-DD
+  shiftKind: EquipmentShiftKind;
+  machinist: string;
+  filler: string;
+  // Raw compressor operating hour meter readings in total minutes (e.g. 13472:11 => 808331)
+  ku1ReadingMin: number | null;
+  ku2ReadingMin: number | null;
+  ku3ReadingMin: number | null;
+  // Electricity meter reading (kWh before multiplier)
+  elecReading: number | null;
+  // Vehicles refueled
+  vehiclesCount: number | null;
+  // Gas sold by payment type (m3)
+  soldCashM3: number | null;
+  soldBankM3: number | null;
+  soldFuelCardM3: number | null;
+  soldStatementM3: number | null;
+  // Input gas flow meter UZG (m3)
+  uzgDirectM3: number | null;
+  // Optional metadata when auto-filled from Shelf
+  realizationSource?: 'manual' | 'shelf';
+  realizationSyncedAt?: string;
+}
+
+/**
+ * Optional carry-over baseline right before the very first shift in the journal.
+ * Allows starting a journal mid-month (e.g. 27.10.2026) while keeping exact
+ * deltas and monthly cumulative totals identical to the full Excel sheet.
+ */
+export interface EquipmentBaseline {
+  monthKey: string; // YYYY-MM to which cumulative baseline applies
+  prevKu1ReadingMin: number | null;
+  prevKu2ReadingMin: number | null;
+  prevKu3ReadingMin: number | null;
+  prevElecReading: number | null;
+  prevUzgDirectM3: number | null;
+  // Monthly cumulative carry-over before first shift of `monthKey`
+  cumKuTotalMin: number; // Col K on previous сутки
+  cumColNMin: number; // Col N on previous сутки
+  cumElecKwh: number; // Col P on previous сутки
+  cumVehicles: number; // Col R on previous сутки
+  cumSoldCashM3: number; // Col S on previous сутки
+  cumSoldBankM3: number; // Col T on previous сутки
+  cumSoldFuelCardM3: number; // Col U on previous сутки
+  cumSoldTotalM3: number; // Col W on previous сутки
+  cumGasInM3: number; // Col AA / AB on previous сутки
+}
+
+export interface ShelfPaymentMappingRules {
+  cash: string[];
+  bank: string[];
+  fuelCard: string[];
+  statement: string[];
+}
+
+export interface ShelfRealizationConfig {
+  reportCode: string;
+  reportLabel: string;
+  productCode: string;
+  paymentCode: string;
+  dayStartTime: string; // "08:00"
+  nightStartTime: string; // "20:00"
+  paymentMapping: ShelfPaymentMappingRules;
+}
+
+export interface EquipmentSettings {
+  elecMultiplier: number; // Служебный!$D$2 = 200
+  dailyColNMode: DailyCumulativeMode; // 'excel_exact' mirrors =IF(K>0, K+prevN, 0)
+  imbalanceGreenMaxM3: number; // Traffic light threshold: <= -250 => green, > -250 => red
+  machinists: string[];
+  fillers: string[];
+  shelfConfig: ShelfRealizationConfig;
+}
+
+export interface EquipmentJournalDocument {
+  version: number;
+  updatedAt: string;
+  sourceLabel?: string;
+  baseline: EquipmentBaseline | null;
+  settings: EquipmentSettings;
+  entries: EquipmentShiftEntry[];
+}
+
+export interface CellWarning {
+  field: string;
+  message: string;
+}
+
+export interface ComputedShiftRow {
+  rowType: 'shift';
+  id: string;
+  entry: EquipmentShiftEntry;
+  isoDate: string;
+  dateRu: string;
+  monthKey: string;
+  isFirstOfMonth: boolean;
+  shiftLabel: string;
+  // Calculated deltas (minutes)
+  ku1DeltaMin: number | null;
+  ku2DeltaMin: number | null;
+  ku3DeltaMin: number | null;
+  kuTotalShiftMin: number | null; // Col N on shift row
+  // Calculated electricity
+  elecConsumedKwh: number; // Col P
+  // Calculated realization
+  soldTotalM3: number; // Col W
+  // Calculated gas input
+  gasInShiftM3: number; // Col AA
+  gasInMonthM3: number; // Col AB
+  // Calculated efficiency & imbalance
+  ureKwhPerM3: number; // Col AC
+  productivityM3PerH: number; // Col AD
+  imbalanceM3: number; // Col AE
+  imbalancePct: number; // Col AF (ratio, e.g. -0.062)
+  imbalanceSignal: 'green' | 'red';
+  // Formula hints for fx bar
+  formulas: Record<string, string>;
+  warnings: CellWarning[];
+}
+
+export interface ComputedDailyRow {
+  rowType: 'daily';
+  id: string;
+  isoDate: string;
+  dateRu: string;
+  monthKey: string;
+  isFirstOfMonth: boolean;
+  // Monthly cumulative values on сутки row
+  kuMonthCumMin: number; // Col K on сутки
+  colNMin: number; // Col N on сутки (excel_exact or daily_sum)
+  dailyKuSumMin: number; // True daily sum (день + ночь [+ 00-08]) for analytics
+  elecLastReading: number | null; // Col O on сутки
+  elecMonthKwh: number; // Col P & Q on сутки
+  elecDailyKwh: number; // True daily electricity for analytics
+  vehiclesMonth: number; // Col R
+  vehiclesDaily: number;
+  soldCashMonthM3: number; // Col S
+  soldBankMonthM3: number; // Col T
+  soldFuelCardMonthM3: number; // Col U
+  soldTotalMonthM3: number; // Col W
+  soldDailyM3: number; // True daily sold for analytics
+  gasInMonthM3: number; // Col AA & AB
+  gasInDailyM3: number; // True daily gas in for analytics
+  ureKwhPerM3: number; // Col AC
+  productivityM3PerH: number; // Col AD
+  imbalanceM3: number; // Col AE
+  imbalancePct: number; // Col AF
+  imbalanceSignal: 'green' | 'red';
+  ku1DailyMin: number;
+  ku2DailyMin: number;
+  ku3DailyMin: number;
+  formulas: Record<string, string>;
+}
+
+export type ComputedEquipmentRow = ComputedShiftRow | ComputedDailyRow;
+
+export interface ShelfSelectOption {
+  value: string;
+  label: string;
+}
+
+export interface ShelfReportsDiscovery {
+  reports: ShelfSelectOption[];
+  payments: ShelfSelectOption[];
+  products: ShelfSelectOption[];
+}
+
+export interface ParsedShelfShiftData {
+  isoDate: string;
+  shiftKind: EquipmentShiftKind;
+  vehiclesCount: number;
+  soldCashM3: number;
+  soldBankM3: number;
+  soldFuelCardM3: number;
+  soldStatementM3: number;
+  unmatchedPayments: Record<string, { count: number; volumeM3: number }>;
+  rowCount: number;
+}
+
+export interface ShelfRealizationParseResult {
+  mode: 'receipts' | 'summary';
+  encoding: 'UTF-8' | 'Windows-1251';
+  totalRowsParsed: number;
+  detectedColumns: string[];
+  shifts: ParsedShelfShiftData[];
+  unmatchedLabels: string[];
+  warnings: string[];
+}
