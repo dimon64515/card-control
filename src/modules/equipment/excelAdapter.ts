@@ -10,9 +10,11 @@ import {
   computeEquipmentRows,
   formatDurationHMS,
   formatMeterHM,
+  isoToRuDate,
   parseHoursMinutes,
   parseLocalizedNumber,
   shiftKindLabel,
+  sortEntries,
 } from './formulaEngine';
 import { buildPivotTree } from './pivotEngine';
 
@@ -66,6 +68,15 @@ function parseShiftKind(raw: string): EquipmentShiftKind | 'daily' | null {
   if (lower.includes('день') || lower.includes('днев')) return 'day';
   if (lower.includes('ноч')) return 'night';
   return null;
+}
+
+export type EquipmentImportMode = 'merge' | 'replace';
+
+export interface EquipmentMergeStats {
+  added: number;
+  updated: number;
+  skippedDuplicates: number;
+  total: number;
 }
 
 export interface ExcelImportResult {
@@ -469,6 +480,328 @@ export function importEquipmentFromWorkbook(
     sheetName: targetSheetName,
     machinists: Array.from(machinistSet).sort((a, b) => a.localeCompare(b, 'ru')),
     fillers: Array.from(fillerSet).sort((a, b) => a.localeCompare(b, 'ru')),
+  };
+}
+
+function canonicalShiftId(isoDate: string, shiftKind: EquipmentShiftKind): string {
+  return `${isoDate}_${shiftKind === '00:00 - 08:00' ? '00-08' : shiftKind}`;
+}
+
+function sanitizeFiniteNumber(value: unknown, integer = false): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const num = typeof value === 'number' ? value : parseLocalizedNumber(value);
+  if (num === null || !Number.isFinite(num)) return null;
+  return integer ? Math.round(num) : num;
+}
+
+function entryHasAnyReadings(e: EquipmentShiftEntry): boolean {
+  return (
+    e.ku1ReadingMin !== null ||
+    e.ku2ReadingMin !== null ||
+    e.ku3ReadingMin !== null ||
+    e.elecReading !== null ||
+    e.vehiclesCount !== null ||
+    e.soldCashM3 !== null ||
+    e.soldBankM3 !== null ||
+    (e.soldFuelCardM3 !== null && e.soldFuelCardM3 !== 0) ||
+    (e.soldStatementM3 !== null && e.soldStatementM3 !== 0) ||
+    e.uzgDirectM3 !== null
+  );
+}
+
+function sanitizeBaseline(raw: unknown): EquipmentBaseline | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const b = raw as Record<string, unknown>;
+  const monthKey = typeof b.monthKey === 'string' ? b.monthKey.trim() : '';
+  if (!/^\d{4}-\d{2}$/.test(monthKey)) return null;
+
+  return {
+    monthKey,
+    prevKu1ReadingMin: sanitizeFiniteNumber(b.prevKu1ReadingMin, true),
+    prevKu2ReadingMin: sanitizeFiniteNumber(b.prevKu2ReadingMin, true),
+    prevKu3ReadingMin: sanitizeFiniteNumber(b.prevKu3ReadingMin, true),
+    prevElecReading: sanitizeFiniteNumber(b.prevElecReading, false),
+    prevUzgDirectM3: sanitizeFiniteNumber(b.prevUzgDirectM3, false),
+    cumKuTotalMin: sanitizeFiniteNumber(b.cumKuTotalMin, true) ?? 0,
+    cumColNMin: sanitizeFiniteNumber(b.cumColNMin, true) ?? 0,
+    cumElecKwh: sanitizeFiniteNumber(b.cumElecKwh, false) ?? 0,
+    cumVehicles: sanitizeFiniteNumber(b.cumVehicles, true) ?? 0,
+    cumSoldCashM3: sanitizeFiniteNumber(b.cumSoldCashM3, false) ?? 0,
+    cumSoldBankM3: sanitizeFiniteNumber(b.cumSoldBankM3, false) ?? 0,
+    cumSoldFuelCardM3: sanitizeFiniteNumber(b.cumSoldFuelCardM3, false) ?? 0,
+    cumSoldTotalM3: sanitizeFiniteNumber(b.cumSoldTotalM3, false) ?? 0,
+    cumGasInM3: sanitizeFiniteNumber(b.cumGasInM3, false) ?? 0,
+  };
+}
+
+function normalizeJsonShiftKind(raw: unknown): EquipmentShiftKind | null {
+  if (raw === '00:00 - 08:00' || raw === 'day' || raw === 'night') return raw;
+  const parsed = parseShiftKind(normalizeText(raw));
+  return parsed && parsed !== 'daily' ? parsed : null;
+}
+
+/**
+ * Parses a prepared JSON journal file (full EquipmentJournalDocument,
+ * `{ entries, baseline?, settings? }`, or bare `EquipmentShiftEntry[]`).
+ */
+export function parseEquipmentJournalJson(
+  text: string,
+  currentSettings: EquipmentSettings,
+  fileName = 'JSON'
+): ExcelImportResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
+  } catch {
+    throw new Error('Файл не является корректным JSON. Проверьте синтаксис файла.');
+  }
+
+  let rawEntries: unknown[] = [];
+  let rawBaseline: unknown = null;
+  let detectedElecMultiplier: number | null = null;
+  const machinistSet = new Set<string>(currentSettings.machinists);
+  const fillerSet = new Set<string>(currentSettings.fillers);
+
+  if (Array.isArray(parsed)) {
+    rawEntries = parsed;
+  } else if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    if (!Array.isArray(obj.entries)) {
+      throw new Error('В JSON-файле не найден массив смен "entries".');
+    }
+    rawEntries = obj.entries;
+    rawBaseline = obj.baseline ?? null;
+    if (obj.settings && typeof obj.settings === 'object') {
+      const s = obj.settings as Record<string, unknown>;
+      const mult = sanitizeFiniteNumber(s.elecMultiplier, false);
+      if (mult !== null && mult > 0 && mult <= 100_000) {
+        detectedElecMultiplier = mult;
+      }
+      if (Array.isArray(s.machinists)) {
+        for (const m of s.machinists) {
+          const clean = normalizeText(m);
+          if (clean) machinistSet.add(clean);
+        }
+      }
+      if (Array.isArray(s.fillers)) {
+        for (const f of s.fillers) {
+          const clean = normalizeText(f);
+          if (clean) fillerSet.add(clean);
+        }
+      }
+    }
+  } else {
+    throw new Error('Ожидается JSON-объект с полем "entries" или массив смен.');
+  }
+
+  const byKey = new Map<string, EquipmentShiftEntry>();
+
+  for (const item of rawEntries) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const isoDateRaw = typeof row.isoDate === 'string' ? row.isoDate.trim() : '';
+    const isoDate = /^\d{4}-\d{2}-\d{2}$/.test(isoDateRaw)
+      ? isoDateRaw
+      : parseExcelDate(row.isoDate);
+    const shiftKind = normalizeJsonShiftKind(row.shiftKind);
+    if (!isoDate || !shiftKind) continue;
+
+    const machinist = normalizeText(row.machinist);
+    const filler = normalizeText(row.filler);
+    if (machinist) machinistSet.add(machinist);
+    if (filler) fillerSet.add(filler);
+
+    const ku1ReadingMin =
+      typeof row.ku1ReadingMin === 'string'
+        ? parseHoursMinutes(row.ku1ReadingMin)
+        : sanitizeFiniteNumber(row.ku1ReadingMin, true);
+    const ku2ReadingMin =
+      typeof row.ku2ReadingMin === 'string'
+        ? parseHoursMinutes(row.ku2ReadingMin)
+        : sanitizeFiniteNumber(row.ku2ReadingMin, true);
+    const ku3ReadingMin =
+      typeof row.ku3ReadingMin === 'string'
+        ? parseHoursMinutes(row.ku3ReadingMin)
+        : sanitizeFiniteNumber(row.ku3ReadingMin, true);
+
+    const entry: EquipmentShiftEntry = {
+      id: canonicalShiftId(isoDate, shiftKind),
+      isoDate,
+      shiftKind,
+      machinist,
+      filler,
+      ku1ReadingMin,
+      ku2ReadingMin,
+      ku3ReadingMin,
+      elecReading: sanitizeFiniteNumber(row.elecReading, false),
+      vehiclesCount: sanitizeFiniteNumber(row.vehiclesCount, true),
+      soldCashM3: sanitizeFiniteNumber(row.soldCashM3, false),
+      soldBankM3: sanitizeFiniteNumber(row.soldBankM3, false),
+      soldFuelCardM3: sanitizeFiniteNumber(row.soldFuelCardM3, false) ?? 0,
+      soldStatementM3: sanitizeFiniteNumber(row.soldStatementM3, false) ?? 0,
+      uzgDirectM3: sanitizeFiniteNumber(row.uzgDirectM3, false),
+      realizationSource: row.realizationSource === 'shelf' ? 'shelf' : 'manual',
+      ...(typeof row.realizationSyncedAt === 'string'
+        ? { realizationSyncedAt: row.realizationSyncedAt }
+        : {}),
+    };
+
+    const key = `${isoDate}__${shiftKind}`;
+    const existing = byKey.get(key);
+    if (!existing || (!entryHasAnyReadings(existing) && entryHasAnyReadings(entry))) {
+      byKey.set(key, entry);
+    }
+  }
+
+  const entries = sortEntries(Array.from(byKey.values()));
+  if (entries.length === 0) {
+    throw new Error('В JSON-файле не найдено ни одной корректной смены (isoDate + shiftKind).');
+  }
+
+  return {
+    entries,
+    baseline: sanitizeBaseline(rawBaseline),
+    detectedElecMultiplier,
+    sheetName: fileName,
+    machinists: Array.from(machinistSet).sort((a, b) => a.localeCompare(b, 'ru')),
+    fillers: Array.from(fillerSet).sort((a, b) => a.localeCompare(b, 'ru')),
+  };
+}
+
+/**
+ * Merges or replaces journal entries safely without duplicates by (isoDate, shiftKind).
+ * Automatically preserves or replaces the mid-month baseline depending on which dataset starts earlier.
+ */
+export function mergeEquipmentJournals(
+  existing: EquipmentJournalDocument,
+  incoming: ExcelImportResult,
+  mode: EquipmentImportMode,
+  fileName: string
+): { nextDoc: EquipmentJournalDocument; stats: EquipmentMergeStats } {
+  const machinists = Array.from(
+    new Set([...existing.settings.machinists, ...incoming.machinists])
+  )
+    .filter(Boolean)
+    .sort((a, b) => a.localeCompare(b, 'ru'));
+
+  const fillers = Array.from(
+    new Set([...existing.settings.fillers, ...incoming.fillers])
+  )
+    .filter(Boolean)
+    .sort((a, b) => a.localeCompare(b, 'ru'));
+
+  if (mode === 'replace') {
+    const dedup = new Map<string, EquipmentShiftEntry>();
+    for (const e of incoming.entries) {
+      const key = `${e.isoDate}__${e.shiftKind}`;
+      const normalized: EquipmentShiftEntry = {
+        ...e,
+        id: canonicalShiftId(e.isoDate, e.shiftKind),
+      };
+      if (!dedup.has(key)) {
+        dedup.set(key, normalized);
+      }
+    }
+    const sortedEntries = sortEntries(Array.from(dedup.values()));
+    return {
+      nextDoc: {
+        ...existing,
+        sourceLabel: fileName,
+        baseline: incoming.baseline,
+        settings: {
+          ...existing.settings,
+          elecMultiplier: incoming.detectedElecMultiplier ?? existing.settings.elecMultiplier,
+          machinists,
+          fillers,
+        },
+        entries: sortedEntries,
+      },
+      stats: {
+        added: sortedEntries.length,
+        updated: 0,
+        skippedDuplicates: 0,
+        total: sortedEntries.length,
+      },
+    };
+  }
+
+  // Merge without duplicates by (isoDate, shiftKind)
+  const existingSorted = sortEntries(existing.entries);
+  const incomingSorted = sortEntries(incoming.entries);
+  const existingMinDate = existingSorted[0]?.isoDate ?? null;
+  const incomingMinDate = incomingSorted[0]?.isoDate ?? null;
+
+  const byKey = new Map<string, EquipmentShiftEntry>();
+  for (const e of existingSorted) {
+    const key = `${e.isoDate}__${e.shiftKind}`;
+    if (!byKey.has(key)) {
+      byKey.set(key, {
+        ...e,
+        id: canonicalShiftId(e.isoDate, e.shiftKind),
+      });
+    }
+  }
+
+  let added = 0;
+  let updated = 0;
+  let skippedDuplicates = 0;
+
+  for (const raw of incomingSorted) {
+    const key = `${raw.isoDate}__${raw.shiftKind}`;
+    const normalized: EquipmentShiftEntry = {
+      ...raw,
+      id: canonicalShiftId(raw.isoDate, raw.shiftKind),
+    };
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, normalized);
+      added++;
+    } else if (!entryHasAnyReadings(prev) && entryHasAnyReadings(normalized)) {
+      byKey.set(key, normalized);
+      updated++;
+    } else {
+      skippedDuplicates++;
+    }
+  }
+
+  const mergedEntries = sortEntries(Array.from(byKey.values()));
+
+  // Choose baseline corresponding to whichever dataset starts earliest
+  let nextBaseline: EquipmentBaseline | null = existing.baseline;
+  if (!existingMinDate) {
+    nextBaseline = incoming.baseline;
+  } else if (incomingMinDate && incomingMinDate < existingMinDate) {
+    nextBaseline = incoming.baseline;
+  } else if (incomingMinDate && incomingMinDate === existingMinDate) {
+    nextBaseline = existing.baseline ?? incoming.baseline;
+  }
+
+  const firstIso = mergedEntries[0]?.isoDate;
+  const lastIso = mergedEntries[mergedEntries.length - 1]?.isoDate;
+  const sourceLabel =
+    firstIso && lastIso
+      ? `Исторические данные АГНКС (${isoToRuDate(firstIso)} – ${isoToRuDate(lastIso)})`
+      : fileName;
+
+  return {
+    nextDoc: {
+      ...existing,
+      sourceLabel,
+      baseline: nextBaseline,
+      settings: {
+        ...existing.settings,
+        elecMultiplier: incoming.detectedElecMultiplier ?? existing.settings.elecMultiplier,
+        machinists,
+        fillers,
+      },
+      entries: mergedEntries,
+    },
+    stats: {
+      added,
+      updated,
+      skippedDuplicates,
+      total: mergedEntries.length,
+    },
   };
 }
 

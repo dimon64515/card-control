@@ -11,9 +11,13 @@ import {
   ShelfSelectOption,
 } from '../types';
 import {
+  buildShiftWindowsForRequest,
   discoverShelfReportsFromServer,
-  fetchShelfRealizationCsvFromServer,
-  parseShelfRealizationCsv,
+  fetchShelfShiftRealizationFromServer,
+  getShiftWindowBounds,
+  parseShelfShiftBundles,
+  ShelfShiftRawBundle,
+  subtractOneMinute,
 } from '../shelfRealization';
 import { addDaysIso, formatRuNum, isoToRuDate, shiftKindLabel } from '../formulaEngine';
 import { UserRole } from '../../../lib/authClient';
@@ -53,6 +57,11 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
   onApplyShifts,
 }) => {
   const isOperator = userRole === 'operator';
+  const dayStart = config.dayStartTime || '08:00';
+  const nightStart = config.nightStartTime || '20:00';
+  const dayEnd = subtractOneMinute(nightStart, '19:59');
+  const nightEnd = subtractOneMinute(dayStart, '07:59');
+
   const operatorAllowsPresetPrevNight =
     isOperator &&
     operatorWindow.allowPrevNight &&
@@ -65,32 +74,29 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
       : todayIso
     : preset?.isoDate || entries[entries.length - 1]?.isoDate || todayIso;
 
-  const [dateBegin, setDateBegin] = useState(defaultDate);
-  const [dateEnd, setDateEnd] = useState(
-    preset?.shiftKind === 'night' ? addDaysIso(defaultDate, 1) : defaultDate
-  );
+  const initialBounds = preset?.shiftKind
+    ? getShiftWindowBounds(defaultDate, preset.shiftKind, config)
+    : null;
+
+  const [dateBegin, setDateBegin] = useState(initialBounds?.dateBegin || defaultDate);
+  const [dateEnd, setDateEnd] = useState(initialBounds?.dateEnd || defaultDate);
   const [timeBegin, setTimeBegin] = useState(
-    preset?.shiftKind === 'day'
-      ? config.dayStartTime
-      : preset?.shiftKind === 'night'
-        ? config.nightStartTime
-        : '00:00'
+    initialBounds?.timeBegin || (isOperator ? dayStart : '00:00')
   );
   const [timeEnd, setTimeEnd] = useState(
-    preset?.shiftKind === 'day'
-      ? '19:59'
-      : preset?.shiftKind === 'night'
-        ? '07:59'
-        : preset?.shiftKind === '00:00 - 08:00'
-          ? '07:59'
-          : '23:59'
+    initialBounds?.timeEnd || (isOperator ? dayEnd : '23:59')
   );
-  const [reportCode, setReportCode] = useState(config.reportCode || 'ReportSale');
+  const [reportCode, setReportCode] = useState(
+    config.reportCode && config.reportCode !== 'ReportSale'
+      ? config.reportCode
+      : 'ReportSaleReturn'
+  );
   const [discoveredReports, setDiscoveredReports] = useState<ShelfSelectOption[]>([]);
   const [isDiscovering, setIsDiscovering] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [progressText, setProgressText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [lastRawBuffer, setLastRawBuffer] = useState<ArrayBuffer | null>(null);
+  const [lastRawBundles, setLastRawBundles] = useState<ShelfShiftRawBundle[]>([]);
   const [parseResult, setParseResult] = useState<ShelfRealizationParseResult | null>(null);
   const [selectedShiftKeys, setSelectedShiftKeys] = useState<Record<string, boolean>>({});
   const [unmatchedOverrides, setUnmatchedOverrides] = useState<Record<string, PaymentBucketKey>>({});
@@ -105,14 +111,21 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
     return map;
   }, [entries]);
 
-  const processBuffer = useCallback(
-    (buffer: ArrayBuffer, activeConfig: ShelfRealizationConfig) => {
-      setLastRawBuffer(buffer);
-      const fallbackTarget = preset?.isoDate
-        ? { isoDate: preset.isoDate, shiftKind: preset.shiftKind || 'day' }
-        : { isoDate: dateBegin, shiftKind: 'day' as EquipmentShiftKind };
+  const unmatchedVolumeTotals = useMemo(() => {
+    const totals: Record<string, number> = {};
+    if (!parseResult) return totals;
+    for (const s of parseResult.shifts) {
+      for (const [label, info] of Object.entries(s.unmatchedPayments)) {
+        totals[label] = Math.round(((totals[label] || 0) + info.volumeM3) * 100) / 100;
+      }
+    }
+    return totals;
+  }, [parseResult]);
 
-      const parsed = parseShelfRealizationCsv(buffer, activeConfig, fallbackTarget);
+  const processBundles = useCallback(
+    (bundles: ShelfShiftRawBundle[], activeConfig: ShelfRealizationConfig) => {
+      setLastRawBundles(bundles);
+      const parsed = parseShelfShiftBundles(bundles, activeConfig);
       setParseResult(parsed);
       const nextSelected: Record<string, boolean> = {};
       parsed.shifts.forEach((s) => {
@@ -120,15 +133,19 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
       });
       setSelectedShiftKeys(nextSelected);
     },
-    [dateBegin, preset]
+    []
   );
 
   const handleFetchFromServer = useCallback(async () => {
     setIsLoading(true);
     setError(null);
+    setProgressText(null);
     try {
-      const cleanCode = reportCode.trim() || 'ReportSale';
-      if (cleanCode !== config.reportCode) {
+      const cleanCode =
+        reportCode.trim() && reportCode.trim() !== 'ReportSale'
+          ? reportCode.trim()
+          : 'ReportSaleReturn';
+      if (!isOperator && cleanCode !== config.reportCode) {
         const matched = discoveredReports.find((r) => r.value === cleanCode);
         onUpdateShelfConfig({
           ...config,
@@ -136,28 +153,53 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
           reportLabel: matched?.label || cleanCode,
         });
       }
-      const { buffer } = await fetchShelfRealizationCsvFromServer({
-        reportCode: cleanCode,
+
+      const windows = buildShiftWindowsForRequest({
         dateBegin,
         timeBegin,
         dateEnd,
         timeEnd,
-        product: config.productCode,
-        payment: config.paymentCode,
+        config,
+        preset,
       });
-      processBuffer(buffer, config);
+
+      if (windows.length === 0) {
+        throw new Error('Не удалось определить ни одной смены для указанного периода.');
+      }
+
+      const bundles: ShelfShiftRawBundle[] = [];
+      for (let idx = 0; idx < windows.length; idx++) {
+        const w = windows[idx];
+        if (windows.length > 1) {
+          setProgressText(
+            `Загрузка смены ${idx + 1} из ${windows.length}: ${isoToRuDate(w.isoDate)} (${shiftKindLabel(w.shiftKind)})...`
+          );
+        }
+        const bundle = await fetchShelfShiftRealizationFromServer({
+          window: w,
+          reportCode: cleanCode,
+          product: config.productCode || '1',
+          payment: config.paymentCode || '-1',
+        });
+        bundles.push(bundle);
+      }
+
+      processBundles(bundles, config);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка выгрузки отчёта из Shelf.');
     } finally {
       setIsLoading(false);
+      setProgressText(null);
     }
   }, [
     config,
     dateBegin,
     dateEnd,
     discoveredReports,
+    isOperator,
     onUpdateShelfConfig,
-    processBuffer,
+    preset,
+    processBundles,
     reportCode,
     timeBegin,
     timeEnd,
@@ -198,10 +240,12 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
         [bucket]: Array.from(new Set([...config.paymentMapping[bucket], label.toLowerCase()])),
       },
     };
-    onUpdateShelfConfig(nextConfig);
-    if (lastRawBuffer) {
+    if (!isOperator) {
+      onUpdateShelfConfig(nextConfig);
+    }
+    if (lastRawBundles.length > 0) {
       try {
-        processBuffer(lastRawBuffer, nextConfig);
+        processBundles(lastRawBundles, nextConfig);
       } catch {
         // ignore
       }
@@ -238,7 +282,7 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
               )}
             </h2>
             <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-              Обновляет только 5 столбцов: Заправлено авто, Наличка, Банковская, Топливная, Ведомость (показания КУ, эл.счётчика и УЗГ не затрагиваются)
+              Обновляет только 5 столбцов: Заправлено авто (ReportCheckAverage), Наличка, Банковская, Топливная, Ведомость (ReportSaleReturn)
             </p>
           </div>
           <button
@@ -258,66 +302,85 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
               <div className="text-xs text-[#121417] dark:text-[#F3F5F7] bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800]/60 dark:border-[#E6C800]/40 rounded-md px-3 py-2">
                 В файле <span className="font-mono">.env</span> не указаны учётные данные{' '}
                 <span className="font-mono">SHELF_LOGIN</span> /{' '}
-                <span className="font-mono">SHELF_PASSWORD</span>. Заполните их на ПК станции, чтобы
-                включить автоматическую загрузку реализации из Shelf.
+                <span className="font-mono">SHELF_PASSWORD</span>. Заполните их на ПК станции и
+                перезапустите сервер, чтобы включить загрузку реализации из Shelf.
               </div>
             )}
 
-            {isOperator && (
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="text-[#5B6470] dark:text-[#A7B0BA] font-medium">Быстрый выбор смены:</span>
-                {operatorWindow.allowPrevNight && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDateBegin(operatorWindow.yesterdayIso);
-                      setTimeBegin(config.nightStartTime || '20:00');
-                      setDateEnd(todayIso);
-                      setTimeEnd('07:59');
-                    }}
-                    className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
-                      dateBegin === operatorWindow.yesterdayIso
-                        ? 'bg-[#E6C800] text-[#121417] border-[#E6C800] font-semibold'
-                        : 'bg-white dark:bg-[#1B1F24] text-[#5B6470] dark:text-[#A7B0BA] border-[#BFC7D1] dark:border-[#3A414B]'
-                    }`}
-                  >
-                    Вчерашняя ночь ({isoToRuDate(operatorWindow.yesterdayIso)} 20:00 – {isoToRuDate(todayIso)} 07:59)
-                  </button>
-                )}
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-[#5B6470] dark:text-[#A7B0BA] font-medium">Быстрый выбор смены:</span>
+              {(!isOperator || operatorWindow.allowPrevNight) && (
                 <button
                   type="button"
                   onClick={() => {
-                    setDateBegin(todayIso);
-                    setTimeBegin(config.dayStartTime || '08:00');
+                    setDateBegin(operatorWindow.yesterdayIso);
+                    setTimeBegin(nightStart);
                     setDateEnd(todayIso);
-                    setTimeEnd('19:59');
+                    setTimeEnd(nightEnd);
                   }}
                   className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
-                    dateBegin === todayIso && dateEnd === todayIso
+                    dateBegin === operatorWindow.yesterdayIso && timeBegin === nightStart
                       ? 'bg-[#E6C800] text-[#121417] border-[#E6C800] font-semibold'
                       : 'bg-white dark:bg-[#1B1F24] text-[#5B6470] dark:text-[#A7B0BA] border-[#BFC7D1] dark:border-[#3A414B]'
                   }`}
                 >
-                  Сегодня день ({isoToRuDate(todayIso)})
+                  Вчерашняя ночь ({isoToRuDate(operatorWindow.yesterdayIso)} {nightStart} – {isoToRuDate(todayIso)} {nightEnd})
                 </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setDateBegin(todayIso);
+                  setTimeBegin(dayStart);
+                  setDateEnd(todayIso);
+                  setTimeEnd(dayEnd);
+                }}
+                className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
+                  dateBegin === todayIso && dateEnd === todayIso && timeBegin === dayStart
+                    ? 'bg-[#E6C800] text-[#121417] border-[#E6C800] font-semibold'
+                    : 'bg-white dark:bg-[#1B1F24] text-[#5B6470] dark:text-[#A7B0BA] border-[#BFC7D1] dark:border-[#3A414B]'
+                }`}
+              >
+                Сегодня день ({isoToRuDate(todayIso)} {dayStart}–{dayEnd})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDateBegin(todayIso);
+                  setTimeBegin(nightStart);
+                  setDateEnd(addDaysIso(todayIso, 1));
+                  setTimeEnd(nightEnd);
+                }}
+                className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
+                  dateBegin === todayIso && dateEnd === addDaysIso(todayIso, 1)
+                    ? 'bg-[#E6C800] text-[#121417] border-[#E6C800] font-semibold'
+                    : 'bg-white dark:bg-[#1B1F24] text-[#5B6470] dark:text-[#A7B0BA] border-[#BFC7D1] dark:border-[#3A414B]'
+                }`}
+              >
+                Сегодня ночь ({isoToRuDate(todayIso)} {nightStart} – завтра {nightEnd})
+              </button>
+              {!isOperator && (
                 <button
                   type="button"
                   onClick={() => {
-                    setDateBegin(todayIso);
-                    setTimeBegin(config.nightStartTime || '20:00');
-                    setDateEnd(addDaysIso(todayIso, 1));
-                    setTimeEnd('07:59');
+                    setDateBegin(operatorWindow.yesterdayIso);
+                    setTimeBegin('00:00');
+                    setDateEnd(operatorWindow.yesterdayIso);
+                    setTimeEnd('23:59');
                   }}
                   className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
-                    dateBegin === todayIso && dateEnd === addDaysIso(todayIso, 1)
+                    dateBegin === operatorWindow.yesterdayIso &&
+                    dateEnd === operatorWindow.yesterdayIso &&
+                    timeBegin === '00:00' &&
+                    timeEnd === '23:59'
                       ? 'bg-[#E6C800] text-[#121417] border-[#E6C800] font-semibold'
                       : 'bg-white dark:bg-[#1B1F24] text-[#5B6470] dark:text-[#A7B0BA] border-[#BFC7D1] dark:border-[#3A414B]'
                   }`}
                 >
-                  Сегодня ночь ({isoToRuDate(todayIso)} 20:00 – завтра 07:59)
+                  Вчера полностью (день + ночь)
                 </button>
-              </div>
-            )}
+              )}
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <label className="space-y-1 text-xs">
@@ -360,41 +423,52 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
               </label>
             </div>
 
-            <div className="flex flex-wrap items-end gap-3">
-              <label className="space-y-1 text-xs flex-1 min-w-[220px]">
-                <span className="text-[#5B6470] dark:text-[#A7B0BA] font-medium">Код отчёта реализации Shelf</span>
-                {discoveredReports.length > 0 ? (
-                  <select
-                    value={reportCode}
-                    onChange={(e) => setReportCode(e.target.value)}
-                    className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md text-xs"
-                  >
-                    {discoveredReports.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label} ({opt.value})
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    type="text"
-                    value={reportCode}
-                    onChange={(e) => setReportCode(e.target.value)}
-                    placeholder="Например: ReportSale или ReportShift"
-                    className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] placeholder:text-[#7A8491] dark:placeholder:text-[#7B8591] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono text-xs"
-                  />
-                )}
-              </label>
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              {!isOperator ? (
+                <>
+                  <label className="space-y-1 text-xs flex-1 min-w-[220px]">
+                    <span className="text-[#5B6470] dark:text-[#A7B0BA] font-medium">
+                      Код отчёта реализации Shelf (по умолчанию ReportSaleReturn)
+                    </span>
+                    {discoveredReports.length > 0 ? (
+                      <select
+                        value={reportCode}
+                        onChange={(e) => setReportCode(e.target.value)}
+                        className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md text-xs"
+                      >
+                        {discoveredReports.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label} ({opt.value})
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={reportCode}
+                        onChange={(e) => setReportCode(e.target.value)}
+                        placeholder="ReportSaleReturn"
+                        className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] placeholder:text-[#7A8491] dark:placeholder:text-[#7B8591] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono text-xs"
+                      />
+                    )}
+                  </label>
 
-              <button
-                type="button"
-                disabled={!shelfConfigured || isDiscovering}
-                onClick={() => void handleDiscoverReports()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] bg-white dark:bg-[#1B1F24] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md hover:bg-[#ECEFF2] dark:hover:bg-[#2B313A] disabled:opacity-50 whitespace-nowrap"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isDiscovering ? 'animate-spin' : ''}`} />
-                Определить отчёты Shelf
-              </button>
+                  <button
+                    type="button"
+                    disabled={!shelfConfigured || isDiscovering}
+                    onClick={() => void handleDiscoverReports()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] bg-white dark:bg-[#1B1F24] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md hover:bg-[#ECEFF2] dark:hover:bg-[#2B313A] disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isDiscovering ? 'animate-spin' : ''}`} />
+                    Определить отчёты Shelf
+                  </button>
+                </>
+              ) : (
+                <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
+                  Отчёты: <span className="font-mono text-[#121417] dark:text-[#F3F5F7]">{reportCode}</span> +{' '}
+                  <span className="font-mono text-[#121417] dark:text-[#F3F5F7]">ReportCheckAverage</span>
+                </div>
+              )}
 
               <button
                 type="button"
@@ -406,6 +480,12 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
                 {isLoading ? 'Загрузка...' : 'Загрузить и сверить'}
               </button>
             </div>
+
+            {progressText && (
+              <div className="text-xs text-[#5B6470] dark:text-[#A7B0BA] font-mono">
+                {progressText}
+              </div>
+            )}
           </div>
 
           {error && (
@@ -414,12 +494,25 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
             </div>
           )}
 
+          {parseResult &&
+            parseResult.warnings
+              .filter((w) => !w.startsWith('Обнаружены несопоставленные'))
+              .map((w, idx) => (
+                <div
+                  key={idx}
+                  className="bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800]/60 dark:border-[#E6C800]/40 text-[#9A7B00] dark:text-[#E6C800] rounded-lg px-3.5 py-2 text-xs flex items-center gap-2"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{w}</span>
+                </div>
+              ))}
+
           {/* Unmatched payment types resolver */}
           {parseResult && parseResult.unmatchedLabels.length > 0 && (
             <div className="bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800]/60 dark:border-[#E6C800]/40 rounded-lg p-3.5 space-y-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-[#9A7B00] dark:text-[#E6C800]">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
-                Найдены новые названия видов оплаты — укажите, в какую колонку их засчитать:
+                Найдены прочие виды оплаты — назначьте колонку или оставьте без привязки:
               </div>
               <div className="space-y-1.5">
                 {parseResult.unmatchedLabels.map((label) => (
@@ -427,7 +520,14 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
                     key={label}
                     className="flex flex-wrap items-center justify-between gap-2 text-xs"
                   >
-                    <span className="font-mono text-[#121417] dark:text-[#F3F5F7]">«{label}»</span>
+                    <span className="font-mono text-[#121417] dark:text-[#F3F5F7]">
+                      «{label}»{' '}
+                      {unmatchedVolumeTotals[label] > 0 && (
+                        <span className="text-[#5B6470] dark:text-[#A7B0BA]">
+                          ({formatRuNum(unmatchedVolumeTotals[label], 2)} м³)
+                        </span>
+                      )}
+                    </span>
                     <div className="flex items-center gap-1.5">
                       {(Object.keys(BUCKET_LABELS) as PaymentBucketKey[]).map((key) => (
                         <button
@@ -455,12 +555,13 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs text-[#5B6470] dark:text-[#A7B0BA]">
                 <span>
-                  Разобрано строк:{' '}
-                  <strong className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">{parseResult.totalRowsParsed}</strong> · Режим:{' '}
-                  <strong className="text-[#121417] dark:text-[#F3F5F7]">
-                    {parseResult.mode === 'receipts'
-                      ? 'Почековый (авторазбивка по сменам)'
-                      : 'Сводный'}
+                  Источник:{' '}
+                  <strong className="font-mono text-[#121417] dark:text-[#F3F5F7]">
+                    {reportCode} + ReportCheckAverage
+                  </strong>{' '}
+                  · Кодировка:{' '}
+                  <strong className="font-mono text-[#121417] dark:text-[#F3F5F7]">
+                    {parseResult.encoding}
                   </strong>
                 </span>
                 <span>Смен к обновлению: {chosenCount}</span>
@@ -490,7 +591,10 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
                         const existing = entryMap.get(key);
                         const checked = Boolean(selectedShiftKeys[key]);
                         return (
-                          <tr key={key} className="border-b border-[#D4DAE1] dark:border-[#2B313A] last:border-b-0 text-[#121417] dark:text-[#F3F5F7]">
+                          <tr
+                            key={key}
+                            className="border-b border-[#D4DAE1] dark:border-[#2B313A] last:border-b-0 text-[#121417] dark:text-[#F3F5F7]"
+                          >
                             <td className="p-2 text-center">
                               <input
                                 type="checkbox"
@@ -508,7 +612,9 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
                               <span className="font-mono tabular-nums font-medium text-[#121417] dark:text-[#F3F5F7]">
                                 {isoToRuDate(s.isoDate)}
                               </span>{' '}
-                              <span className="text-[#5B6470] dark:text-[#A7B0BA]">{shiftKindLabel(s.shiftKind)}</span>
+                              <span className="text-[#5B6470] dark:text-[#A7B0BA]">
+                                {shiftKindLabel(s.shiftKind)}
+                              </span>
                               {!existing && (
                                 <span className="ml-1.5 text-[10px] text-[#2E8B3C] dark:text-[#46B958] font-medium">
                                   (новая смена)

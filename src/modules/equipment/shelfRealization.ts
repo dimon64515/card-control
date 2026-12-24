@@ -9,6 +9,25 @@ import {
 } from './types';
 import { addDaysIso, parseLocalizedNumber } from './formulaEngine';
 
+export interface ShelfShiftWindow {
+  isoDate: string;
+  shiftKind: EquipmentShiftKind;
+  dateBegin: string;
+  timeBegin: string;
+  dateEnd: string;
+  timeEnd: string;
+}
+
+export interface ShelfShiftRawBundle {
+  window: ShelfShiftWindow;
+  reportCode: string;
+  encoding: 'UTF-8' | 'Windows-1251';
+  saleFileName: string;
+  saleCsv: string;
+  checkAvgFileName: string;
+  checkAvgCsv: string;
+}
+
 function decodeCsvBuffer(buffer: ArrayBuffer): { text: string; encoding: 'UTF-8' | 'Windows-1251' } {
   const bytes = new Uint8Array(buffer);
   if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
@@ -49,10 +68,187 @@ function parseCsvLine(line: string, delimiter: string): string[] {
   return out;
 }
 
-function parseTimeToMinutes(hhmm: string, fallback: number): number {
+function detectDelimiter(line: string): string {
+  const semis = (line.match(/;/g) || []).length;
+  const commas = (line.match(/,/g) || []).length;
+  const tabs = (line.match(/\t/g) || []).length;
+  return tabs > semis && tabs > commas ? '\t' : semis >= commas ? ';' : ',';
+}
+
+export function parseTimeToMinutes(hhmm: string, fallback: number): number {
   const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
   if (!m) return fallback;
   return Number(m[1]) * 60 + Number(m[2]);
+}
+
+export function subtractOneMinute(hhmm: string, fallback = '07:59'): string {
+  const mins = parseTimeToMinutes(hhmm, -1);
+  if (mins < 0) return fallback;
+  const prev = (mins - 1 + 1440) % 1440;
+  const h = Math.floor(prev / 60);
+  const m = prev % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+export function getShiftWindowBounds(
+  isoDate: string,
+  shiftKind: EquipmentShiftKind,
+  config: ShelfRealizationConfig
+): ShelfShiftWindow {
+  const dayStart = config.dayStartTime || '08:00';
+  const nightStart = config.nightStartTime || '20:00';
+
+  if (shiftKind === '00:00 - 08:00') {
+    return {
+      isoDate,
+      shiftKind,
+      dateBegin: isoDate,
+      timeBegin: '00:00',
+      dateEnd: isoDate,
+      timeEnd: subtractOneMinute(dayStart, '07:59'),
+    };
+  }
+  if (shiftKind === 'day') {
+    return {
+      isoDate,
+      shiftKind,
+      dateBegin: isoDate,
+      timeBegin: dayStart,
+      dateEnd: isoDate,
+      timeEnd: subtractOneMinute(nightStart, '19:59'),
+    };
+  }
+  return {
+    isoDate,
+    shiftKind: 'night',
+    dateBegin: isoDate,
+    timeBegin: nightStart,
+    dateEnd: addDaysIso(isoDate, 1),
+    timeEnd: subtractOneMinute(dayStart, '07:59'),
+  };
+}
+
+function toUtcMinutes(isoDate: string, hhmm: string): number {
+  const ms = Date.parse(`${isoDate}T00:00:00Z`);
+  if (!Number.isFinite(ms)) return 0;
+  return Math.floor(ms / 60_000) + parseTimeToMinutes(hhmm, 0);
+}
+
+/**
+ * Splits a user-selected date/time range into exact Shelf shift windows.
+ * Shelf filters inclusively by minute (time-end=19:59 covers up to 19:59:59),
+ * so day = 08:00..19:59 and night = 20:00..07:59 next day without overlap.
+ */
+export function buildShiftWindowsForRequest(params: {
+  dateBegin: string;
+  timeBegin: string;
+  dateEnd: string;
+  timeEnd: string;
+  config: ShelfRealizationConfig;
+  preset?: { isoDate: string; shiftKind?: EquipmentShiftKind } | null;
+}): ShelfShiftWindow[] {
+  const { dateBegin, timeBegin, dateEnd, timeEnd, config, preset } = params;
+  const dayStartMin = parseTimeToMinutes(config.dayStartTime || '08:00', 8 * 60);
+  const nightStartMin = parseTimeToMinutes(config.nightStartTime || '20:00', 20 * 60);
+
+  // Full day(s) range (00:00 .. 23:59) -> generate all station shifts per calendar date
+  if (timeBegin === '00:00' && timeEnd === '23:59') {
+    const windows: ShelfShiftWindow[] = [];
+    let cur = dateBegin;
+    for (let guard = 0; guard < 31 && cur <= dateEnd; guard++) {
+      if (cur.endsWith('-01')) {
+        windows.push(getShiftWindowBounds(cur, '00:00 - 08:00', config));
+      }
+      windows.push(getShiftWindowBounds(cur, 'day', config));
+      windows.push(getShiftWindowBounds(cur, 'night', config));
+      cur = addDaysIso(cur, 1);
+    }
+    return windows;
+  }
+
+  const startTotalMin = toUtcMinutes(dateBegin, timeBegin);
+  const endTotalMin = toUtcMinutes(dateEnd, timeEnd);
+  const durationMin = endTotalMin - startTotalMin;
+
+  // Single shift window (<= 16 hours)
+  if (durationMin <= 16 * 60) {
+    if (preset?.isoDate && preset.shiftKind) {
+      const expected = getShiftWindowBounds(preset.isoDate, preset.shiftKind, config);
+      if (
+        expected.dateBegin === dateBegin &&
+        expected.dateEnd === dateEnd
+      ) {
+        return [
+          {
+            isoDate: preset.isoDate,
+            shiftKind: preset.shiftKind,
+            dateBegin,
+            timeBegin,
+            dateEnd,
+            timeEnd,
+          },
+        ];
+      }
+    }
+    const inferred = assignTimestampToShift(
+      dateBegin,
+      parseTimeToMinutes(timeBegin, dayStartMin),
+      dayStartMin,
+      nightStartMin
+    );
+    return [
+      {
+        isoDate: inferred.isoDate,
+        shiftKind: inferred.shiftKind,
+        dateBegin,
+        timeBegin,
+        dateEnd,
+        timeEnd,
+      },
+    ];
+  }
+
+  // Custom multi-shift span (> 16 hours) -> collect every shift whose midpoint falls inside range
+  const windows: ShelfShiftWindow[] = [];
+  let cur = addDaysIso(dateBegin, -1);
+  const stopDate = addDaysIso(dateEnd, 1);
+  for (let guard = 0; guard < 35 && cur <= stopDate; guard++) {
+    const candidates: EquipmentShiftKind[] = cur.endsWith('-01')
+      ? ['00:00 - 08:00', 'day', 'night']
+      : ['day', 'night'];
+
+    for (const kind of candidates) {
+      const w = getShiftWindowBounds(cur, kind, config);
+      const wStart = toUtcMinutes(w.dateBegin, w.timeBegin);
+      const wEnd = toUtcMinutes(w.dateEnd, w.timeEnd);
+      const mid = (wStart + wEnd) / 2;
+      if (mid >= startTotalMin && mid <= endTotalMin) {
+        windows.push(w);
+      }
+    }
+    cur = addDaysIso(cur, 1);
+  }
+
+  if (windows.length === 0) {
+    const inferred = assignTimestampToShift(
+      dateBegin,
+      parseTimeToMinutes(timeBegin, dayStartMin),
+      dayStartMin,
+      nightStartMin
+    );
+    return [
+      {
+        isoDate: inferred.isoDate,
+        shiftKind: inferred.shiftKind,
+        dateBegin,
+        timeBegin,
+        dateEnd,
+        timeEnd,
+      },
+    ];
+  }
+
+  return windows;
 }
 
 function parseDateTime(raw: string): { isoDate: string; minutesOfDay: number } | null {
@@ -94,7 +290,7 @@ export function classifyPaymentType(
   const lower = rawPayment.toLowerCase().replace(/\s+/g, ' ').trim();
   if (!lower) return null;
 
-  // Check fuel cards & statements before generic bank/cash so "топливная карта" doesn't hit "карта"
+  // Check fuel cards & statements before generic bank/cash so "б/н топ.карта" doesn't hit generic bank rules
   const order: PaymentBucketKey[] = ['fuelCard', 'statement', 'cash', 'bank'];
   for (const key of order) {
     const keywords = rules[key] || [];
@@ -131,17 +327,310 @@ function round2(n: number): number {
 }
 
 /**
- * Smart parser for Shelf GasStation realization CSV reports.
- * Handles both:
- * 1) Receipt-level reports (date/time + volume m3 + payment type per receipt)
- * 2) Summary/shift reports (payment type + count + volume m3 for a requested shift)
+ * Parses Shelf `ReportCheckAverage` («Средний чек») CSV to get exact vehicle/receipt count («Заправлено авто»).
+ * Header structure:
+ *   Row 6: "Дата";"Продажа";;"Сумма";;"Средний чек";;
+ *   Row 7: ;"Клиент";"Всего";"Клиент";"Всего";"Клиент";"Всего";
+ *   Row N: "Всего";"198";"928";...
  */
-export function parseShelfRealizationCsv(
-  buffer: ArrayBuffer,
+export function parseShelfCheckAverageCsvText(text: string): number {
+  const rawLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  let headerIdx = -1;
+  let delimiter = ';';
+  let saleColIdx = 1;
+
+  for (let i = 0; i < Math.min(rawLines.length, 25); i++) {
+    const line = rawLines[i].trim();
+    if (!line) continue;
+    const delim = detectDelimiter(line);
+    const cells = parseCsvLine(line, delim).map((c) => c.toLowerCase().replace(/\s+/g, ' ').trim());
+    const dateIdx = cells.findIndex((c) => c === 'дата');
+    const saleIdx = cells.findIndex((c) => c.includes('продаж'));
+    if (dateIdx !== -1 && saleIdx !== -1) {
+      headerIdx = i;
+      delimiter = delim;
+      saleColIdx = saleIdx;
+      break;
+    }
+  }
+
+  if (headerIdx === -1) return 0;
+
+  let totalChecksCol = saleColIdx + 1;
+  let dataStartIdx = headerIdx + 1;
+
+  if (headerIdx + 1 < rawLines.length) {
+    const subCells = parseCsvLine(rawLines[headerIdx + 1], delimiter).map((c) =>
+      c.toLowerCase().replace(/\s+/g, ' ').trim()
+    );
+    if (subCells.some((c) => c === 'всего' || c === 'клиент')) {
+      dataStartIdx = headerIdx + 2;
+      if (subCells[saleColIdx] === 'всего') {
+        totalChecksCol = saleColIdx;
+      } else if (subCells[saleColIdx + 1] === 'всего') {
+        totalChecksCol = saleColIdx + 1;
+      }
+    }
+  }
+
+  let dateRowsSum = 0;
+  for (let i = dataStartIdx; i < rawLines.length; i++) {
+    const line = rawLines[i].trim();
+    if (!line) continue;
+    const cells = parseCsvLine(line, delimiter);
+    const firstLower = (cells[0] || '').toLowerCase().trim();
+    const val = parseLocalizedNumber(cells[totalChecksCol]);
+    if (val === null || val < 0) continue;
+
+    if (
+      firstLower.startsWith('всего') ||
+      firstLower.startsWith('итого') ||
+      firstLower.startsWith('total')
+    ) {
+      return Math.round(val);
+    }
+    dateRowsSum += Math.round(val);
+  }
+
+  return dateRowsSum;
+}
+
+/**
+ * Checks whether a CSV text is Shelf GasStation `ReportSaleReturn` («Реализация товара»)
+ * with the 4-row multi-level horizontal payment breakdown header.
+ */
+function detectSaleReturnHeader(rawLines: string[]): {
+  topHeaderIdx: number;
+  paymentRowIdx: number;
+  subHeaderIdx: number;
+  delimiter: string;
+  colType: number;
+  colName: number;
+  colUnit: number;
+  colReturnQty: number;
+  paymentCols: { colIdx: number; label: string }[];
+} | null {
+  for (let i = 0; i < Math.min(rawLines.length, 30); i++) {
+    const line = rawLines[i].trim();
+    if (!line) continue;
+    const delim = detectDelimiter(line);
+    const topCells = parseCsvLine(line, delim).map((c) =>
+      c.toLowerCase().replace(/\s+/g, ' ').trim()
+    );
+    const colType = topCells.findIndex((c) => c === 'тип товара');
+    const colSale = topCells.findIndex((c) => c === 'продажа');
+    if (colType === -1 || colSale === -1) continue;
+
+    const colName = topCells.findIndex((c) => c === 'наименование');
+    const colUnit = topCells.findIndex((c) => c === 'ед.' || c === 'ед');
+    const colReturn = topCells.findIndex((c) => c === 'возврат');
+
+    // Find subheader row with repeated "Кол-во" / "Сумма"
+    let subHeaderIdx = -1;
+    let paymentRowIdx = -1;
+    for (let j = i + 1; j <= Math.min(i + 4, rawLines.length - 1); j++) {
+      const subCells = parseCsvLine(rawLines[j], delim).map((c) =>
+        c.toLowerCase().replace(/\s+/g, ' ').trim()
+      );
+      const qtyCount = subCells.filter((c) => c === 'кол-во' || c === 'количество').length;
+      if (qtyCount >= 3) {
+        subHeaderIdx = j;
+        paymentRowIdx = j - 1;
+        break;
+      }
+    }
+
+    if (subHeaderIdx === -1 || paymentRowIdx <= i) continue;
+
+    const paymentLabelCells = parseCsvLine(rawLines[paymentRowIdx], delim);
+    const subHeaderCells = parseCsvLine(rawLines[subHeaderIdx], delim).map((c) =>
+      c.toLowerCase().replace(/\s+/g, ' ').trim()
+    );
+
+    const stopCol = colReturn > colSale ? colReturn : paymentLabelCells.length;
+    const paymentCols: { colIdx: number; label: string }[] = [];
+
+    for (let c = colSale + 2; c < stopCol; c++) {
+      const label = (paymentLabelCells[c] || '').replace(/\s+/g, ' ').trim();
+      const sub = subHeaderCells[c] || '';
+      if (!label) continue;
+      if (sub.includes('кол') || !sub) {
+        paymentCols.push({ colIdx: c, label });
+      }
+    }
+
+    if (paymentCols.length > 0) {
+      return {
+        topHeaderIdx: i,
+        paymentRowIdx,
+        subHeaderIdx,
+        delimiter: delim,
+        colType,
+        colName,
+        colUnit,
+        colReturnQty: colReturn,
+        paymentCols,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Parses Shelf `ReportSaleReturn` («Реализация товара») CSV text into shift payment volumes (m³).
+ */
+export function parseShelfSaleReturnCsvText(
+  text: string,
   config: ShelfRealizationConfig,
-  fallbackTarget?: { isoDate: string; shiftKind: EquipmentShiftKind }
+  target: { isoDate: string; shiftKind: EquipmentShiftKind },
+  vehiclesCount = 0,
+  encoding: 'UTF-8' | 'Windows-1251' = 'Windows-1251'
+): ShelfRealizationParseResult | null {
+  const rawLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const meta = detectSaleReturnHeader(rawLines);
+  if (!meta) return null;
+
+  const bucket: ParsedShelfShiftData = {
+    isoDate: target.isoDate,
+    shiftKind: target.shiftKind,
+    vehiclesCount: Math.max(0, Math.round(vehiclesCount)),
+    soldCashM3: 0,
+    soldBankM3: 0,
+    soldFuelCardM3: 0,
+    soldStatementM3: 0,
+    unmatchedPayments: {},
+    rowCount: 0,
+  };
+
+  const unmatchedSet = new Set<string>();
+  const warnings: string[] = [];
+  let totalReturnQty = 0;
+
+  for (let i = meta.subHeaderIdx + 1; i < rawLines.length; i++) {
+    const line = rawLines[i].trim();
+    if (!line) continue;
+    const cells = parseCsvLine(line, meta.delimiter);
+    const firstLower = (cells[0] || '').toLowerCase().trim();
+    if (
+      firstLower.startsWith('всего') ||
+      firstLower.startsWith('итого') ||
+      firstLower.startsWith('total')
+    ) {
+      continue;
+    }
+
+    // Filter to gaseous fuel (м3 / КПГ / Метан) if non-fuel shop rows are present
+    const unitLower = meta.colUnit >= 0 ? (cells[meta.colUnit] || '').toLowerCase().trim() : '';
+    const typeLower = (cells[meta.colType] || '').toLowerCase().trim();
+    const nameLower = meta.colName >= 0 ? (cells[meta.colName] || '').toLowerCase().trim() : '';
+
+    const isGasRow =
+      unitLower === 'м3' ||
+      unitLower === 'м³' ||
+      unitLower === 'нм3' ||
+      typeLower.includes('газообраз') ||
+      nameLower.includes('кпг') ||
+      nameLower.includes('метан');
+
+    if (unitLower && !isGasRow) {
+      continue;
+    }
+
+    bucket.rowCount += 1;
+
+    for (const pCol of meta.paymentCols) {
+      const vol = parseLocalizedNumber(cells[pCol.colIdx]);
+      if (vol === null || vol <= 0) continue;
+
+      const paymentKey = classifyPaymentType(pCol.label, config.paymentMapping);
+      if (paymentKey === 'cash') {
+        bucket.soldCashM3 = round2(bucket.soldCashM3 + vol);
+      } else if (paymentKey === 'bank') {
+        bucket.soldBankM3 = round2(bucket.soldBankM3 + vol);
+      } else if (paymentKey === 'fuelCard') {
+        bucket.soldFuelCardM3 = round2(bucket.soldFuelCardM3 + vol);
+      } else if (paymentKey === 'statement') {
+        bucket.soldStatementM3 = round2(bucket.soldStatementM3 + vol);
+      } else {
+        unmatchedSet.add(pCol.label);
+        if (!bucket.unmatchedPayments[pCol.label]) {
+          bucket.unmatchedPayments[pCol.label] = { count: 0, volumeM3: 0 };
+        }
+        bucket.unmatchedPayments[pCol.label].volumeM3 = round2(
+          bucket.unmatchedPayments[pCol.label].volumeM3 + vol
+        );
+      }
+    }
+
+    if (meta.colReturnQty >= 0) {
+      const retVol = parseLocalizedNumber(cells[meta.colReturnQty]);
+      if (retVol !== null && retVol > 0) {
+        totalReturnQty = round2(totalReturnQty + retVol);
+      }
+    }
+  }
+
+  if (totalReturnQty > 0) {
+    warnings.push(
+      `В отчёте Shelf за ${target.isoDate} зафиксирован возврат товара: ${totalReturnQty} м³.`
+    );
+  }
+
+  if (unmatchedSet.size > 0) {
+    warnings.push(
+      `Обнаружены несопоставленные виды оплаты: ${Array.from(unmatchedSet).join(', ')}. Назначьте для них колонку ниже или оставьте без привязки (как «Прочее»).`
+    );
+  }
+
+  const totalVolume =
+    bucket.soldCashM3 +
+    bucket.soldBankM3 +
+    bucket.soldFuelCardM3 +
+    bucket.soldStatementM3 +
+    Object.values(bucket.unmatchedPayments).reduce((acc, item) => acc + item.volumeM3, 0);
+
+  const hasData = totalVolume > 0 || bucket.vehiclesCount > 0;
+
+  return {
+    mode: 'summary',
+    encoding,
+    totalRowsParsed: bucket.rowCount,
+    detectedColumns: meta.paymentCols.map((p) => p.label),
+    shifts: hasData ? [bucket] : [],
+    unmatchedLabels: Array.from(unmatchedSet),
+    warnings,
+  };
+}
+
+/**
+ * Smart parser for Shelf GasStation realization CSV reports (from raw ArrayBuffer or text).
+ * Automatically handles:
+ * 1) Shelf `ReportSaleReturn` («Реализация товара») 4-row multi-level header format
+ * 2) Receipt-level reports (date/time + volume m3 + payment type per receipt)
+ * 3) Generic summary/shift reports (payment type + count + volume m3)
+ */
+export function parseShelfRealizationCsvText(
+  text: string,
+  config: ShelfRealizationConfig,
+  fallbackTarget?: { isoDate: string; shiftKind: EquipmentShiftKind },
+  options?: { encoding?: 'UTF-8' | 'Windows-1251'; vehiclesCountOverride?: number }
 ): ShelfRealizationParseResult {
-  const { text, encoding } = decodeCsvBuffer(buffer);
+  const encoding = options?.encoding || 'Windows-1251';
+
+  // Primary path: real Shelf `ReportSaleReturn` («Реализация товара») multi-row pivot format
+  if (fallbackTarget) {
+    const saleReturnParsed = parseShelfSaleReturnCsvText(
+      text,
+      config,
+      fallbackTarget,
+      options?.vehiclesCountOverride ?? 0,
+      encoding
+    );
+    if (saleReturnParsed) {
+      return saleReturnParsed;
+    }
+  }
+
   const rawLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
 
   let headerIdx = -1;
@@ -151,10 +640,7 @@ export function parseShelfRealizationCsv(
   for (let i = 0; i < Math.min(rawLines.length, 40); i++) {
     const line = rawLines[i].trim();
     if (!line) continue;
-    const semis = (line.match(/;/g) || []).length;
-    const commas = (line.match(/,/g) || []).length;
-    const tabs = (line.match(/\t/g) || []).length;
-    const delim = tabs > semis && tabs > commas ? '\t' : semis >= commas ? ';' : ',';
+    const delim = detectDelimiter(line);
     const cells = parseCsvLine(line, delim).map((c) => c.toLowerCase().replace(/\s+/g, ' ').trim());
     if (cells.length < 3) continue;
 
@@ -187,7 +673,7 @@ export function parseShelfRealizationCsv(
 
   if (headerIdx === -1) {
     throw new Error(
-      'Не удалось определить шапку CSV-отчёта реализации Shelf (ожидаются столбцы вида оплаты и объёма/количества м³). Проверьте выбранный отчёт.'
+      'Не удалось определить шапку CSV-отчёта реализации Shelf. Рекомендуемый код отчёта — ReportSaleReturn («Реализация товара»).'
     );
   }
 
@@ -274,7 +760,6 @@ export function parseShelfRealizationCsv(
       continue;
     }
 
-    // Skip refunds/cancellations if docType explicitly says возврат/отмена
     if (colDocType >= 0) {
       const dt = (cells[colDocType] || '').toLowerCase();
       if (dt.includes('возврат') || dt.includes('отмен') || dt.includes('аннул')) {
@@ -331,6 +816,15 @@ export function parseShelfRealizationCsv(
 
   const mode: 'receipts' | 'summary' = rowsWithTimestamp > 0 ? 'receipts' : 'summary';
 
+  if (
+    mode === 'summary' &&
+    options?.vehiclesCountOverride !== undefined &&
+    buckets.size === 1
+  ) {
+    const only = Array.from(buckets.values())[0];
+    only.vehiclesCount = Math.max(0, Math.round(options.vehiclesCountOverride));
+  }
+
   if (totalRowsParsed === 0) {
     warnings.push(
       'В загруженном отчёте не найдено строк с положительным объёмом реализации (м³) за указанный период.'
@@ -359,6 +853,72 @@ export function parseShelfRealizationCsv(
   };
 }
 
+export function parseShelfRealizationCsv(
+  buffer: ArrayBuffer,
+  config: ShelfRealizationConfig,
+  fallbackTarget?: { isoDate: string; shiftKind: EquipmentShiftKind }
+): ShelfRealizationParseResult {
+  const { text, encoding } = decodeCsvBuffer(buffer);
+  return parseShelfRealizationCsvText(text, config, fallbackTarget, { encoding });
+}
+
+/**
+ * Parses an array of fetched Shelf shift bundles (each containing ReportSaleReturn + ReportCheckAverage)
+ * into a unified ShelfRealizationParseResult ready for preview or instant application.
+ */
+export function parseShelfShiftBundles(
+  bundles: ShelfShiftRawBundle[],
+  config: ShelfRealizationConfig
+): ShelfRealizationParseResult {
+  const shifts: ParsedShelfShiftData[] = [];
+  const unmatchedSet = new Set<string>();
+  const warnings: string[] = [];
+  let totalRowsParsed = 0;
+  let detectedColumns: string[] = [];
+  let encoding: 'UTF-8' | 'Windows-1251' = 'Windows-1251';
+
+  for (const bundle of bundles) {
+    encoding = bundle.encoding;
+    const vehiclesCount = parseShelfCheckAverageCsvText(bundle.checkAvgCsv);
+    const parsed = parseShelfRealizationCsvText(
+      bundle.saleCsv,
+      config,
+      { isoDate: bundle.window.isoDate, shiftKind: bundle.window.shiftKind },
+      { encoding: bundle.encoding, vehiclesCountOverride: vehiclesCount }
+    );
+
+    totalRowsParsed += parsed.totalRowsParsed;
+    if (parsed.detectedColumns.length > 0) {
+      detectedColumns = parsed.detectedColumns;
+    }
+    for (const label of parsed.unmatchedLabels) {
+      unmatchedSet.add(label);
+    }
+    for (const w of parsed.warnings) {
+      if (!warnings.includes(w)) warnings.push(w);
+    }
+    for (const s of parsed.shifts) {
+      shifts.push(s);
+    }
+  }
+
+  shifts.sort((a, b) => {
+    if (a.isoDate !== b.isoDate) return a.isoDate.localeCompare(b.isoDate);
+    const order = { '00:00 - 08:00': 0, day: 1, night: 2 };
+    return order[a.shiftKind] - order[b.shiftKind];
+  });
+
+  return {
+    mode: 'summary',
+    encoding,
+    totalRowsParsed,
+    detectedColumns,
+    shifts,
+    unmatchedLabels: Array.from(unmatchedSet),
+    warnings,
+  };
+}
+
 export async function discoverShelfReportsFromServer(): Promise<ShelfReportsDiscovery> {
   const { authFetch } = await import('../../lib/authClient');
   const res = await authFetch('/api/equipment/shelf/reports', {
@@ -373,6 +933,55 @@ export async function discoverShelfReportsFromServer(): Promise<ShelfReportsDisc
     reports: Array.isArray(json.reports) ? json.reports : [],
     payments: Array.isArray(json.payments) ? json.payments : [],
     products: Array.isArray(json.products) ? json.products : [],
+  };
+}
+
+/**
+ * Fetches both `ReportSaleReturn` (volumes m3 by payment type) and `ReportCheckAverage` (vehicles count)
+ * for a single shift window in one server round-trip.
+ */
+export async function fetchShelfShiftRealizationFromServer(params: {
+  window: ShelfShiftWindow;
+  reportCode: string;
+  product?: string;
+  payment?: string;
+}): Promise<ShelfShiftRawBundle> {
+  const { authFetch } = await import('../../lib/authClient');
+  const res = await authFetch('/api/equipment/shelf/shift-realization', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      reportCode: params.reportCode || 'ReportSaleReturn',
+      dateBegin: params.window.dateBegin,
+      timeBegin: params.window.timeBegin,
+      dateEnd: params.window.dateEnd,
+      timeEnd: params.window.timeEnd,
+      product: params.product || '1',
+      document: '-1',
+      payment: params.payment || '-1',
+    }),
+  });
+
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(
+      typeof json?.error === 'string'
+        ? json.error
+        : `Ошибка загрузки реализации из Shelf (HTTP ${res.status}).`
+    );
+  }
+
+  return {
+    window: params.window,
+    reportCode: typeof json.reportCode === 'string' ? json.reportCode : params.reportCode,
+    encoding: json.encoding === 'UTF-8' ? 'UTF-8' : 'Windows-1251',
+    saleFileName: typeof json.saleFileName === 'string' ? json.saleFileName : 'ReportSaleReturn.csv',
+    saleCsv: typeof json.saleCsv === 'string' ? json.saleCsv : '',
+    checkAvgFileName:
+      typeof json.checkAvgFileName === 'string' ? json.checkAvgFileName : 'ReportCheckAverage.csv',
+    checkAvgCsv: typeof json.checkAvgCsv === 'string' ? json.checkAvgCsv : '',
   };
 }
 
@@ -392,12 +1001,12 @@ export async function fetchShelfRealizationCsvFromServer(params: {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      reportCode: params.reportCode,
+      reportCode: params.reportCode || 'ReportSaleReturn',
       dateBegin: params.dateBegin,
       timeBegin: params.timeBegin,
       dateEnd: params.dateEnd,
       timeEnd: params.timeEnd,
-      product: params.product || '-1',
+      product: params.product || '1',
       document: '-1',
       payment: params.payment || '-1',
     }),

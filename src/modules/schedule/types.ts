@@ -91,6 +91,18 @@ export interface VersionDiffSummary {
   hourDeltas: VersionEmployeeHourDelta[];
 }
 
+export interface VacationPart {
+  /** ISO date YYYY-MM-DD (or empty string if not scheduled) */
+  startDate: string;
+  /** Number of calendar days (0 if not scheduled) */
+  days: number;
+}
+
+export interface EmployeeVacationRecord {
+  part1: VacationPart;
+  part2: VacationPart;
+}
+
 export interface ShiftScheduleDocument {
   version: number;
   updatedAt: string;
@@ -104,6 +116,8 @@ export interface ShiftScheduleDocument {
   annualNormByYear?: Record<string, number>;
   /** Whether weekdays marked OT/B reduce the employee's individual norm (8h/weekday) */
   adjustNormForAbsence?: boolean;
+  /** Annual vacation schedule keyed by YYYY string -> employeeId -> { part1, part2 } */
+  vacationsByYear?: Record<string, Record<string, EmployeeVacationRecord>>;
 }
 
 export interface EmployeeTotals {

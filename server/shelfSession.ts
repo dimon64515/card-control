@@ -341,6 +341,26 @@ export async function fetchShelfReportCsv(
   };
 }
 
+export function decodeShelfTextBuffer(
+  bytes: Uint8Array,
+  preferWin1251 = false
+): { text: string; encoding: 'UTF-8' | 'Windows-1251' } {
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return { text: new TextDecoder('utf-8').decode(bytes.subarray(3)), encoding: 'UTF-8' };
+  }
+  if (!preferWin1251) {
+    try {
+      const utf8 = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      if (/[А-Яа-яЁё]/.test(utf8) || !bytes.some((b) => b >= 0x80)) {
+        return { text: utf8, encoding: 'UTF-8' };
+      }
+    } catch {
+      // Fall back to Windows-1251
+    }
+  }
+  return { text: new TextDecoder('windows-1251').decode(bytes), encoding: 'Windows-1251' };
+}
+
 export async function fetchShelfReportPageHtml(
   baseUrl: string,
   allowRetry = true
@@ -373,16 +393,5 @@ export async function fetchShelfReportPageHtml(
 
   const bytes = new Uint8Array(await res.arrayBuffer());
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
-  if (contentType.includes('1251')) {
-    return new TextDecoder('windows-1251').decode(bytes);
-  }
-  try {
-    const utf8 = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    if (/[А-Яа-яЁё]/.test(utf8) || !bytes.some((b) => b >= 0x80)) {
-      return utf8;
-    }
-  } catch {
-    // Fall back to Windows-1251
-  }
-  return new TextDecoder('windows-1251').decode(bytes);
+  return decodeShelfTextBuffer(bytes, contentType.includes('1251')).text;
 }

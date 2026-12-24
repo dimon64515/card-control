@@ -1,4 +1,5 @@
 import {
+  EmployeeVacationRecord,
   MonthScheduleData,
   ScheduleEmployee,
   ScheduleGroup,
@@ -357,6 +358,43 @@ export function buildSampleDecember2026Month(): MonthScheduleData {
   };
 }
 
+export function buildDefaultVacations2026(): Record<string, EmployeeVacationRecord> {
+  return {
+    emp_1: {
+      part1: { startDate: '2026-04-27', days: 14 },
+      part2: { startDate: '2026-08-24', days: 14 },
+    },
+    emp_2: {
+      part1: { startDate: '', days: 0 },
+      part2: { startDate: '', days: 0 },
+    },
+    emp_3: {
+      part1: { startDate: '2026-06-10', days: 7 },
+      part2: { startDate: '', days: 0 },
+    },
+    emp_4: {
+      part1: { startDate: '2026-07-25', days: 14 },
+      part2: { startDate: '2026-10-25', days: 14 },
+    },
+    emp_5: {
+      part1: { startDate: '', days: 0 },
+      part2: { startDate: '', days: 0 },
+    },
+    emp_6: {
+      part1: { startDate: '2026-07-27', days: 14 },
+      part2: { startDate: '2026-10-26', days: 14 },
+    },
+    emp_7: {
+      part1: { startDate: '2026-06-10', days: 7 },
+      part2: { startDate: '', days: 0 },
+    },
+    emp_8: {
+      part1: { startDate: '2026-05-20', days: 14 },
+      part2: { startDate: '2026-08-20', days: 14 },
+    },
+  };
+}
+
 export function createDefaultScheduleDocument(): ShiftScheduleDocument {
   const dec2026 = buildSampleDecember2026Month();
   const baselineCells: Record<string, ShiftCell[]> = {};
@@ -388,5 +426,8 @@ export function createDefaultScheduleDocument(): ShiftScheduleDocument {
       '2026': 1972,
     },
     adjustNormForAbsence: true,
+    vacationsByYear: {
+      '2026': buildDefaultVacations2026(),
+    },
   };
 }

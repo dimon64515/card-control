@@ -15,7 +15,6 @@ import {
   OperatorEditWindow,
 } from '../types';
 import {
-  addDaysIso,
   formatDurationHMS,
   formatMeterHM,
   formatRuNum,
@@ -26,7 +25,11 @@ import {
   shiftKindLabel,
   sortEntries,
 } from '../formulaEngine';
-import { fetchShelfRealizationCsvFromServer, parseShelfRealizationCsv } from '../shelfRealization';
+import {
+  fetchShelfShiftRealizationFromServer,
+  getShiftWindowBounds,
+  parseShelfShiftBundles,
+} from '../shelfRealization';
 import { UserRole } from '../../../lib/authClient';
 
 interface ShiftHandoffPanelProps {
@@ -335,27 +338,18 @@ export const ShiftHandoffPanel: React.FC<ShiftHandoffPanelProps> = ({
     setShelfMsg(null);
     try {
       const cfg = doc.settings.shelfConfig;
-      const dateBegin = isoDate;
-      const dateEnd = shiftKind === 'night' ? addDaysIso(isoDate, 1) : isoDate;
-      const timeBegin =
-        shiftKind === 'day'
-          ? cfg.dayStartTime || '08:00'
-          : shiftKind === 'night'
-            ? cfg.nightStartTime || '20:00'
-            : '00:00';
-      const timeEnd = shiftKind === 'day' ? '19:59' : '07:59';
+      const reportCode =
+        cfg.reportCode && cfg.reportCode !== 'ReportSale' ? cfg.reportCode : 'ReportSaleReturn';
+      const shiftWindow = getShiftWindowBounds(isoDate, shiftKind, cfg);
 
-      const { buffer } = await fetchShelfRealizationCsvFromServer({
-        reportCode: cfg.reportCode || 'ReportSale',
-        dateBegin,
-        timeBegin,
-        dateEnd,
-        timeEnd,
-        product: cfg.productCode,
-        payment: cfg.paymentCode,
+      const bundle = await fetchShelfShiftRealizationFromServer({
+        window: shiftWindow,
+        reportCode,
+        product: cfg.productCode || '1',
+        payment: cfg.paymentCode || '-1',
       });
 
-      const parsed = parseShelfRealizationCsv(buffer, cfg, { isoDate, shiftKind });
+      const parsed = parseShelfShiftBundles([bundle], cfg);
       const matched =
         parsed.shifts.find((s) => s.isoDate === isoDate && s.shiftKind === shiftKind) ||
         parsed.shifts[0];
@@ -363,7 +357,7 @@ export const ShiftHandoffPanel: React.FC<ShiftHandoffPanelProps> = ({
       if (!matched) {
         setShelfMsg({
           type: 'err',
-          text: 'В Shelf не найдено заправок за выбранную смену. Проверьте период или код отчёта.',
+          text: 'В Shelf не найдено заправок за выбранную смену. Проверьте период или настройки Shelf.',
         });
         return;
       }
@@ -379,9 +373,13 @@ export const ShiftHandoffPanel: React.FC<ShiftHandoffPanelProps> = ({
       const totalPulled =
         matched.soldCashM3 + matched.soldBankM3 + matched.soldFuelCardM3 + matched.soldStatementM3;
       if (parsed.unmatchedLabels.length > 0) {
+        const extraM3 = Object.values(matched.unmatchedPayments).reduce(
+          (acc, item) => acc + item.volumeM3,
+          0
+        );
         setShelfMsg({
           type: 'err',
-          text: `Подтянуто ${matched.vehiclesCount} авто (${formatRuNum(totalPulled, 1)} м³), но есть нераспознанные оплаты: ${parsed.unmatchedLabels.join(', ')}. Откройте расширенное окно Shelf.`,
+          text: `Подтянуто ${matched.vehiclesCount} авто (${formatRuNum(totalPulled, 2)} м³), прочие оплаты (${formatRuNum(extraM3, 2)} м³): ${parsed.unmatchedLabels.join(', ')}. При необходимости откройте расширенное окно Shelf.`,
         });
       } else {
         setShelfMsg({

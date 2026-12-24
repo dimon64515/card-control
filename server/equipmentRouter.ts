@@ -3,8 +3,10 @@ import type { Request, Response, Router } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  decodeShelfTextBuffer,
   fetchShelfReportCsv,
   fetchShelfReportPageHtml,
+  getActiveShelfSessionCookie,
   getShelfCredentials,
   getValidatedShelfBaseUrl,
   isSameOriginOrFetchHeader,
@@ -189,6 +191,38 @@ function normalizeEntryComparable(e: RawShiftEntry): string {
   });
 }
 
+function normalizeLegacyShelfConfigServer(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const cfg = { ...(raw as Record<string, unknown>) };
+  const wasLegacyReport = cfg.reportCode === 'ReportSale' || cfg.reportCode === '';
+  if (wasLegacyReport) {
+    cfg.reportCode = 'ReportSaleReturn';
+    cfg.reportLabel = 'Реализация товара (ReportSaleReturn)';
+    if (!cfg.productCode || cfg.productCode === '-1') {
+      cfg.productCode = '1';
+    }
+  }
+  if (cfg.paymentMapping && typeof cfg.paymentMapping === 'object' && !Array.isArray(cfg.paymentMapping)) {
+    const pm = { ...(cfg.paymentMapping as Record<string, unknown>) };
+    if (Array.isArray(pm.bank)) {
+      const bankList = pm.bank.filter((v): v is string => typeof v === 'string');
+      if (bankList.includes('б/н') || bankList.includes('карт')) {
+        const cleaned = bankList.filter((kw) => kw !== 'б/н' && kw !== 'карт');
+        if (!cleaned.includes('б/н карта')) cleaned.unshift('б/н карта');
+        pm.bank = cleaned;
+      }
+    }
+    if (Array.isArray(pm.fuelCard)) {
+      const fcList = pm.fuelCard.filter((v): v is string => typeof v === 'string');
+      if (!fcList.includes('топ.карт') && !fcList.includes('б/н топ.карта')) {
+        pm.fuelCard = ['б/н топ.карта', 'топ.карт', ...fcList];
+      }
+    }
+    cfg.paymentMapping = pm;
+  }
+  return cfg;
+}
+
 function coreSettingsComparable(settings: unknown): string {
   if (!settings || typeof settings !== 'object') return '{}';
   const s = settings as Record<string, unknown>;
@@ -196,7 +230,7 @@ function coreSettingsComparable(settings: unknown): string {
     elecMultiplier: s.elecMultiplier,
     dailyColNMode: s.dailyColNMode,
     imbalanceGreenMaxM3: s.imbalanceGreenMaxM3,
-    shelfConfig: s.shelfConfig,
+    shelfConfig: normalizeLegacyShelfConfigServer(s.shelfConfig),
     backupConfig: s.backupConfig,
   });
 }
@@ -412,7 +446,7 @@ function parseSelectOptions(html: string, fieldName: string): SelectOption[] {
   while ((m = optionRe.exec(body)) !== null) {
     const value = decodeHtmlEntities(m[1]);
     const label = decodeHtmlEntities(m[2].replace(/<[^>]+>/g, ' '));
-    if (!value || seen.has(value)) continue;
+    if (!value || (fieldName === 'report' && value === 'no') || seen.has(value)) continue;
     seen.add(value);
     options.push({ value, label: label || value });
   }
@@ -1215,7 +1249,7 @@ export function createEquipmentRouter(
     let params;
     try {
       baseUrl = getValidatedShelfBaseUrl();
-      params = validateShelfReportRequest(req.body, 'ReportSale');
+      params = validateShelfReportRequest(req.body, 'ReportSaleReturn');
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Некорректные параметры запроса реализации.',
@@ -1263,6 +1297,98 @@ export function createEquipmentRouter(
             ? 'Превышено время ожидания ответа от Shelf GasStation (25 сек).'
             : err.message
           : 'Ошибка при загрузке отчёта реализации из Shelf.';
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  // Combined shift realization bundle: ReportSaleReturn (m3 by payment type) + ReportCheckAverage (vehicles count)
+  router.post('/shelf/shift-realization', async (req: Request, res: Response) => {
+    if (!isSameOriginOrFetchHeader(req)) {
+      res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+      return;
+    }
+
+    const actor = (req as AuthenticatedRequest).authUser!;
+    const win = getOperatorEditWindow();
+
+    let baseUrl: string;
+    let params;
+    try {
+      baseUrl = getValidatedShelfBaseUrl();
+      params = validateShelfReportRequest(req.body, 'ReportSaleReturn');
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Некорректные параметры запроса реализации.',
+      });
+      return;
+    }
+
+    if (actor.role === 'operator') {
+      const isToday = params.dateBegin === win.todayIso && params.dateEnd === win.todayIso;
+      const isTodayNight =
+        params.dateBegin === win.todayIso && params.dateEnd === win.tomorrowIso;
+      const isPrevNight =
+        win.allowPrevNight &&
+        params.dateBegin === win.yesterdayIso &&
+        (params.dateEnd === win.todayIso || params.dateEnd === win.yesterdayIso);
+
+      if (!isToday && !isTodayNight && !isPrevNight) {
+        res.status(403).json({
+          error: `Оператор может выгружать реализацию из Shelf только за ${formatOperatorWindowRu(win)}.`,
+        });
+        return;
+      }
+    }
+
+    try {
+      // Warm session cookie once before parallel Shelf requests
+      await getActiveShelfSessionCookie(baseUrl, false);
+
+      const saleReq = fetchShelfReportCsv(baseUrl, params, true);
+      const checkAvgReq = fetchShelfReportCsv(
+        baseUrl,
+        {
+          ...params,
+          reportCode: 'ReportCheckAverage',
+          product: '-1',
+          document: '-1',
+          payment: '-1',
+          format: '1',
+        },
+        true
+      );
+
+      const [saleRes, checkAvgRes] = await Promise.all([saleReq, checkAvgReq]);
+      const saleDecoded = decodeShelfTextBuffer(new Uint8Array(saleRes.buffer));
+      const checkAvgDecoded = decodeShelfTextBuffer(new Uint8Array(checkAvgRes.buffer));
+
+      activityLog.append({
+        userId: actor.id,
+        username: actor.username,
+        displayName: actor.displayName,
+        role: actor.role,
+        module: 'equipment',
+        action: 'shelf_realization_sync',
+        summary: `Выгружена реализация из Shelf за ${isoToRu(params.dateBegin)} ${params.timeBegin}–${isoToRu(params.dateEnd)} ${params.timeEnd} (${params.reportCode})`,
+        ip: getClientIp(req),
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json({
+        reportCode: params.reportCode,
+        encoding: saleDecoded.encoding,
+        saleFileName: saleRes.fileName,
+        saleCsv: saleDecoded.text,
+        checkAvgFileName: checkAvgRes.fileName,
+        checkAvgCsv: checkAvgDecoded.text,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.name === 'TimeoutError' || err.name === 'AbortError'
+            ? 'Превышено время ожидания ответа от Shelf GasStation (25 сек).'
+            : err.message
+          : 'Ошибка при загрузке реализации из Shelf.';
       res.status(502).json({ error: msg });
     }
   });

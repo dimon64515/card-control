@@ -41,6 +41,25 @@ export function isShiftEditableByOperatorClient(
 export function mergeWithEquipmentDefaults(
   raw: Partial<EquipmentJournalDocument>
 ): EquipmentJournalDocument {
+  const rawShelf = raw.settings?.shelfConfig;
+  const wasLegacyReport = !rawShelf?.reportCode || rawShelf.reportCode === 'ReportSale';
+  const rawPaymentMapping = rawShelf?.paymentMapping;
+
+  let bankKeywords = Array.isArray(rawPaymentMapping?.bank)
+    ? [...rawPaymentMapping.bank]
+    : [...DEFAULT_EQUIPMENT_SETTINGS.shelfConfig.paymentMapping.bank];
+  if (bankKeywords.includes('б/н') || bankKeywords.includes('карт')) {
+    bankKeywords = bankKeywords.filter((kw) => kw !== 'б/н' && kw !== 'карт');
+    if (!bankKeywords.includes('б/н карта')) bankKeywords.unshift('б/н карта');
+  }
+
+  let fuelCardKeywords = Array.isArray(rawPaymentMapping?.fuelCard)
+    ? [...rawPaymentMapping.fuelCard]
+    : [...DEFAULT_EQUIPMENT_SETTINGS.shelfConfig.paymentMapping.fuelCard];
+  if (!fuelCardKeywords.includes('топ.карт') && !fuelCardKeywords.includes('б/н топ.карта')) {
+    fuelCardKeywords = ['б/н топ.карта', 'топ.карт', ...fuelCardKeywords];
+  }
+
   return {
     version: typeof raw.version === 'number' ? raw.version : 1,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
@@ -57,10 +76,20 @@ export function mergeWithEquipmentDefaults(
         : DEFAULT_EQUIPMENT_SETTINGS.fillers,
       shelfConfig: {
         ...DEFAULT_EQUIPMENT_SETTINGS.shelfConfig,
-        ...(raw.settings?.shelfConfig || {}),
+        ...(rawShelf || {}),
+        reportCode: wasLegacyReport ? 'ReportSaleReturn' : rawShelf!.reportCode,
+        reportLabel: wasLegacyReport
+          ? 'Реализация товара (ReportSaleReturn)'
+          : rawShelf!.reportLabel || rawShelf!.reportCode,
+        productCode:
+          wasLegacyReport && (!rawShelf?.productCode || rawShelf.productCode === '-1')
+            ? '1'
+            : rawShelf?.productCode || DEFAULT_EQUIPMENT_SETTINGS.shelfConfig.productCode,
         paymentMapping: {
           ...DEFAULT_EQUIPMENT_SETTINGS.shelfConfig.paymentMapping,
-          ...(raw.settings?.shelfConfig?.paymentMapping || {}),
+          ...(rawPaymentMapping || {}),
+          bank: bankKeywords,
+          fuelCard: fuelCardKeywords,
         },
       },
       backupConfig: {

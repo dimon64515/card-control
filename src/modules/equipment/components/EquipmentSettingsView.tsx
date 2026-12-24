@@ -27,6 +27,7 @@ import {
   restoreEquipmentBackup,
 } from '../storageClient';
 import { UserRole } from '../../../lib/authClient';
+import { EquipmentImportMode } from '../excelAdapter';
 
 interface EquipmentSettingsViewProps {
   doc: EquipmentJournalDocument;
@@ -34,16 +35,16 @@ interface EquipmentSettingsViewProps {
   userRole: UserRole;
   onUpdateSettings: (next: EquipmentSettings) => void;
   onRestoreBackupDoc: (restored: EquipmentJournalDocument, fileName: string) => void;
-  onImportExcelFile: (file: File) => void;
+  onImportExcelFile: (file: File, mode: EquipmentImportMode) => void;
   onClearAllEntries: () => void;
   onSyncShiftsToAuditTimesheet?: () => void;
 }
 
 const BUCKET_META: { key: PaymentBucketKey; label: string; hint: string }[] = [
-  { key: 'cash', label: 'Наличка м³', hint: 'Ключевые слова через запятую (например: налич, нал)' },
-  { key: 'bank', label: 'Банковская м³', hint: 'Например: банк, б/н, карт, эквайр, терминал, сбп' },
-  { key: 'fuelCard', label: 'Топливная м³', hint: 'Например: топлив, смарт, тк, талон' },
-  { key: 'statement', label: 'Ведомость м³', hint: 'Например: ведомост, договор, безнал, контрагент' },
+  { key: 'cash', label: 'Наличка м³', hint: 'В Shelf: «наличные» (ключевые слова через запятую)' },
+  { key: 'bank', label: 'Банковская м³', hint: 'В Shelf: «б/н карта», «б/н СБП» (не ставьте общее «б/н»)' },
+  { key: 'fuelCard', label: 'Топливная м³', hint: 'В Shelf: «б/н топ.карта», «б/н талон»' },
+  { key: 'statement', label: 'Ведомость м³', hint: 'В Shelf: «б/н ведомость»' },
 ];
 
 const REASON_LABELS: Record<EquipmentBackupItem['reason'], string> = {
@@ -91,6 +92,7 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
   const [isDiscovering, setIsDiscovering] = useState(false);
   const [discoverMsg, setDiscoverMsg] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [importMode, setImportMode] = useState<EquipmentImportMode>('merge');
 
   // Backups management state
   const [backups, setBackups] = useState<EquipmentBackupItem[]>([]);
@@ -263,11 +265,11 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
       <input
         ref={excelInputRef}
         type="file"
-        accept=".xlsm,.xlsx,.xls,.csv"
+        accept=".xlsm,.xlsx,.xls,.csv,.json"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
-          if (f) onImportExcelFile(f);
+          if (f) onImportExcelFile(f, importMode);
           e.target.value = '';
         }}
       />
@@ -620,9 +622,11 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <label className="space-y-1 text-xs sm:col-span-1">
-            <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">Код отчёта реализации</span>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <label className="space-y-1 text-xs">
+            <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">
+              Код отчёта реализации
+            </span>
             {discoveredReports.length > 0 ? (
               <select
                 value={settings.shelfConfig.reportCode}
@@ -658,9 +662,32 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
                     },
                   })
                 }
+                placeholder="ReportSaleReturn"
                 className="w-full px-3 py-1.5 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono text-xs"
               />
             )}
+            <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] block">
+              По умолчанию: ReportSaleReturn (+ ReportCheckAverage)
+            </span>
+          </label>
+
+          <label className="space-y-1 text-xs">
+            <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">
+              Фильтр типа товара Shelf
+            </span>
+            <select
+              value={settings.shelfConfig.productCode || '1'}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  shelfConfig: { ...settings.shelfConfig, productCode: e.target.value },
+                })
+              }
+              className="w-full px-2.5 py-1.5 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md text-xs"
+            >
+              <option value="1">1 — Топливо газообразное (КПГ)</option>
+              <option value="-1">-1 — Все товары</option>
+            </select>
           </label>
 
           <label className="space-y-1 text-xs">
@@ -802,25 +829,39 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
         </div>
       </section>
 
-      {/* Cross-Module Link, Excel Migration Import & Maintenance */}
+      {/* Cross-Module Link, Excel/JSON Migration Import & Maintenance */}
       <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-5 flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
           <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
-            Импорт исторических данных Excel и обслуживание журнала
+            Импорт исторических данных (JSON / Excel / CSV) и обслуживание журнала
           </h3>
           <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
-            Текущих смен в журнале: <strong className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">{doc.entries.length}</strong> · Перед импортом Excel автоматически создаётся резервная копия.
+            Текущих смен в журнале:{' '}
+            <strong className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
+              {doc.entries.length}
+            </strong>{' '}
+            · В режиме объединения дубли по дате и смене пропускаются автоматически. Перед импортом всегда создаётся резервная копия.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={importMode}
+            onChange={(e) => setImportMode(e.target.value as EquipmentImportMode)}
+            aria-label="Режим импорта"
+            className="px-2.5 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md"
+          >
+            <option value="merge">Объединить без дублей</option>
+            <option value="replace">Заменить весь журнал</option>
+          </select>
+
           <button
             type="button"
             onClick={() => excelInputRef.current?.click()}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md whitespace-nowrap"
           >
             <Upload className="w-3.5 h-3.5" />
-            Импорт из Excel / CSV (.xlsm, .xlsx, .csv)
+            Импорт JSON / Excel / CSV
           </button>
 
           {onSyncShiftsToAuditTimesheet && (

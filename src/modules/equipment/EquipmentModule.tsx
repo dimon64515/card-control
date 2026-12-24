@@ -18,9 +18,12 @@ import {
   sortEntries,
 } from './formulaEngine';
 import {
+  EquipmentImportMode,
   exportEquipmentToXlsx,
   exportPivotSheetToXlsx,
   importEquipmentFromWorkbook,
+  mergeEquipmentJournals,
+  parseEquipmentJournalJson,
 } from './excelAdapter';
 import {
   buildLocalOperatorWindow,
@@ -381,27 +384,19 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
   );
 
   const handleImportExcelFile = useCallback(
-    async (file: File) => {
+    async (file: File, mode: EquipmentImportMode = 'merge') => {
       if (!doc || !canEditAllDays) {
-        showNotice('err', 'Импорт Excel доступен только ролям «Начальник» и «Админ».');
+        showNotice('err', 'Импорт данных доступен только ролям «Начальник» и «Админ».');
         return;
       }
       try {
-        const buffer = await file.arrayBuffer();
-        const imported = importEquipmentFromWorkbook(buffer, doc.settings, file.name);
-        const sortedEntries = sortEntries(imported.entries);
-        const nextDoc: EquipmentJournalDocument = {
-          ...doc,
-          sourceLabel: file.name,
-          baseline: imported.baseline,
-          settings: {
-            ...doc.settings,
-            elecMultiplier: imported.detectedElecMultiplier ?? doc.settings.elecMultiplier,
-            machinists: imported.machinists,
-            fillers: imported.fillers,
-          },
-          entries: sortedEntries,
-        };
+        const isJson =
+          file.name.toLowerCase().endsWith('.json') || file.type === 'application/json';
+        const imported = isJson
+          ? parseEquipmentJournalJson(await file.text(), doc.settings, file.name)
+          : importEquipmentFromWorkbook(await file.arrayBuffer(), doc.settings, file.name);
+
+        const { nextDoc, stats } = mergeEquipmentJournals(doc, imported, mode, file.name);
         setDoc(nextDoc);
 
         setSaveState('saving');
@@ -413,9 +408,9 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
         setSaveState(saveRes.savedOnServer ? 'saved_server' : 'saved_browser');
 
         const importedMonths = Array.from(
-          new Set(sortedEntries.map((e) => getMonthKey(e.isoDate)))
+          new Set(nextDoc.entries.map((e) => getMonthKey(e.isoDate)))
         ).sort();
-        if (importedMonths.length > 1 || sortedEntries.length > 90) {
+        if (importedMonths.length > 1 || nextDoc.entries.length > 90) {
           setSelectedMonth(importedMonths[importedMonths.length - 1] || 'ALL');
         } else {
           setSelectedMonth('ALL');
@@ -423,10 +418,16 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
 
         if (saveRes.error) {
           showNotice('err', `Импортировано, но ошибка сохранения на сервер: ${saveRes.error}`);
+        } else if (mode === 'merge') {
+          const updatedPart = stats.updated > 0 ? `, дополнено пустых: ${stats.updated}` : '';
+          showNotice(
+            'ok',
+            `Слияние из «${file.name}»: добавлено ${stats.added} смен${updatedPart}, пропущено дублей: ${stats.skippedDuplicates}. Всего в журнале: ${stats.total} смен (${importedMonths.length} мес.). Создан автобэкап.`
+          );
         } else {
           showNotice(
             'ok',
-            `Импортирован лист «${imported.sheetName}» (${sortedEntries.length} смен, ${importedMonths.length} мес.)${
+            `Журнал заменён из «${imported.sheetName}» (${stats.total} смен, ${importedMonths.length} мес.)${
               imported.detectedElecMultiplier
                 ? `, к-т эл.эн. ${imported.detectedElecMultiplier}`
                 : ''
@@ -436,7 +437,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
       } catch (err) {
         showNotice(
           'err',
-          err instanceof Error ? err.message : 'Не удалось импортировать файл Excel.'
+          err instanceof Error ? err.message : 'Не удалось импортировать файл.'
         );
       }
     },
@@ -764,7 +765,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
             userRole={userRole}
             onUpdateSettings={handleUpdateSettings}
             onRestoreBackupDoc={handleRestoreBackupDoc}
-            onImportExcelFile={(f) => void handleImportExcelFile(f)}
+            onImportExcelFile={(f, mode) => void handleImportExcelFile(f, mode)}
             onClearAllEntries={handleClearAllEntries}
             onSyncShiftsToAuditTimesheet={
               onExportShiftsToAuditTimesheet

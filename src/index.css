@@ -177,9 +177,23 @@
   line-height: 1;
 }
 
+.vacation-print-table .vp-emp-top td,
+.vacation-print-table .vp-emp-bottom td {
+  height: 22px;
+}
+
+.vacation-print-table .sp-vertical-cell {
+  height: 52px;
+}
+
 @page {
   size: A4 landscape;
   margin: 6mm 7mm;
+}
+
+@page vacation-portrait {
+  size: A4 portrait;
+  margin: 10mm 10mm;
 }
 
 @media print {
@@ -200,6 +214,10 @@
     margin: 0 !important;
     padding: 0 !important;
     page-break-inside: avoid;
+  }
+
+  .vacation-print-sheet {
+    page: vacation-portrait;
   }
 }
 

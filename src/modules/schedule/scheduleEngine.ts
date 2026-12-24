@@ -1082,3 +1082,192 @@ export function autoFillFullYear(
 
   return nextMonths;
 }
+
+/**
+ * Formats an ISO YYYY-MM-DD date string as DD.MM.YYYY for Russian official forms.
+ */
+export function formatVacationDateRu(isoDate: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate.trim());
+  if (!m) return '';
+  return `${m[3]}.${m[2]}.${m[1]}`;
+}
+
+export function getVacationEndDateIso(startDate: string, days: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startDate.trim());
+  if (!m || days <= 0) return '';
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + days - 1));
+  const y = dt.getUTCFullYear();
+  const mo = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${mo}-${d}`;
+}
+
+export interface VacationOverlapWarning {
+  groupId: string;
+  empAName: string;
+  empBName: string;
+  fromRu: string;
+  toRu: string;
+}
+
+/**
+ * Detects overlapping planned vacations between colleagues within the same shift group
+ * so the station manager avoids leaving a shift short-staffed.
+ */
+export function findGroupVacationOverlaps(
+  groups: ScheduleGroup[],
+  employees: ScheduleEmployee[],
+  yearVacations: Record<string, import('./types').EmployeeVacationRecord>
+): VacationOverlapWarning[] {
+  const warnings: VacationOverlapWarning[] = [];
+
+  const parseUtcMs = (iso: string): number | null => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
+    if (!m) return null;
+    return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  };
+
+  const toRu = (ms: number): string => {
+    const dt = new Date(ms);
+    const d = String(dt.getUTCDate()).padStart(2, '0');
+    const mo = String(dt.getUTCMonth() + 1).padStart(2, '0');
+    const y = dt.getUTCFullYear();
+    return `${d}.${mo}.${y}`;
+  };
+
+  for (const group of groups) {
+    const members = employees.filter((e) => e.groupId === group.id);
+    const intervals: { empId: string; empName: string; startMs: number; endMs: number }[] = [];
+
+    for (const emp of members) {
+      const rec = yearVacations[emp.id];
+      if (!rec) continue;
+      for (const part of [rec.part1, rec.part2]) {
+        const startMs = parseUtcMs(part.startDate);
+        if (startMs !== null && part.days > 0) {
+          const endMs = startMs + (part.days - 1) * 86400000;
+          intervals.push({
+            empId: emp.id,
+            empName: emp.fullName.split(/\s+/)[0],
+            startMs,
+            endMs,
+          });
+        }
+      }
+    }
+
+    for (let i = 0; i < intervals.length; i++) {
+      for (let j = i + 1; j < intervals.length; j++) {
+        const a = intervals[i];
+        const b = intervals[j];
+        if (a.empId === b.empId) continue;
+        const ovStart = Math.max(a.startMs, b.startMs);
+        const ovEnd = Math.min(a.endMs, b.endMs);
+        if (ovStart <= ovEnd) {
+          warnings.push({
+            groupId: group.id,
+            empAName: a.empName,
+            empBName: b.empName,
+            fromRu: toRu(ovStart),
+            toRu: toRu(ovEnd),
+          });
+        }
+      }
+    }
+  }
+
+  return warnings;
+}
+
+/**
+ * Applies planned vacations for `year` as pinned 'OT' cells into every affected month
+ * and automatically rebalances shift groups around those vacations (preserving 4->8 invariant).
+ */
+export function applyVacationsToShiftMonths(
+  year: number,
+  doc: import('./types').ShiftScheduleDocument,
+  yearVacations: Record<string, import('./types').EmployeeVacationRecord>
+): { months: Record<string, MonthScheduleData>; affectedMonthKeys: string[] } {
+  const daysByMonth: Record<string, Record<string, number[]>> = {};
+
+  for (const emp of doc.employees) {
+    const rec = yearVacations[emp.id];
+    if (!rec) continue;
+    for (const part of [rec.part1, rec.part2]) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(part.startDate.trim());
+      if (!m || part.days <= 0) continue;
+      const startY = Number(m[1]);
+      const startM = Number(m[2]) - 1;
+      const startD = Number(m[3]);
+      for (let offset = 0; offset < part.days; offset++) {
+        const dt = new Date(Date.UTC(startY, startM, startD + offset));
+        const y = dt.getUTCFullYear();
+        const mo = dt.getUTCMonth();
+        const day0 = dt.getUTCDate() - 1;
+        if (y !== year) continue;
+        const mk = `${y}-${String(mo + 1).padStart(2, '0')}`;
+        if (!daysByMonth[mk]) daysByMonth[mk] = {};
+        if (!daysByMonth[mk][emp.id]) daysByMonth[mk][emp.id] = [];
+        daysByMonth[mk][emp.id].push(day0);
+      }
+    }
+  }
+
+  const affectedMonthKeys = Object.keys(daysByMonth).sort();
+  const nextMonths: Record<string, MonthScheduleData> = { ...doc.months };
+
+  for (const mk of affectedMonthKeys) {
+    const { year: my, monthIndex0 } = parseMonthKey(mk);
+    const daysInMonth = getDaysInMonth(my, monthIndex0);
+    const prevMk =
+      monthIndex0 === 0
+        ? `${my - 1}-12`
+        : `${my}-${String(monthIndex0).padStart(2, '0')}`;
+    const prevMonth = nextMonths[prevMk] ?? null;
+
+    let baseMonth = nextMonths[mk]
+      ? {
+          ...nextMonths[mk],
+          cells: ensureEmployeeRows(nextMonths[mk], doc.employees),
+        }
+      : autoFillMonth(mk, doc.groups, doc.employees, null, prevMonth, true);
+
+    const empDaysMap = daysByMonth[mk];
+    const touchedGroupIds = new Set<string>();
+
+    for (const [empId, dayIndices] of Object.entries(empDaysMap)) {
+      const emp = doc.employees.find((e) => e.id === empId);
+      if (!emp) continue;
+      touchedGroupIds.add(emp.groupId);
+      const row = baseMonth.cells[empId];
+      if (!row) continue;
+      for (const d0 of dayIndices) {
+        if (d0 >= 0 && d0 < daysInMonth) {
+          row[d0] = { code: 'OT', pinned: true, tint: 'green' };
+        }
+      }
+    }
+
+    let nextCells = baseMonth.cells;
+    for (const group of doc.groups) {
+      if (!touchedGroupIds.has(group.id)) continue;
+      nextCells = recalculateGroupFromDay(
+        nextCells,
+        group,
+        doc.employees,
+        daysInMonth,
+        0,
+        prevMonth,
+        { keepNonAbsencePins: true }
+      );
+    }
+
+    nextMonths[mk] = {
+      monthKey: mk,
+      cells: nextCells,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  return { months: nextMonths, affectedMonthKeys };
+}

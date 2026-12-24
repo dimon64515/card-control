@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Eye,
   History,
+  Palmtree,
   Printer,
   RefreshCw,
   SlidersHorizontal,
@@ -14,6 +15,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import {
+  buildDefaultVacations2026,
   buildSampleDecember2026Month,
   createDefaultScheduleDocument,
   formatMonthKey,
@@ -25,6 +27,7 @@ import {
 } from './defaultData';
 import {
   applyManualEdit,
+  applyVacationsToShiftMonths,
   areCellsEqual,
   autoFillFullYear,
   autoFillMonth,
@@ -40,8 +43,10 @@ import { RosterDrawer } from './RosterDrawer';
 import { ScheduleHistoryDrawer } from './ScheduleHistoryDrawer';
 import { ShiftSchedulePrintForm } from './ShiftSchedulePrintForm';
 import { AnnualSchedulePrintForm, AnnualScheduleView } from './AnnualScheduleView';
+import { VacationSchedulePrintForm, VacationScheduleView } from './VacationScheduleView';
 import {
   CellTint,
+  EmployeeVacationRecord,
   MonthScheduleData,
   ScheduleEmployee,
   ScheduleGroup,
@@ -50,9 +55,10 @@ import {
   ShiftCell,
   ShiftCellCode,
   ShiftScheduleDocument,
+  VacationPart,
 } from './types';
 
-export type ScheduleSubView = 'editor' | 'year' | 'print';
+export type ScheduleSubView = 'editor' | 'year' | 'vacations' | 'print';
 
 const MAX_VERSIONS_PER_MONTH = 25;
 
@@ -78,7 +84,8 @@ function getEditorTopCellClass(
   isWeekend: boolean,
   isGroupDeficit: boolean,
   isAnyGroupDeficit: boolean,
-  isRowHovered: boolean
+  isRowHovered: boolean,
+  isColHovered: boolean
 ): string {
   if (cell?.code === 'OT') {
     if (cell.tint === 'red') {
@@ -97,14 +104,20 @@ function getEditorTopCellClass(
   }
 
   const bg = isGroupDeficit
-    ? 'bg-[#FEE2E2] dark:bg-[#3A1E22]/85'
+    ? isColHovered
+      ? 'bg-[#FECACA] dark:bg-[#4A2026]'
+      : 'bg-[#FEE2E2] dark:bg-[#3A1E22]/85'
     : isAnyGroupDeficit
-      ? 'bg-[#FEF2F2]/80 dark:bg-[#2B171A]/45'
-      : isRowHovered
-        ? 'bg-[#FDF8D6]/55 dark:bg-[#2E2B14]/45'
-        : isWeekend
-          ? 'bg-[#ECEFF2]/80 dark:bg-[#1E232A]'
-          : '';
+      ? isColHovered
+        ? 'bg-[#FEE2E2] dark:bg-[#3A1E22]/70'
+        : 'bg-[#FEF2F2]/80 dark:bg-[#2B171A]/45'
+      : isRowHovered && isColHovered
+        ? 'bg-[#FBF0A8]/90 dark:bg-[#3F3A16]/85'
+        : isRowHovered || isColHovered
+          ? 'bg-[#FDF8D6]/60 dark:bg-[#2E2B14]/45'
+          : isWeekend
+            ? 'bg-[#ECEFF2]/80 dark:bg-[#1E232A]'
+            : '';
 
   if (cell?.code === 'V') {
     return `${bg} text-[#7A8491] dark:text-[#6E7785]`;
@@ -164,6 +177,7 @@ export function ShiftScheduleModule({
   const [undoStack, setUndoStack] = useState<ShiftScheduleDocument[]>([]);
   const [activeCell, setActiveCell] = useState<ActiveCellTarget | null>(null);
   const [hoveredEmpId, setHoveredEmpId] = useState<string | null>(null);
+  const [hoveredDay0, setHoveredDay0] = useState<number | null>(null);
   const [rosterOpen, setRosterOpen] = useState<boolean>(false);
   const [historyOpen, setHistoryOpen] = useState<boolean>(false);
   const [saveState, setSaveState] = useState<
@@ -231,7 +245,7 @@ export function ShiftScheduleModule({
   // Persist newly visited auto-filled month into doc so subsequent months can chain from it
   useEffect(() => {
     if (!hydrated) return;
-    if (activeSubView === 'year') return;
+    if (activeSubView === 'year' || activeSubView === 'vacations') return;
     if (!doc.months[monthKey]) {
       const generated = autoFillMonth(
         monthKey,
@@ -262,12 +276,22 @@ export function ShiftScheduleModule({
     [year, doc]
   );
 
+  const yearVacations = useMemo<Record<string, EmployeeVacationRecord>>(() => {
+    const stored = doc.vacationsByYear?.[String(year)];
+    if (stored) return stored;
+    if (year === 2026) return buildDefaultVacations2026();
+    return {};
+  }, [doc.vacationsByYear, year]);
+
   const monthTitle = useMemo(() => formatMonthTitleRu(monthKey), [monthKey]);
   const monthVersions = doc.versions?.[monthKey] ?? [];
 
   useEffect(() => {
     onMetaChange?.({
-      monthTitle: activeSubView === 'year' ? `${year} год` : monthTitle,
+      monthTitle:
+        activeSubView === 'year' || activeSubView === 'vacations'
+          ? `${year} год`
+          : monthTitle,
       employeesCount: doc.employees.length,
       deviationDays: metrics.totalDeviationDays,
       saveState,
@@ -594,6 +618,66 @@ export function ShiftScheduleModule({
     [onSelectSubView]
   );
 
+  // Vacation Schedule actions
+  const handleUpdateVacation = useCallback(
+    (employeeId: string, partKey: 'part1' | 'part2', nextPart: VacationPart) => {
+      pushUndoAndUpdate((prev) => {
+        const yKey = String(year);
+        const existingYear =
+          prev.vacationsByYear?.[yKey] ??
+          (year === 2026 ? buildDefaultVacations2026() : {});
+        const existingEmp: EmployeeVacationRecord = existingYear[employeeId] ?? {
+          part1: { startDate: '', days: 0 },
+          part2: { startDate: '', days: 0 },
+        };
+        return {
+          ...prev,
+          updatedAt: new Date().toISOString(),
+          vacationsByYear: {
+            ...(prev.vacationsByYear ?? {}),
+            [yKey]: {
+              ...existingYear,
+              [employeeId]: {
+                ...existingEmp,
+                [partKey]: nextPart,
+              },
+            },
+          },
+        };
+      });
+    },
+    [year, pushUndoAndUpdate]
+  );
+
+  const handleSyncVacationsToShifts = useCallback((): number => {
+    const result = applyVacationsToShiftMonths(year, doc, yearVacations);
+    if (result.affectedMonthKeys.length === 0) return 0;
+
+    pushUndoAndUpdate((prev) => {
+      let nextVersions = prev.versions ?? {};
+      for (const mk of result.affectedMonthKeys) {
+        const existingMonth = prev.months[mk];
+        if (existingMonth) {
+          nextVersions = withSnapshotIfDifferent(
+            { ...prev, versions: nextVersions },
+            mk,
+            existingMonth.cells,
+            `До переноса отпусков ${year} г.`,
+            'auto_before_edit'
+          );
+        }
+      }
+      const applied = applyVacationsToShiftMonths(year, prev, yearVacations);
+      return {
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        versions: nextVersions,
+        months: applied.months,
+      };
+    });
+    return result.affectedMonthKeys.length;
+  }, [year, doc, yearVacations, pushUndoAndUpdate]);
+
   const handleSaveRoster = useCallback(
     (
       nextHeader: ScheduleHeaderInfo,
@@ -677,7 +761,7 @@ export function ShiftScheduleModule({
       <div className="print:hidden bg-white dark:bg-[#1B1F24] border-b border-[#D4DAE1] dark:border-[#3A414B] px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
         {/* Left: Period Navigator (Month or Year) + Quiet Status Text */}
         <div className="flex items-center gap-4 min-w-0 flex-wrap">
-          {activeSubView === 'year' ? (
+          {activeSubView === 'year' || activeSubView === 'vacations' ? (
             <div className="inline-flex items-center bg-[#F4F5F7] dark:bg-[#121417] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-0.5">
               <button
                 type="button"
@@ -740,6 +824,8 @@ export function ShiftScheduleModule({
               <span className="tabular-nums">
                 Норма {annualMetrics.annualNormHours} ч/год
               </span>
+            ) : activeSubView === 'vacations' ? (
+              <span>График отпусков</span>
             ) : metrics.totalDeviationDays === 0 ? (
               <span className="text-[#2E8B3C] dark:text-[#46B958] font-medium">
                 Все смены по 24 ч
@@ -796,7 +882,7 @@ export function ShiftScheduleModule({
             </>
           )}
 
-          {/* View Switch: Monthly Table | Annual Balance | Print Form A4 */}
+          {/* View Switch: Monthly Table | Annual Balance | Vacations | Print Form A4 */}
           <div className="inline-flex p-0.5 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg border border-[#D4DAE1] dark:border-[#3A414B]">
             <button
               type="button"
@@ -829,6 +915,21 @@ export function ShiftScheduleModule({
               type="button"
               onClick={() => {
                 setActiveCell(null);
+                onSelectSubView('vacations');
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                activeSubView === 'vacations'
+                  ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] shadow-xs'
+                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+              }`}
+            >
+              <Palmtree className="w-3.5 h-3.5" />
+              Отпуска
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveCell(null);
                 onSelectSubView('print');
               }}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
@@ -843,7 +944,7 @@ export function ShiftScheduleModule({
           </div>
 
           {/* Version History Drawer Trigger (monthly views) */}
-          {activeSubView !== 'year' && (
+          {activeSubView !== 'year' && activeSubView !== 'vacations' && (
             <button
               type="button"
               onClick={() => {
@@ -900,6 +1001,17 @@ export function ShiftScheduleModule({
             onFillYear={handleFillFullYear}
             onOpenMonth={handleOpenMonthFromAnnual}
           />
+        ) : activeSubView === 'vacations' ? (
+          <VacationScheduleView
+            year={year}
+            header={doc.header}
+            groups={doc.groups}
+            employees={doc.employees}
+            vacations={yearVacations}
+            onUpdateVacation={handleUpdateVacation}
+            onSyncToShifts={handleSyncVacationsToShifts}
+            onPrint={handlePrint}
+          />
         ) : activeSubView === 'print' ? (
           /* On-screen exact A4 Landscape Preview */
           <div className="flex flex-col items-center gap-3">
@@ -931,7 +1043,13 @@ export function ShiftScheduleModule({
           <div className="space-y-3">
             <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
               <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-xs select-none min-w-[1260px]">
+                <table
+                  className="w-full border-collapse text-xs select-none min-w-[1260px]"
+                  onMouseLeave={() => {
+                    setHoveredEmpId(null);
+                    setHoveredDay0(null);
+                  }}
+                >
                   <thead>
                     <tr className="bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7]">
                       <th
@@ -980,15 +1098,24 @@ export function ShiftScheduleModule({
                     <tr className="bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7]">
                       {daysMeta.map((dm, idx) => {
                         const isColDeficit = deficitDaysAnyGroup[idx];
+                        const isColHovered = hoveredDay0 === idx;
                         return (
                           <th
                             key={dm.day1}
-                            className={`border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-0.5 py-1 text-center w-[28px] min-w-[28px] ${
+                            onMouseEnter={() => {
+                              setHoveredDay0(idx);
+                              setHoveredEmpId(null);
+                            }}
+                            className={`border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-0.5 py-1 text-center w-[28px] min-w-[28px] transition-colors ${
                               isColDeficit
-                                ? 'bg-[#FEE2E2] dark:bg-[#4A2026] text-[#B91C1C] dark:text-[#FCA5A5]'
-                                : dm.isWeekend
-                                  ? 'bg-[#E2E6EC] dark:bg-[#2E3540] text-[#121417] dark:text-[#F3F5F7]'
-                                  : ''
+                                ? isColHovered
+                                  ? 'bg-[#FECACA] dark:bg-[#5E232B] text-[#991B1B] dark:text-[#FECACA] ring-1 ring-inset ring-[#DC2626]'
+                                  : 'bg-[#FEE2E2] dark:bg-[#4A2026] text-[#B91C1C] dark:text-[#FCA5A5]'
+                                : isColHovered
+                                  ? 'bg-[#F7E97C] dark:bg-[#423D17] text-[#121417] dark:text-[#FEF08A]'
+                                  : dm.isWeekend
+                                    ? 'bg-[#E2E6EC] dark:bg-[#2E3540] text-[#121417] dark:text-[#F3F5F7]'
+                                    : ''
                             }`}
                           >
                             <div className="font-mono tabular-nums text-[11px] font-semibold leading-tight">
@@ -998,7 +1125,9 @@ export function ShiftScheduleModule({
                               className={`text-[9px] font-normal leading-none mt-0.5 ${
                                 isColDeficit
                                   ? 'text-[#B91C1C] dark:text-[#FCA5A5]'
-                                  : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                                  : isColHovered
+                                    ? 'text-[#121417] dark:text-[#FEF08A] font-medium'
+                                    : 'text-[#5B6470] dark:text-[#A7B0BA]'
                               }`}
                             >
                               {dm.weekdayShort}
@@ -1049,24 +1178,24 @@ export function ShiftScheduleModule({
                                 {/* Top sub-row */}
                                 <tr
                                   onMouseEnter={() => setHoveredEmpId(emp.id)}
-                                  onMouseLeave={() =>
-                                    setHoveredEmpId((curr) => (curr === emp.id ? null : curr))
-                                  }
                                 >
                                   <td
                                     rowSpan={2}
+                                    onMouseEnter={() => setHoveredDay0(null)}
                                     className={`${empBorderTop} ${empBorderBottom} border-r border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-center font-mono tabular-nums text-[11px] text-[#5B6470] dark:text-[#A7B0BA] sticky left-0 z-10 transition-colors ${stickyBg}`}
                                   >
                                     {rowSeq}
                                   </td>
                                   <td
                                     rowSpan={2}
+                                    onMouseEnter={() => setHoveredDay0(null)}
                                     className={`${empBorderTop} ${empBorderBottom} border-r border-[#D4DAE1] dark:border-[#3A414B] px-2.5 py-1.5 font-semibold text-[11.5px] leading-snug text-[#121417] dark:text-[#F3F5F7] sticky left-8 z-10 transition-colors ${stickyBg}`}
                                   >
                                     {emp.fullName}
                                   </td>
                                   <td
                                     rowSpan={2}
+                                    onMouseEnter={() => setHoveredDay0(null)}
                                     className={`${empBorderTop} ${empBorderBottom} border-r border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-center font-mono tabular-nums text-[11px] text-[#121417] dark:text-[#F3F5F7] transition-colors ${
                                       isRowHovered ? 'bg-[#FDF8D6]/55 dark:bg-[#2E2B14]/45' : ''
                                     }`}
@@ -1075,6 +1204,7 @@ export function ShiftScheduleModule({
                                   </td>
                                   <td
                                     rowSpan={2}
+                                    onMouseEnter={() => setHoveredDay0(null)}
                                     className={`${empBorderTop} ${empBorderBottom} border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-1 text-[11px] leading-tight text-[#5B6470] dark:text-[#A7B0BA] transition-colors ${
                                       isRowHovered ? 'bg-[#FDF8D6]/55 dark:bg-[#2E2B14]/45' : ''
                                     }`}
@@ -1082,6 +1212,7 @@ export function ShiftScheduleModule({
                                     {emp.position}
                                   </td>
                                   <td
+                                    onMouseEnter={() => setHoveredDay0(null)}
                                     className={`${empBorderTop} border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-0.5 text-[10px] font-semibold text-center text-[#121417] dark:text-[#F3F5F7] ${
                                       isRowHovered
                                         ? 'bg-[#FDF8D6]/70 dark:bg-[#2E2B14]/55'
@@ -1099,10 +1230,12 @@ export function ShiftScheduleModule({
                                       activeCell?.day0 === idx;
                                     const isGroupDeficit = (ctrl?.dailyTotals[idx] ?? 24) < 24;
                                     const isAnyDeficit = deficitDaysAnyGroup[idx];
+                                    const isColHovered = hoveredDay0 === idx;
 
                                     return (
                                       <td
                                         key={dm.day1}
+                                        onMouseEnter={() => setHoveredDay0(idx)}
                                         onClick={(e) => {
                                           const rect = (
                                             e.currentTarget as HTMLElement
@@ -1118,7 +1251,8 @@ export function ShiftScheduleModule({
                                           dm.isWeekend,
                                           isGroupDeficit,
                                           isAnyDeficit,
-                                          isRowHovered
+                                          isRowHovered,
+                                          isColHovered
                                         )} ${
                                           isSelected
                                             ? 'ring-2 ring-inset ring-[#E6C800] z-10'
@@ -1138,6 +1272,7 @@ export function ShiftScheduleModule({
 
                                   <td
                                     rowSpan={2}
+                                    onMouseEnter={() => setHoveredDay0(null)}
                                     className={`${empBorderTop} ${empBorderBottom} border-r border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-center font-mono tabular-nums text-[11.5px] font-semibold text-[#121417] dark:text-[#F3F5F7] ${
                                       isRowHovered ? 'bg-[#FDF8D6]/55 dark:bg-[#2E2B14]/45' : ''
                                     }`}
@@ -1146,6 +1281,7 @@ export function ShiftScheduleModule({
                                   </td>
                                   <td
                                     rowSpan={2}
+                                    onMouseEnter={() => setHoveredDay0(null)}
                                     className={`${empBorderTop} ${empBorderBottom} border-r border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-center font-mono tabular-nums text-[11.5px] font-semibold text-[#121417] dark:text-[#F3F5F7] ${
                                       isRowHovered ? 'bg-[#FDF8D6]/55 dark:bg-[#2E2B14]/45' : ''
                                     }`}
@@ -1154,6 +1290,7 @@ export function ShiftScheduleModule({
                                   </td>
                                   <td
                                     rowSpan={2}
+                                    onMouseEnter={() => setHoveredDay0(null)}
                                     className={`${empBorderTop} ${empBorderBottom} px-1.5 py-1 text-center font-mono tabular-nums text-[12px] font-bold text-[#121417] dark:text-[#E6C800] ${
                                       isRowHovered
                                         ? 'bg-[#FDF8D6] dark:bg-[#2E2B14]'
@@ -1167,11 +1304,9 @@ export function ShiftScheduleModule({
                                 {/* Bottom sub-row ("В том числе" / night hours) */}
                                 <tr
                                   onMouseEnter={() => setHoveredEmpId(emp.id)}
-                                  onMouseLeave={() =>
-                                    setHoveredEmpId((curr) => (curr === emp.id ? null : curr))
-                                  }
                                 >
                                   <td
+                                    onMouseEnter={() => setHoveredDay0(null)}
                                     className={`${empBorderBottom} border-r border-[#D4DAE1] dark:border-[#3A414B] px-1 py-0.5 text-[9.5px] text-center text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap ${
                                       isRowHovered
                                         ? 'bg-[#FDF8D6]/70 dark:bg-[#2E2B14]/55'
@@ -1189,18 +1324,26 @@ export function ShiftScheduleModule({
                                       activeCell?.day0 === idx;
                                     const isGroupDeficit = (ctrl?.dailyTotals[idx] ?? 24) < 24;
                                     const isAnyDeficit = deficitDaysAnyGroup[idx];
+                                    const isColHovered = hoveredDay0 === idx;
                                     const bottomBg = isGroupDeficit
-                                      ? 'bg-[#FEE2E2] dark:bg-[#3A1E22]/85'
+                                      ? isColHovered
+                                        ? 'bg-[#FECACA] dark:bg-[#4A2026]'
+                                        : 'bg-[#FEE2E2] dark:bg-[#3A1E22]/85'
                                       : isAnyDeficit
-                                        ? 'bg-[#FEF2F2]/80 dark:bg-[#2B171A]/45'
-                                        : isRowHovered
-                                          ? 'bg-[#FDF8D6]/55 dark:bg-[#2E2B14]/45'
-                                          : dm.isWeekend
-                                            ? 'bg-[#ECEFF2]/80 dark:bg-[#1E232A]'
-                                            : '';
+                                        ? isColHovered
+                                          ? 'bg-[#FEE2E2] dark:bg-[#3A1E22]/70'
+                                          : 'bg-[#FEF2F2]/80 dark:bg-[#2B171A]/45'
+                                        : isRowHovered && isColHovered
+                                          ? 'bg-[#FBF0A8]/90 dark:bg-[#3F3A16]/85'
+                                          : isRowHovered || isColHovered
+                                            ? 'bg-[#FDF8D6]/60 dark:bg-[#2E2B14]/45'
+                                            : dm.isWeekend
+                                              ? 'bg-[#ECEFF2]/80 dark:bg-[#1E232A]'
+                                              : '';
                                     return (
                                       <td
                                         key={dm.day1}
+                                        onMouseEnter={() => setHoveredDay0(idx)}
                                         onClick={(e) => {
                                           const rect = (
                                             e.currentTarget as HTMLElement
@@ -1232,14 +1375,21 @@ export function ShiftScheduleModule({
 
                           {/* Inline Control Row (Machinists "ВСЕГО") */}
                           {group.controlPlacement === 'inline' && ctrl && (
-                            <tr className="bg-[#F4F5F7] dark:bg-[#23282F]">
+                            <tr
+                              className="bg-[#F4F5F7] dark:bg-[#23282F]"
+                              onMouseEnter={() => setHoveredEmpId(null)}
+                            >
                               <td
                                 colSpan={4}
+                                onMouseEnter={() => setHoveredDay0(null)}
                                 className="border-b-[2px] border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-2.5 py-1 text-[10.5px] font-medium text-[#5B6470] dark:text-[#A7B0BA] sticky left-0 z-10 bg-[#F4F5F7] dark:bg-[#23282F]"
                               >
                                 Контроль: {group.name}
                               </td>
-                              <td className="border-b-[2px] border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-1 py-1 text-center text-[10px] font-bold text-[#121417] dark:text-[#F3F5F7]">
+                              <td
+                                onMouseEnter={() => setHoveredDay0(null)}
+                                className="border-b-[2px] border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-1 py-1 text-center text-[10px] font-bold text-[#121417] dark:text-[#F3F5F7]"
+                              >
                                 {group.controlLabel}
                               </td>
                               {daysMeta.map((dm, idx) => {
@@ -1247,17 +1397,21 @@ export function ShiftScheduleModule({
                                 const isDeficit = val < 24;
                                 const isOver = val > 24;
                                 const isAnyDeficit = deficitDaysAnyGroup[idx];
+                                const isColHovered = hoveredDay0 === idx;
                                 return (
                                   <td
                                     key={dm.day1}
-                                    className={`border-b-[2px] border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] py-1 text-center font-mono tabular-nums text-[11px] font-semibold ${
+                                    onMouseEnter={() => setHoveredDay0(idx)}
+                                    className={`border-b-[2px] border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] py-1 text-center font-mono tabular-nums text-[11px] font-semibold transition-colors ${
                                       isDeficit
                                         ? 'bg-[#FECACA] dark:bg-[#4A2026] text-[#B91C1C] dark:text-[#FCA5A5] font-bold'
                                         : isOver
                                           ? 'bg-[#FEF3C7] dark:bg-[#3A2E14] text-[#B45309] dark:text-[#FCD34D] font-bold'
                                           : isAnyDeficit
                                             ? 'bg-[#FEF2F2]/80 dark:bg-[#2B171A]/45 text-[#C00000] dark:text-[#F87171]'
-                                            : 'text-[#C00000] dark:text-[#F87171]'
+                                            : isColHovered
+                                              ? 'bg-[#F7E97C]/70 dark:bg-[#3F3A16] text-[#C00000] dark:text-[#FCA5A5]'
+                                              : 'text-[#C00000] dark:text-[#F87171]'
                                     }`}
                                   >
                                     {val}
@@ -1266,6 +1420,7 @@ export function ShiftScheduleModule({
                               })}
                               <td
                                 colSpan={3}
+                                onMouseEnter={() => setHoveredDay0(null)}
                                 className="border-b-[2px] border-b-[#475569] dark:border-b-[#7A8699] px-2 py-1 text-center font-mono tabular-nums text-[10.5px] text-[#5B6470] dark:text-[#A7B0BA]"
                               >
                                 {ctrl.deviationDays.length === 0
@@ -1286,9 +1441,11 @@ export function ShiftScheduleModule({
                         <tr
                           key={`ctrl_bottom_${group.id}`}
                           className="bg-[#F4F5F7] dark:bg-[#23282F]"
+                          onMouseEnter={() => setHoveredEmpId(null)}
                         >
                           <td
                             colSpan={5}
+                            onMouseEnter={() => setHoveredDay0(null)}
                             className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-2.5 py-1 text-right text-[11px] font-semibold text-[#121417] dark:text-[#F3F5F7] sticky left-0 z-10 bg-[#F4F5F7] dark:bg-[#23282F]"
                           >
                             {group.controlLabel}
@@ -1298,17 +1455,21 @@ export function ShiftScheduleModule({
                             const isDeficit = val < 24;
                             const isOver = val > 24;
                             const isAnyDeficit = deficitDaysAnyGroup[idx];
+                            const isColHovered = hoveredDay0 === idx;
                             return (
                               <td
                                 key={dm.day1}
-                                className={`border-b border-r border-[#D4DAE1] dark:border-[#3A414B] py-1 text-center font-mono tabular-nums text-[11px] font-semibold ${
+                                onMouseEnter={() => setHoveredDay0(idx)}
+                                className={`border-b border-r border-[#D4DAE1] dark:border-[#3A414B] py-1 text-center font-mono tabular-nums text-[11px] font-semibold transition-colors ${
                                   isDeficit
                                     ? 'bg-[#FECACA] dark:bg-[#4A2026] text-[#B91C1C] dark:text-[#FCA5A5] font-bold'
                                     : isOver
                                       ? 'bg-[#FEF3C7] dark:bg-[#3A2E14] text-[#B45309] dark:text-[#FCD34D] font-bold'
                                       : isAnyDeficit
                                         ? 'bg-[#FEF2F2]/80 dark:bg-[#2B171A]/45 text-[#121417] dark:text-[#D5DCE4]'
-                                        : 'text-[#121417] dark:text-[#D5DCE4]'
+                                        : isColHovered
+                                          ? 'bg-[#F7E97C]/70 dark:bg-[#3F3A16] text-[#121417] dark:text-[#FEF08A]'
+                                          : 'text-[#121417] dark:text-[#D5DCE4]'
                                 }`}
                               >
                                 {val}
@@ -1317,6 +1478,7 @@ export function ShiftScheduleModule({
                           })}
                           <td
                             colSpan={3}
+                            onMouseEnter={() => setHoveredDay0(null)}
                             className="border-b border-[#D4DAE1] dark:border-[#3A414B] px-2 py-1 text-center font-mono tabular-nums text-[10.5px] text-[#5B6470] dark:text-[#A7B0BA]"
                           >
                             {ctrl.deviationDays.length === 0
@@ -1392,13 +1554,21 @@ export function ShiftScheduleModule({
         />
       )}
 
-      {/* Dedicated Print-Only Output (exact monthly form or annual balance form) */}
+      {/* Dedicated Print-Only Output (monthly shift form, annual balance, or vacation schedule form) */}
       <div className="hidden print:block">
         {activeSubView === 'year' ? (
           <AnnualSchedulePrintForm
             header={doc.header}
             groups={doc.groups}
             metrics={annualMetrics}
+          />
+        ) : activeSubView === 'vacations' ? (
+          <VacationSchedulePrintForm
+            year={year}
+            header={doc.header}
+            groups={doc.groups}
+            employees={doc.employees}
+            vacations={yearVacations}
           />
         ) : (
           <ShiftSchedulePrintForm

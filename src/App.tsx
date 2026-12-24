@@ -19,6 +19,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  Palmtree,
   PanelLeftClose,
   PanelLeftOpen,
   Printer,
@@ -1453,6 +1454,7 @@ export default function App() {
               [
                 { id: 'editor' as ScheduleSubView, label: 'График на месяц', icon: Table2 },
                 { id: 'year' as ScheduleSubView, label: 'Годовой баланс', icon: CalendarRange },
+                { id: 'vacations' as ScheduleSubView, label: 'График отпусков', icon: Palmtree },
                 { id: 'print' as ScheduleSubView, label: 'Бланк для печати', icon: Eye },
               ] as const
             ).map((item) => {
@@ -2089,7 +2091,9 @@ export default function App() {
                           ? 'Бланк графика (А4)'
                           : scheduleSubView === 'year'
                             ? 'Годовой баланс часов'
-                            : 'График сменности'
+                            : scheduleSubView === 'vacations'
+                              ? 'График отпусков'
+                              : 'График сменности'
                         : adminSubView === 'users'
                           ? 'Пользователи и роли'
                           : 'Журнал действий'}
