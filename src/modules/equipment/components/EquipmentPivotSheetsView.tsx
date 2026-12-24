@@ -8,6 +8,7 @@ import {
   PlusSquare,
 } from 'lucide-react';
 import { ComputedEquipmentRow, EquipmentShiftKind } from '../types';
+import { HeaderPortal } from '../../../lib/headerPortal';
 import { formatDurationHMS, formatRuNum } from '../formulaEngine';
 import {
   buildPivotTree,
@@ -188,11 +189,12 @@ export const EquipmentPivotSheetsView: React.FC<EquipmentPivotSheetsViewProps> =
 
   return (
     <div className="space-y-3">
-      {/* Compact Excel Pivot Filter & Action Bar */}
-      <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">{meta.title}</h2>
-          <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] mt-0.5">{meta.subtitle}</p>
+      {/* Compact Excel Pivot Filter & Action Bar in Header */}
+      <HeaderPortal>
+        <div className="min-w-0 flex items-center gap-2">
+          <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7] truncate" title={meta.subtitle}>
+            {meta.title}
+          </h2>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -252,7 +254,7 @@ export const EquipmentPivotSheetsView: React.FC<EquipmentPivotSheetsViewProps> =
             Экспорт листа XLSX
           </button>
         </div>
-      </div>
+      </HeaderPortal>
 
       {/* Pivot Table Container */}
       {tree.years.length === 0 ? (
@@ -448,9 +450,9 @@ const MotoPivotTable: React.FC<MotoTableProps> = ({
 
   return (
     <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden shadow-xs">
-      <div className="overflow-x-auto">
+      <div className="overflow-auto max-h-[calc(100vh-124px)]">
         <table className="w-full max-w-[920px] border-collapse text-xs">
-          <thead>
+          <thead className="sticky top-0 z-20 shadow-[0_1px_0_0_#E6C800]">
             <tr className="bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] border-b-2 border-[#E6C800]">
               <th className="px-3 py-2.5 text-left font-semibold border-r border-[#3A414B] min-w-[170px]">
                 Месяц / Дата
@@ -574,9 +576,9 @@ const KsoPivotTable: React.FC<KsoTableProps> = ({
         <span className="text-[#121417] dark:text-[#F3F5F7] font-mono">{shiftFilterSummary}</span>
       </div>
 
-      <div className="overflow-x-auto">
+      <div className="overflow-auto max-h-[calc(100vh-154px)]">
         <table className="w-full border-collapse text-xs">
-          <thead>
+          <thead className="sticky top-0 z-20 shadow-[0_1px_0_0_#2E8B3C]">
             <tr className="bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] border-b-2 border-[#2E8B3C]">
               <th className="px-3 py-2.5 text-left font-semibold border-r border-[#3A414B] min-w-[140px]">
                 Месяц
@@ -884,9 +886,9 @@ const BalancePivotTable: React.FC<BalanceTableProps> = ({
         <span className="text-[#121417] dark:text-[#F3F5F7] font-mono">{shiftFilterSummary}</span>
       </div>
 
-      <div className="overflow-x-auto">
+      <div className="overflow-auto max-h-[calc(100vh-154px)]">
         <table className="w-full max-w-[960px] border-collapse text-xs">
-          <thead>
+          <thead className="sticky top-0 z-20 shadow-[0_1px_0_0_#E6C800]">
             <tr className="bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] border-b-2 border-[#E6C800]">
               <th className="px-3 py-2.5 text-left font-semibold border-r border-[#3A414B] min-w-[155px]">
                 Даты

@@ -40,7 +40,7 @@
     "shelfConfig": {
       "reportCode": "ReportSaleReturn",
       "reportLabel": "Реализация товара (ReportSaleReturn)",
-      "productCode": "1",
+      "productCode": "-1",
       "paymentCode": "-1",
       "dayStartTime": "08:00",
       "nightStartTime": "20:00",

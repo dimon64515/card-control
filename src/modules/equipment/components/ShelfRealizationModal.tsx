@@ -18,6 +18,7 @@ import {
   parseShelfShiftBundles,
   ShelfShiftRawBundle,
   subtractOneMinute,
+  summarizeShelfBundleDiagnostics,
 } from '../shelfRealization';
 import { addDaysIso, formatRuNum, isoToRuDate, shiftKindLabel } from '../formulaEngine';
 import { UserRole } from '../../../lib/authClient';
@@ -178,7 +179,7 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
         const bundle = await fetchShelfShiftRealizationFromServer({
           window: w,
           reportCode: cleanCode,
-          product: config.productCode || '1',
+          product: config.productCode || '-1',
           payment: config.paymentCode || '-1',
         });
         bundles.push(bundle);
@@ -568,8 +569,40 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
               </div>
 
               {parseResult.shifts.length === 0 ? (
-                <div className="p-6 text-center text-xs text-[#5B6470] dark:text-[#A7B0BA] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg">
-                  Не найдено смен с ненулевой реализацией за выбранный период.
+                <div className="p-4 text-xs text-[#5B6470] dark:text-[#A7B0BA] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg space-y-2.5">
+                  <div className="text-center font-medium text-[#121417] dark:text-[#F3F5F7]">
+                    Не найдено смен с ненулевой реализацией за выбранный период.
+                  </div>
+                  {lastRawBundles.length > 0 && (
+                    <details className="bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md p-2.5">
+                      <summary className="cursor-pointer select-none font-medium text-[#121417] dark:text-[#F3F5F7]">
+                        Показать диагностику ответа Shelf ({lastRawBundles.length}{' '}
+                        {lastRawBundles.length === 1 ? 'окно' : 'окон'})
+                      </summary>
+                      <div className="mt-2 space-y-2 font-mono text-[11px] overflow-x-auto">
+                        {lastRawBundles.map((b, i) => (
+                          <div key={i} className="space-y-1">
+                            <div className="text-[#121417] dark:text-[#F3F5F7] font-semibold">
+                              {summarizeShelfBundleDiagnostics(b)}
+                            </div>
+                            <pre className="whitespace-pre-wrap break-all bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded p-2 max-h-40 overflow-y-auto text-[10px] text-[#5B6470] dark:text-[#A7B0BA]">
+                              {b.saleCsv
+                                .replace(/\r\n/g, '\n')
+                                .split('\n')
+                                .slice(0, 14)
+                                .join('\n') || '(пустой ответ ReportSaleReturn)'}
+                              {'\n--- ReportCheckAverage ---\n'}
+                              {b.checkAvgCsv
+                                .replace(/\r\n/g, '\n')
+                                .split('\n')
+                                .slice(0, 12)
+                                .join('\n') || '(пустой ответ ReportCheckAverage)'}
+                            </pre>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
                 </div>
               ) : (
                 <div className="border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-x-auto">

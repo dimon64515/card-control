@@ -4,7 +4,6 @@ import {
   CalendarCheck2,
   Check,
   Eye,
-  Printer,
   Table2,
   X,
 } from 'lucide-react';
@@ -33,7 +32,6 @@ interface VacationScheduleViewProps {
     nextPart: VacationPart
   ) => void;
   onSyncToShifts: () => number;
-  onPrint: () => void;
 }
 
 const EMPTY_RECORD: EmployeeVacationRecord = {
@@ -60,7 +58,6 @@ export function VacationScheduleView({
   vacations,
   onUpdateVacation,
   onSyncToShifts,
-  onPrint,
 }: VacationScheduleViewProps) {
   const [subMode, setSubMode] = useState<'edit' | 'preview'>('edit');
   const [syncedMonthsCount, setSyncedMonthsCount] = useState<number | null>(null);
@@ -165,15 +162,6 @@ export function VacationScheduleView({
             <CalendarCheck2 className="w-3.5 h-3.5 text-[#2E8B3C] dark:text-[#46B958]" />
             Внести в график смен
           </button>
-
-          <button
-            type="button"
-            onClick={onPrint}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors whitespace-nowrap"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            Печать формы
-          </button>
         </div>
       </div>
 
@@ -211,49 +199,49 @@ export function VacationScheduleView({
         </div>
       ) : (
         <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
-          <div className="overflow-x-auto">
+          <div className="overflow-auto max-h-[calc(100vh-170px)]">
             <table className="w-full border-collapse text-xs min-w-[920px]">
-              <thead>
+              <thead className="sticky top-0 z-20 shadow-[0_1px_0_0_#475569] dark:shadow-[0_1px_0_0_#7A8699]">
                 <tr className="bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7]">
                   <th
                     rowSpan={2}
-                    className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-2 text-[11px] font-semibold text-center w-10"
+                    className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-2 text-[11px] font-semibold text-center w-10 bg-[#F4F5F7] dark:bg-[#23282F]"
                   >
                     №
                   </th>
                   <th
                     rowSpan={2}
-                    className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-3 py-2 text-[11px] font-semibold text-left min-w-[200px]"
+                    className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-3 py-2 text-[11px] font-semibold text-left min-w-[200px] bg-[#F4F5F7] dark:bg-[#23282F]"
                   >
                     ФИО
                   </th>
                   <th
                     rowSpan={2}
-                    className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-2 text-[11px] font-semibold text-center w-14"
+                    className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-2 text-[11px] font-semibold text-center w-14 bg-[#F4F5F7] dark:bg-[#23282F]"
                   >
                     Таб.
                   </th>
                   <th
                     rowSpan={2}
-                    className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-3 py-2 text-[11px] font-semibold text-left min-w-[175px]"
+                    className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-3 py-2 text-[11px] font-semibold text-left min-w-[175px] bg-[#F4F5F7] dark:bg-[#23282F]"
                   >
                     Должность
                   </th>
                   <th
                     colSpan={3}
-                    className="border-b border-[#D4DAE1] dark:border-[#3A414B] px-2 py-1.5 text-[11px] font-semibold text-center"
+                    className="border-b border-[#D4DAE1] dark:border-[#3A414B] px-2 py-1.5 text-[11px] font-semibold text-center bg-[#F4F5F7] dark:bg-[#23282F]"
                   >
                     Количество дней / ДАТА ({year} год)
                   </th>
                 </tr>
                 <tr className="bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7]">
-                  <th className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-3 py-1.5 text-[11px] font-semibold text-center min-w-[215px]">
+                  <th className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-3 py-1.5 text-[11px] font-semibold text-center min-w-[215px] bg-[#F4F5F7] dark:bg-[#23282F]">
                     Первая часть отпуска
                   </th>
-                  <th className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-3 py-1.5 text-[11px] font-semibold text-center min-w-[215px]">
+                  <th className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-3 py-1.5 text-[11px] font-semibold text-center min-w-[215px] bg-[#F4F5F7] dark:bg-[#23282F]">
                     Вторая часть отпуска
                   </th>
-                  <th className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] px-3 py-1.5 text-[11px] font-semibold text-center w-[125px]">
+                  <th className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] px-3 py-1.5 text-[11px] font-semibold text-center w-[125px] bg-[#F4F5F7] dark:bg-[#23282F]">
                     Всего (28 дн.)
                   </th>
                 </tr>

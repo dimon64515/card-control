@@ -334,9 +334,9 @@ export const UsersRolesView: React.FC<UsersRolesViewProps> = ({ currentUser }) =
           </button>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="overflow-auto max-h-[calc(100vh-220px)]">
           <table className="w-full text-left border-collapse text-xs">
-            <thead>
+            <thead className="sticky top-0 z-20 shadow-[0_1px_0_0_#D4DAE1] dark:shadow-[0_1px_0_0_#3A414B]">
               <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] bg-[#ECEFF2] dark:bg-[#23282F] text-[#5B6470] dark:text-[#A7B0BA]">
                 <th className="py-2.5 px-5 font-semibold">Сотрудник</th>
                 <th className="py-2.5 px-3 font-semibold">Логин</th>

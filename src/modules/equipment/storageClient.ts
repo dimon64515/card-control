@@ -82,9 +82,7 @@ export function mergeWithEquipmentDefaults(
           ? 'Реализация товара (ReportSaleReturn)'
           : rawShelf!.reportLabel || rawShelf!.reportCode,
         productCode:
-          wasLegacyReport && (!rawShelf?.productCode || rawShelf.productCode === '-1')
-            ? '1'
-            : rawShelf?.productCode || DEFAULT_EQUIPMENT_SETTINGS.shelfConfig.productCode,
+          rawShelf?.productCode || DEFAULT_EQUIPMENT_SETTINGS.shelfConfig.productCode,
         paymentMapping: {
           ...DEFAULT_EQUIPMENT_SETTINGS.shelfConfig.paymentMapping,
           ...(rawPaymentMapping || {}),

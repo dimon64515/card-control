@@ -8,6 +8,7 @@ import {
   formatShortDateTimeFromUtcMs,
 } from '../lib/formatters';
 import { RiskLevelText, shiftTypeRuLabel } from './StatusText';
+import { HeaderPortal } from '../lib/headerPortal';
 
 interface ReceiptsViewProps {
   analysis: AuditAnalysis;
@@ -71,112 +72,113 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
   };
 
   return (
-    <div className="space-y-5">
-      {/* Filters */}
-      <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 space-y-3">
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="inline-flex items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
-              {(
-                [
-                  ['all', 'Все чеки'],
-                  ['flagged', 'С рисками'],
-                  ['rapid', 'Быстрые повторы'],
-                  ['cash5', 'Наличные 5%'],
-                ] as const
-              ).map(([val, label]) => (
-                <button
-                  key={val}
-                  type="button"
-                  onClick={() => updateFilter(() => setRiskFilter(val))}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                    riskFilter === val
-                      ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <div className="inline-flex items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
-              {(
-                [
-                  ['all', 'Любая оплата'],
-                  ['cash', 'Наличные'],
-                  ['card', 'Б/н карта'],
-                ] as const
-              ).map(([val, label]) => (
-                <button
-                  key={val}
-                  type="button"
-                  onClick={() => updateFilter(() => setPaymentFilter(val))}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                    paymentFilter === val
-                      ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] shadow-xs'
-                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <div className="inline-flex items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
-              {(
-                [
-                  ['all', 'Все смены'],
-                  ['day', 'День'],
-                  ['night', 'Ночь'],
-                ] as const
-              ).map(([val, label]) => (
-                <button
-                  key={val}
-                  type="button"
-                  onClick={() => updateFilter(() => setShiftFilter(val))}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                    shiftFilter === val
-                      ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] shadow-xs'
-                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+    <div className="space-y-3">
+      {/* Filters mounted in top header */}
+      <HeaderPortal>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-0.5 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
+            {(
+              [
+                ['all', 'Все чеки'],
+                ['flagged', 'С рисками'],
+                ['rapid', 'Быстрые повторы'],
+                ['cash5', 'Наличные 5%'],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => updateFilter(() => setRiskFilter(val))}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  riskFilter === val
+                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
 
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            <select
-              aria-label="Фильтр по наполнителю"
-              value={fillerFilter}
-              onChange={(e) => updateFilter(() => setFillerFilter(e.target.value))}
-              className="px-3 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg text-[#121417] dark:text-[#F3F5F7] focus:outline-none focus:border-[#E6C800]"
-            >
-              <option value="all">Все наполнители</option>
-              {fillerOptions.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-              <option value="__unassigned__">Без привязки к табелю</option>
-            </select>
+          <div className="inline-flex items-center gap-0.5 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
+            {(
+              [
+                ['all', 'Оплата'],
+                ['cash', 'Нал.'],
+                ['card', 'Б/н'],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => updateFilter(() => setPaymentFilter(val))}
+                className={`px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  paymentFilter === val
+                    ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] shadow-xs'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
 
-            <div className="relative sm:w-64">
-              <Search className="w-3.5 h-3.5 text-[#5B6470] dark:text-[#A7B0BA] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => updateFilter(() => setSearch(e.target.value))}
-                placeholder="№ чека, карта, ФИО..."
-                className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg text-[#121417] dark:text-[#F3F5F7] placeholder:text-[#7A8491] dark:placeholder:text-[#7B8591] focus:outline-none focus:border-[#E6C800]"
-              />
-            </div>
+          <div className="inline-flex items-center gap-0.5 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
+            {(
+              [
+                ['all', 'Смены'],
+                ['day', 'День'],
+                ['night', 'Ночь'],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => updateFilter(() => setShiftFilter(val))}
+                className={`px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  shiftFilter === val
+                    ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] shadow-xs'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
         </div>
 
-        <div className="flex items-center justify-between text-xs text-[#5B6470] dark:text-[#A7B0BA] pt-1 border-t border-[#ECEFF2] dark:border-[#3A414B]">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Фильтр по наполнителю"
+            value={fillerFilter}
+            onChange={(e) => updateFilter(() => setFillerFilter(e.target.value))}
+            className="px-2.5 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg text-[#121417] dark:text-[#F3F5F7] focus:outline-none focus:border-[#E6C800] max-w-[190px]"
+          >
+            <option value="all">Все наполнители</option>
+            {fillerOptions.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+            <option value="__unassigned__">Без привязки к табелю</option>
+          </select>
+
+          <div className="relative w-48 sm:w-56">
+            <Search className="w-3.5 h-3.5 text-[#5B6470] dark:text-[#A7B0BA] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => updateFilter(() => setSearch(e.target.value))}
+              placeholder="№ чека, карта, ФИО..."
+              className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg text-[#121417] dark:text-[#F3F5F7] placeholder:text-[#7A8491] dark:placeholder:text-[#7B8591] focus:outline-none focus:border-[#E6C800]"
+            />
+          </div>
+        </div>
+      </HeaderPortal>
+
+      {/* High-density Ledger Table */}
+      <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
+        <div className="px-4 py-2 border-b border-[#D4DAE1] dark:border-[#3A414B] bg-[#FAFBFD] dark:bg-[#1E232A] flex items-center justify-between text-xs text-[#5B6470] dark:text-[#A7B0BA]">
           <span className="tabular-nums">
             Найдено чеков:{' '}
             <strong className="text-[#121417] dark:text-[#F3F5F7]">
@@ -188,13 +190,10 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
             Страница {safePage} из {totalPages}
           </span>
         </div>
-      </div>
 
-      {/* High-density Ledger Table */}
-      <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="overflow-auto max-h-[calc(100vh-152px)]">
           <table className="w-full text-left border-collapse">
-            <thead>
+            <thead className="sticky top-0 z-20 shadow-[0_1px_0_0_#D4DAE1] dark:shadow-[0_1px_0_0_#3A414B]">
               <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] bg-[#ECEFF2] dark:bg-[#23282F] text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA]">
                 <th className="py-2.5 px-4">Дата и время</th>
                 <th className="py-2.5 px-3">№ чека</th>

@@ -29,12 +29,13 @@ export function createScheduleRouter(
   activityLog: ActivityLogStore
 ): Router {
   const router = express.Router();
-  const { resolveActorOrOperator } = createAuthMiddleware(authStore);
+  const { resolveActorOrOperator, requireRole } = createAuthMiddleware(authStore);
   const dataDir = path.join(rootDir, 'data');
   const scheduleFilePath = path.join(dataDir, 'shift-schedule.json');
 
   router.use(express.json({ limit: '5mb' }));
   router.use(resolveActorOrOperator);
+  router.use(requireRole('admin', 'manager'));
 
   router.get('/', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');

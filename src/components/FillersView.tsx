@@ -8,6 +8,7 @@ import {
   formatPct,
 } from '../lib/formatters';
 import { RiskLevelText, shiftTypeRuLabel } from './StatusText';
+import { HeaderPortal } from '../lib/headerPortal';
 
 interface FillersViewProps {
   analysis: AuditAnalysis;
@@ -52,7 +53,7 @@ export function FillersView({
   }, [analysis.shifts, shiftFilter, query]);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3">
       {!timesheet && (
         <div className="bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800]/60 dark:border-[#E6C800]/40 rounded-lg px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
@@ -74,14 +75,14 @@ export function FillersView({
         </div>
       )}
 
-      {/* Controls Bar */}
-      <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
+      {/* Controls Bar mounted in top header */}
+      <HeaderPortal>
+        <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
             <button
               type="button"
               onClick={() => setMode('fillers')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 mode === 'fillers'
                   ? 'bg-[#E6C800] text-[#121417] shadow-xs'
                   : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
@@ -92,7 +93,7 @@ export function FillersView({
             <button
               type="button"
               onClick={() => setMode('shifts')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 mode === 'shifts'
                   ? 'bg-[#E6C800] text-[#121417] shadow-xs'
                   : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
@@ -116,7 +117,7 @@ export function FillersView({
                   key={val}
                   type="button"
                   onClick={() => setShiftFilter(val)}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                     shiftFilter === val
                       ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] shadow-xs'
                       : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
@@ -129,7 +130,7 @@ export function FillersView({
           )}
         </div>
 
-        <div className="relative w-full lg:w-72">
+        <div className="relative w-52 sm:w-64">
           <Search className="w-3.5 h-3.5 text-[#5B6470] dark:text-[#A7B0BA] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
@@ -143,14 +144,14 @@ export function FillersView({
             className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg text-[#121417] dark:text-[#F3F5F7] placeholder:text-[#7A8491] dark:placeholder:text-[#7B8591] focus:outline-none focus:border-[#E6C800]"
           />
         </div>
-      </div>
+      </HeaderPortal>
 
       {/* Main Data Table */}
       <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
         {mode === 'fillers' ? (
-          <div className="overflow-x-auto">
+          <div className="overflow-auto max-h-[calc(100vh-108px)]">
             <table className="w-full text-left border-collapse">
-              <thead>
+              <thead className="sticky top-0 z-20 shadow-[0_1px_0_0_#D4DAE1] dark:shadow-[0_1px_0_0_#3A414B]">
                 <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] bg-[#ECEFF2] dark:bg-[#23282F] text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA]">
                   <th className="py-2.5 px-5">Наполнитель</th>
                   <th className="py-2.5 px-3 text-right">Смен (д/н)</th>
@@ -235,9 +236,9 @@ export function FillersView({
             </table>
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="overflow-auto max-h-[calc(100vh-108px)]">
             <table className="w-full text-left border-collapse">
-              <thead>
+              <thead className="sticky top-0 z-20 shadow-[0_1px_0_0_#D4DAE1] dark:shadow-[0_1px_0_0_#3A414B]">
                 <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] bg-[#ECEFF2] dark:bg-[#23282F] text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA]">
                   <th className="py-2.5 px-5">Дата и смена</th>
                   <th className="py-2.5 px-3">Наполнитель</th>

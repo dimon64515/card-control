@@ -198,9 +198,9 @@ function normalizeLegacyShelfConfigServer(raw: unknown): unknown {
   if (wasLegacyReport) {
     cfg.reportCode = 'ReportSaleReturn';
     cfg.reportLabel = 'Реализация товара (ReportSaleReturn)';
-    if (!cfg.productCode || cfg.productCode === '-1') {
-      cfg.productCode = '1';
-    }
+  }
+  if (!cfg.productCode) {
+    cfg.productCode = '-1';
   }
   if (cfg.paymentMapping && typeof cfg.paymentMapping === 'object' && !Array.isArray(cfg.paymentMapping)) {
     const pm = { ...(cfg.paymentMapping as Record<string, unknown>) };
@@ -1341,26 +1341,54 @@ export function createEquipmentRouter(
     }
 
     try {
-      // Warm session cookie once before parallel Shelf requests
+      // Warm session cookie once, then query Shelf SEQUENTIALLY to avoid concurrent session races on Shelf v1.42
       await getActiveShelfSessionCookie(baseUrl, false);
 
-      const saleReq = fetchShelfReportCsv(baseUrl, params, true);
-      const checkAvgReq = fetchShelfReportCsv(
-        baseUrl,
-        {
-          ...params,
-          reportCode: 'ReportCheckAverage',
-          product: '-1',
-          document: '-1',
-          payment: '-1',
-          format: '1',
-        },
-        true
-      );
-
-      const [saleRes, checkAvgRes] = await Promise.all([saleReq, checkAvgReq]);
+      const saleRes = await fetchShelfReportCsv(baseUrl, params, true);
       const saleDecoded = decodeShelfTextBuffer(new Uint8Array(saleRes.buffer));
-      const checkAvgDecoded = decodeShelfTextBuffer(new Uint8Array(checkAvgRes.buffer));
+
+      let checkAvgFileName = '';
+      let checkAvgCsv = '';
+      try {
+        const checkAvgRes = await fetchShelfReportCsv(
+          baseUrl,
+          {
+            ...params,
+            reportCode: 'ReportCheckAverage',
+            product: '-1',
+            document: '-1',
+            payment: '-1',
+            format: '1',
+          },
+          true
+        );
+        checkAvgFileName = checkAvgRes.fileName;
+        checkAvgCsv = decodeShelfTextBuffer(new Uint8Array(checkAvgRes.buffer)).text;
+      } catch {
+        // Fallback below via ReportDocumentSumm
+      }
+
+      // Optional backup for exact vehicle count if ReportCheckAverage returned no date data rows
+      let docSummCsv = '';
+      if (!checkAvgCsv || !/^"20\d{2}\.\d{2}\.\d{2}";/m.test(checkAvgCsv)) {
+        try {
+          const docSummRes = await fetchShelfReportCsv(
+            baseUrl,
+            {
+              ...params,
+              reportCode: 'ReportDocumentSumm',
+              product: '-1',
+              document: '-1',
+              payment: '-1',
+              format: '1',
+            },
+            true
+          );
+          docSummCsv = decodeShelfTextBuffer(new Uint8Array(docSummRes.buffer)).text;
+        } catch {
+          // Ignore fallback failure
+        }
+      }
 
       activityLog.append({
         userId: actor.id,
@@ -1369,18 +1397,20 @@ export function createEquipmentRouter(
         role: actor.role,
         module: 'equipment',
         action: 'shelf_realization_sync',
-        summary: `Выгружена реализация из Shelf за ${isoToRu(params.dateBegin)} ${params.timeBegin}–${isoToRu(params.dateEnd)} ${params.timeEnd} (${params.reportCode})`,
+        summary: `Выгружена реализация из Shelf за ${isoToRu(params.dateBegin)} ${params.timeBegin}–${isoToRu(params.dateEnd)} ${params.timeEnd} (${params.reportCode}, product=${params.product})`,
         ip: getClientIp(req),
       });
 
       res.setHeader('Cache-Control', 'no-store');
       res.status(200).json({
         reportCode: params.reportCode,
+        product: params.product,
         encoding: saleDecoded.encoding,
         saleFileName: saleRes.fileName,
         saleCsv: saleDecoded.text,
-        checkAvgFileName: checkAvgRes.fileName,
-        checkAvgCsv: checkAvgDecoded.text,
+        checkAvgFileName,
+        checkAvgCsv,
+        docSummCsv,
       });
     } catch (err) {
       const msg =

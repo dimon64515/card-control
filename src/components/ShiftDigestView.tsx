@@ -15,6 +15,7 @@ import {
 } from '../lib/cardsApi';
 import { formatInt, formatMoney, isoToRuDate } from '../lib/formatters';
 import { formatRuNum } from '../modules/equipment/formulaEngine';
+import { HeaderPortal } from '../lib/headerPortal';
 
 interface ShiftDigestViewProps {
   shelfConfigured: boolean;
@@ -168,21 +169,21 @@ export function ShiftDigestView({
 
   return (
     <div className="space-y-4">
-      {/* Header Control Bar */}
-      <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      {/* Header Control Bar mounted in top header */}
+      <HeaderPortal>
         <div className="min-w-0">
-          <div className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
-            Оперативная сводка на {isoToRuDate(digest.serverTodayIso)}
+          <div className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7] truncate">
+            Сводка на {isoToRuDate(digest.serverTodayIso)}
           </div>
-          <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
+          <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] truncate">
             Обновлено: <span className="font-mono tabular-nums">{formatIsoTimeRu(digest.generatedAt)}</span>
-            {' · '}Автовыгрузка Shelf (на сервере):{' '}
+            {' · '}Shelf:{' '}
             <span className="text-[#121417] dark:text-[#F3F5F7] font-medium">
               {scheduleLabelRu(digest.scheduler.schedule)}
             </span>
             {digest.scheduler.lastServerSyncAt && (
               <>
-                {' · '}Посл. выгрузка:{' '}
+                {' · '}Посл.:{' '}
                 <span className="font-mono tabular-nums">
                   {formatIsoTimeRu(digest.scheduler.lastServerSyncAt)}
                 </span>
@@ -244,7 +245,7 @@ export function ShiftDigestView({
             </>
           )}
         </div>
-      </div>
+      </HeaderPortal>
 
       {/* Inline Notice / Error */}
       {notice && (
@@ -385,9 +386,9 @@ export function ShiftDigestView({
               В журнале показателей пока нет заполненных смен.
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-auto max-h-[420px]">
               <table className="w-full text-left border-collapse text-xs">
-                <thead>
+                <thead className="sticky top-0 z-20 bg-white dark:bg-[#1B1F24] shadow-[0_1px_0_0_#D4DAE1] dark:shadow-[0_1px_0_0_#3A414B]">
                   <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
                     <th className="py-2 px-3 font-medium">Дата / смена</th>
                     <th className="py-2 px-2 font-medium">Персонал</th>
@@ -492,9 +493,9 @@ export function ShiftDigestView({
               Подозрительных карт за выбранный период не обнаружено.
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-auto max-h-[420px]">
               <table className="w-full text-left border-collapse text-xs">
-                <thead>
+                <thead className="sticky top-0 z-20 bg-white dark:bg-[#1B1F24] shadow-[0_1px_0_0_#D4DAE1] dark:shadow-[0_1px_0_0_#3A414B]">
                   <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
                     <th className="py-2 px-3 font-medium">Карта</th>
                     <th className="py-2 px-2 font-medium text-right">Повт.</th>

@@ -44,6 +44,7 @@ import {
   ShiftFilterMode,
 } from '../analyticsEngine';
 import { useTheme } from '../../../lib/theme';
+import { HeaderPortal } from '../../../lib/headerPortal';
 
 interface EquipmentAnalyticsViewProps {
   computedRows: ComputedEquipmentRow[];
@@ -591,11 +592,9 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Unified Filter & Comparison Command Strip */}
-      <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg">
-        {/* Row 1: Quick Period Presets + ±1 Day Steppers + Date Range Inputs + Month Jump */}
-        <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-2">
+      {/* Row 1: Quick Period Presets + ±1 Day Steppers + Date Range Inputs + Month Jump in Header */}
+      <HeaderPortal>
+        <div className="flex flex-wrap items-center gap-2">
             {/* Quick Period Presets */}
             <div
               role="group"
@@ -718,11 +717,11 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                 <option value="ALL">Весь журнал</option>
               </select>
             )}
-          </div>
         </div>
+      </HeaderPortal>
 
-        {/* Row 2: Comparison Controls + Shift Filter + Granularity */}
-        <div className="px-4 py-2.5 border-t border-[#E6EAEF] dark:border-[#2C333C] flex flex-wrap items-center justify-between gap-2.5 bg-[#FAFBFD] dark:bg-[#171A1F] rounded-b-lg">
+      {/* Row 2: Comparison Controls + Shift Filter + Granularity */}
+      <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-2 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="inline-flex items-center gap-1.5 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
               <GitCompareArrows className="w-3.5 h-3.5 shrink-0" />
@@ -846,7 +845,6 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                 ))}
               </div>
             </div>
-          </div>
         </div>
       </div>
 

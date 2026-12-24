@@ -138,17 +138,17 @@ export function AnnualScheduleView({
 
       {/* Annual Matrix Table */}
       <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="overflow-auto max-h-[calc(100vh-165px)]">
           <table className="w-full border-collapse text-xs min-w-[1140px]">
-            <thead>
+            <thead className="sticky top-0 z-20 shadow-[0_1px_0_0_#D4DAE1] dark:shadow-[0_1px_0_0_#3A414B]">
               <tr className="bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7]">
-                <th className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-2 text-[11px] font-semibold text-center w-9 sticky left-0 z-20 bg-[#F4F5F7] dark:bg-[#23282F]">
+                <th className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-2 text-[11px] font-semibold text-center w-9 sticky left-0 z-30 bg-[#F4F5F7] dark:bg-[#23282F]">
                   №
                 </th>
-                <th className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-2.5 py-2 text-[11px] font-semibold text-left min-w-[185px] sticky left-9 z-20 bg-[#F4F5F7] dark:bg-[#23282F]">
+                <th className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-2.5 py-2 text-[11px] font-semibold text-left min-w-[185px] sticky left-9 z-30 bg-[#F4F5F7] dark:bg-[#23282F]">
                   ФИО
                 </th>
-                <th className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-2 text-[11px] font-semibold text-left min-w-[125px]">
+                <th className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-2 text-[11px] font-semibold text-left min-w-[125px] bg-[#F4F5F7] dark:bg-[#23282F]">
                   Должность
                 </th>
                 {SHORT_MONTHS_RU.map((label, mIdx) => {
@@ -159,7 +159,7 @@ export function AnnualScheduleView({
                       key={mk}
                       onClick={() => onOpenMonth(mk)}
                       title={`Открыть ${label} ${year} в редакторе`}
-                      className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1.5 text-center w-[54px] cursor-pointer hover:bg-[#E2E6EC] dark:hover:bg-[#2C333C] transition-colors"
+                      className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1.5 text-center w-[54px] cursor-pointer bg-[#F4F5F7] dark:bg-[#23282F] hover:bg-[#E2E6EC] dark:hover:bg-[#2C333C] transition-colors"
                     >
                       <div
                         className={`text-[11px] font-semibold leading-tight ${
@@ -179,13 +179,13 @@ export function AnnualScheduleView({
                 <th className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-2 text-[11px] font-semibold text-right w-16 bg-[#FAFBFD] dark:bg-[#1E232A]">
                   Факт
                 </th>
-                <th className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-2 text-[11px] font-semibold text-right w-14">
+                <th className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-2 text-[11px] font-semibold text-right w-14 bg-[#F4F5F7] dark:bg-[#23282F]">
                   Ночн.
                 </th>
-                <th className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-2 text-[11px] font-semibold text-center w-14">
+                <th className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-2 text-[11px] font-semibold text-center w-14 bg-[#F4F5F7] dark:bg-[#23282F]">
                   ОТ/Б
                 </th>
-                <th className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-2 text-[11px] font-semibold text-right w-16">
+                <th className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-2 text-[11px] font-semibold text-right w-16 bg-[#F4F5F7] dark:bg-[#23282F]">
                   {allFilled ? 'Норма' : `Норма (${filledMonthsCount}м)`}
                 </th>
                 <th className="border-b border-[#D4DAE1] dark:border-[#3A414B] px-2.5 py-2 text-[11px] font-semibold text-right w-20 bg-[#FAFBFD] dark:bg-[#1E232A]">

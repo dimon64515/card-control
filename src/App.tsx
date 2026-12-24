@@ -107,6 +107,7 @@ import {
   saveCardsStateToServer,
   triggerServerCardsSync,
 } from './lib/cardsApi';
+import { HeaderPortalContext } from './lib/headerPortal';
 
 const PRELOADED_CSV_URL = '/assets/aistudio/ReportDocumentDiscard-20261222094403_f6de4f8f.csv';
 const PRELOADED_CSV_NAME = 'ReportDocumentDiscard-20261222094403.csv';
@@ -156,7 +157,18 @@ export default function App() {
 
   const [activeModule, setActiveModule] = useState<
     'digest' | 'audit' | 'equipment' | 'schedule' | 'admin'
-  >('schedule');
+  >('equipment');
+  const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
+  const [headerPortalCount, setHeaderPortalCount] = useState(0);
+  const registerHeaderPortal = useCallback(() => {
+    setHeaderPortalCount((c) => c + 1);
+    return () => setHeaderPortalCount((c) => Math.max(0, c - 1));
+  }, []);
+  const hasHeaderToolbar = headerPortalCount > 0;
+  const headerPortalValue = useMemo(
+    () => ({ container: headerSlotEl, registerPortal: registerHeaderPortal }),
+    [headerSlotEl, registerHeaderPortal]
+  );
   const [adminSubView, setAdminSubView] = useState<'activity' | 'users'>('activity');
   const [equipmentSubView, setEquipmentSubView] = useState<EquipmentSubView>('journal');
   const [scheduleSubView, setScheduleSubView] = useState<ScheduleSubView>('editor');
@@ -267,7 +279,10 @@ export default function App() {
     if (currentUser.role !== 'admin' && activeModule === 'admin' && adminSubView === 'users') {
       setAdminSubView('activity');
     }
-    if (!canAccessCards && (activeModule === 'audit' || activeModule === 'digest')) {
+    if (
+      !canAccessCards &&
+      (activeModule === 'audit' || activeModule === 'digest' || activeModule === 'schedule')
+    ) {
       setActiveModule('equipment');
     }
     if (currentUser.role === 'operator' && equipmentSubView === 'settings') {
@@ -1140,6 +1155,11 @@ export default function App() {
   };
 
   const handleScheduleNavClick = (sub: ScheduleSubView) => {
+    if (!canAccessCards) {
+      setActiveModule('equipment');
+      setMobileNavOpen(false);
+      return;
+    }
     setActiveModule('schedule');
     setScheduleSubView(sub);
     setMobileNavOpen(false);
@@ -1399,47 +1419,20 @@ export default function App() {
             >
               <Gauge className="w-4 h-4" />
             </button>
-            <button
-              type="button"
-              onClick={() => handleScheduleNavClick('editor')}
-              title="График сменности"
-              aria-label="График сменности"
-              className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
-                activeModule === 'schedule'
-                  ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-              }`}
-            >
-              <CalendarDays className="w-4 h-4" />
-            </button>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
-            <button
-              type="button"
-              onClick={() => handleEquipmentNavClick('journal')}
-              className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                activeModule === 'equipment'
-                  ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-              }`}
-            >
-              <Gauge className="w-3.5 h-3.5 shrink-0" />
-              Оборудование
-            </button>
-            <button
-              type="button"
-              onClick={() => handleScheduleNavClick('editor')}
-              className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                activeModule === 'schedule'
-                  ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-              }`}
-            >
-              <CalendarDays className="w-3.5 h-3.5 shrink-0" />
-              График
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => handleEquipmentNavClick('journal')}
+            className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+              activeModule === 'equipment'
+                ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                : 'bg-[#ECEFF2] dark:bg-[#121417] text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+            }`}
+          >
+            <Gauge className="w-3.5 h-3.5 shrink-0" />
+            Показатели оборудования
+          </button>
         )}
       </div>
 
@@ -1449,7 +1442,7 @@ export default function App() {
           isCompact ? 'px-2 py-3 space-y-1.5 flex flex-col items-center' : 'px-3 py-4 space-y-1'
         }`}
       >
-        {activeModule === 'schedule'
+        {activeModule === 'schedule' && canAccessCards
           ? (
               [
                 { id: 'editor' as ScheduleSubView, label: 'График на месяц', icon: Table2 },
@@ -1774,7 +1767,7 @@ export default function App() {
 
       {/* Quiet Loaded Data Context (hidden in collapsed icon-only rail) */}
       {!isCompact && activeModule !== 'admin' &&
-        (activeModule === 'schedule' ? (
+        (activeModule === 'schedule' && canAccessCards ? (
           <div className="px-4 py-3 border-t border-[#D4DAE1] dark:border-[#3A414B] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] space-y-1.5 shrink-0">
             <div className="flex items-center justify-between gap-2">
               <span>Период:</span>
@@ -2053,75 +2046,73 @@ export default function App() {
       )}
 
       {/* Main Content Workspace */}
-      <div className="flex-1 min-w-0 flex flex-col print:block">
-        {/* Strict 3-Zone Top Bar */}
-        <header className="print:hidden h-14 bg-white dark:bg-[#23282F] border-b border-[#D4DAE1] dark:border-[#3A414B] px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-30">
-          {/* Zone 1: Breadcrumb */}
-          <div className="flex items-center gap-3 min-w-0">
+      <HeaderPortalContext.Provider value={headerPortalValue}>
+        <div className="flex-1 min-w-0 flex flex-col print:block">
+          {/* Unified Action Header (renders active screen's toolbar directly here) */}
+          <header className="print:hidden min-h-14 py-2 bg-white dark:bg-[#23282F] border-b border-[#D4DAE1] dark:border-[#3A414B] px-3 sm:px-5 flex items-center gap-2.5 sticky top-0 z-30">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              className="lg:hidden p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] rounded-md"
+              className="lg:hidden p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] rounded-md shrink-0"
               aria-label="Открыть меню"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="flex items-center gap-2 text-sm min-w-0 whitespace-nowrap">
-              <span className="hidden sm:inline text-[#5B6470] dark:text-[#A7B0BA]">
-                {activeModule === 'digest'
-                  ? 'Оперативный контроль'
-                  : activeModule === 'audit'
-                    ? 'Контроль карт'
-                    : activeModule === 'equipment'
-                      ? 'Показатели оборудования'
-                      : activeModule === 'schedule'
-                        ? 'Персонал'
-                        : 'Контроль и доступ'}
-              </span>
-              <span className="hidden sm:inline text-[#BFC7D1] dark:text-[#3A414B]">/</span>
-              <h1 className="font-semibold text-[#121417] dark:text-[#F3F5F7] truncate">
-                {activeModule === 'digest'
-                  ? 'Сводка за смену'
-                  : activeModule === 'audit'
-                    ? VIEW_TITLES[activeView]
-                    : activeModule === 'equipment'
-                      ? EQUIPMENT_VIEW_TITLES[equipmentSubView]
-                      : activeModule === 'schedule'
-                        ? scheduleSubView === 'print'
-                          ? 'Бланк графика (А4)'
-                          : scheduleSubView === 'year'
-                            ? 'Годовой баланс часов'
-                            : scheduleSubView === 'vacations'
-                              ? 'График отпусков'
-                              : 'График сменности'
-                        : adminSubView === 'users'
-                          ? 'Пользователи и роли'
-                          : 'Журнал действий'}
-              </h1>
-            </div>
-          </div>
 
-          {/* Zone 2: Active Period Metadata (clean unboxed text or report selector) */}
-          <div className="hidden md:flex items-center gap-2 text-xs text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap">
-            {activeModule === 'schedule' ? (
-              <>
-                <span className="text-[#121417] dark:text-[#F3F5F7] font-medium">
-                  {scheduleMeta.monthTitle}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="tabular-nums">{scheduleMeta.employeesCount} сотр.</span>
-              </>
-            ) : activeModule === 'digest' ? (
-              <span>Оборудование + Дисконтные карты</span>
-            ) : activeModule === 'audit' ? (
-              activeReport && (
-                <>
-                  {reports.length > 1 ? (
+            {/* Active Screen Toolbar Portal Container */}
+            <div
+              ref={setHeaderSlotEl}
+              className={
+                hasHeaderToolbar
+                  ? 'flex-1 min-w-0 flex flex-wrap items-center justify-between gap-2'
+                  : 'hidden'
+              }
+            />
+
+            {/* Fallback Header Content (only for screens without their own toolbar, e.g. Settings/Files/Rules/Users) */}
+            {!hasHeaderToolbar && (
+              <div className="flex-1 min-w-0 flex items-center justify-between gap-4">
+                <div className="flex items-center gap-2 text-sm min-w-0 whitespace-nowrap">
+                  <span className="hidden sm:inline text-[#5B6470] dark:text-[#A7B0BA]">
+                    {activeModule === 'digest'
+                      ? 'Оперативный контроль'
+                      : activeModule === 'audit'
+                        ? 'Контроль карт'
+                        : activeModule === 'equipment'
+                          ? 'Показатели оборудования'
+                          : activeModule === 'schedule'
+                            ? 'Персонал'
+                            : 'Контроль и доступ'}
+                  </span>
+                  <span className="hidden sm:inline text-[#BFC7D1] dark:text-[#3A414B]">/</span>
+                  <h1 className="font-semibold text-[#121417] dark:text-[#F3F5F7] truncate">
+                    {activeModule === 'digest'
+                      ? 'Сводка за смену'
+                      : activeModule === 'audit'
+                        ? VIEW_TITLES[activeView]
+                        : activeModule === 'equipment'
+                          ? EQUIPMENT_VIEW_TITLES[equipmentSubView]
+                          : activeModule === 'schedule'
+                            ? scheduleSubView === 'print'
+                              ? 'Бланк графика (А4)'
+                              : scheduleSubView === 'year'
+                                ? 'Годовой баланс часов'
+                                : scheduleSubView === 'vacations'
+                                  ? 'График отпусков'
+                                  : 'График сменности'
+                            : adminSubView === 'users'
+                              ? 'Пользователи и роли'
+                              : 'Журнал действий'}
+                  </h1>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {activeModule === 'audit' && activeReport && reports.length > 1 && (
                     <select
                       aria-label="Выбор загруженного отчёта"
                       value={activeReport.id}
                       onChange={(e) => handleSelectReport(e.target.value)}
-                      className="px-2.5 py-1 text-xs font-mono bg-[#F4F5F7] dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7]"
+                      className="hidden md:block px-2.5 py-1 text-xs font-mono bg-[#F4F5F7] dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7]"
                     >
                       {reports.map((rep) => (
                         <option key={rep.id} value={rep.id}>
@@ -2130,149 +2121,132 @@ export default function App() {
                         </option>
                       ))}
                     </select>
-                  ) : (
-                    <span className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
-                      {formatDateFromUtcMs(activeReport.metadata.periodStartMs)} –{' '}
-                      {formatDateFromUtcMs(activeReport.metadata.periodEndMs)}
-                    </span>
                   )}
-                  <span aria-hidden="true">·</span>
-                  <span className="tabular-nums">{formatInt(activeReport.receipts.length)} чеков</span>
-                </>
-              )
-            ) : activeModule === 'equipment' ? (
-              <>
-                <span className="tabular-nums text-[#121417] dark:text-[#F3F5F7] font-mono">
-                  {formatInt(equipmentMeta.shiftCount)} смен
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>К-т эл.эн. ×{equipmentMeta.elecMultiplier}</span>
-              </>
-            ) : (
-              <>
-                <span className="text-[#121417] dark:text-[#F3F5F7] font-medium">
-                  {currentUser.displayName}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>{ROLE_LABELS_RU[currentUser.role]}</span>
-              </>
-            )}
-          </div>
 
-          {/* Zone 3: Primary Action + Quick Operator Lock (for Manager/Admin) */}
-          <div className="flex items-center gap-2 shrink-0">
-            {!currentUser.isDefaultOperator && (
-              <button
-                type="button"
-                onClick={() => void handleLogout()}
-                title="Заблокировать станцию и вернуться в режим Оператора"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">В режим Оператора</span>
-              </button>
-            )}
-
-            {activeModule === 'schedule' ? (
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                Печать бланка
-              </button>
-            ) : activeModule === 'digest' ? (
-              <button
-                type="button"
-                onClick={() => setActiveModule('equipment')}
-                className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                <Table2 className="w-3.5 h-3.5" />
-                К журналу
-              </button>
-            ) : activeModule === 'admin' ? (
-              <button
-                type="button"
-                onClick={() => setActiveModule('equipment')}
-                className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                <Table2 className="w-3.5 h-3.5" />
-                К журналу показателей
-              </button>
-            ) : activeModule === 'equipment' ? (
-              <button
-                type="button"
-                onClick={() =>
-                  setEquipmentSubView((v) => (v === 'journal' ? 'analytics' : 'journal'))
-                }
-                className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                {equipmentSubView === 'journal' ? (
-                  <>
-                    <BarChart3 className="w-3.5 h-3.5" />
-                    Сводка и графики
-                  </>
-                ) : (
-                  <>
-                    <Table2 className="w-3.5 h-3.5" />
-                    К журналу (Excel)
-                  </>
-                )}
-              </button>
-            ) : shelfStatus?.configured ? (
-              <button
-                type="button"
-                disabled={isSyncingShelf}
-                onClick={() => void handleSyncShelf()}
-                className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingShelf ? 'animate-spin' : ''}`} />
-                {isSyncingShelf ? 'Обновление...' : 'Обновить с Shelf'}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setActiveView('files')}
-                className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                Загрузить файлы
-              </button>
-            )}
-          </div>
-        </header>
-
-        {/* Global Toast for Quick Uploads outside Files screen */}
-        {activeModule === 'audit' && activeView !== 'files' && (uploadError || uploadSuccess) && (
-          <div className="px-4 sm:px-6 pt-4">
-            {uploadError && (
-              <div className="bg-white dark:bg-[#23181B] border border-[#DC2626] dark:border-[#F87171]/60 rounded-lg px-4 py-2.5 text-xs text-[#DC2626] dark:text-[#FCA5A5] font-medium">
-                {uploadError}
+                  {activeModule === 'schedule' ? (
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      Печать бланка
+                    </button>
+                  ) : activeModule === 'audit' ? (
+                    shelfStatus?.configured ? (
+                      <button
+                        type="button"
+                        disabled={isSyncingShelf}
+                        onClick={() => void handleSyncShelf()}
+                        className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isSyncingShelf ? 'animate-spin' : ''}`} />
+                        {isSyncingShelf ? 'Обновление...' : 'Обновить с Shelf'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setActiveView('files')}
+                        className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        Загрузить файлы
+                      </button>
+                    )
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveModule('equipment');
+                        setEquipmentSubView('journal');
+                      }}
+                      className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Table2 className="w-3.5 h-3.5" />
+                      К журналу
+                    </button>
+                  )}
+                </div>
               </div>
             )}
-            {uploadSuccess && (
-              <div className="bg-[#EDF7EF] dark:bg-[#16291A] border border-[#2E8B3C] dark:border-[#2E8B3C] rounded-lg px-4 py-2.5 text-xs text-[#2E8B3C] dark:text-[#46B958] font-medium">
-                {uploadSuccess}
-              </div>
-            )}
-          </div>
-        )}
 
-        {/* Viewport Content */}
-        <main
-          className={`flex-1 w-full mx-auto ${
-            activeModule === 'equipment' || activeModule === 'schedule'
-              ? 'max-w-full flex flex-col p-0 print:block'
-              : 'max-w-[1440px] p-4 sm:p-6'
-          }`}
-        >
-          {activeModule === 'schedule' ? (
-            <ShiftScheduleModule
-              activeSubView={scheduleSubView}
-              onSelectSubView={setScheduleSubView}
-              onMetaChange={setScheduleMeta}
-            />
+            {/* Compact Right-Edge Session / Audit Actions */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {hasHeaderToolbar && activeModule === 'audit' && activeReport && reports.length > 1 && (
+                <select
+                  aria-label="Выбор загруженного отчёта"
+                  value={activeReport.id}
+                  onChange={(e) => handleSelectReport(e.target.value)}
+                  className="hidden 2xl:block px-2 py-1 text-[11px] font-mono bg-[#F4F5F7] dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7]"
+                >
+                  {reports.map((rep) => (
+                    <option key={rep.id} value={rep.id}>
+                      {formatDateFromUtcMs(rep.metadata.periodStartMs)} –{' '}
+                      {formatDateFromUtcMs(rep.metadata.periodEndMs)} ({rep.receipts.length})
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {hasHeaderToolbar && activeModule === 'audit' && shelfStatus?.configured && (
+                <button
+                  type="button"
+                  disabled={isSyncingShelf}
+                  onClick={() => void handleSyncShelf()}
+                  title="Обновить отчёт из Shelf"
+                  aria-label="Обновить отчёт из Shelf"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-md disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingShelf ? 'animate-spin' : ''}`} />
+                  <span className="hidden xl:inline">{isSyncingShelf ? 'Shelf...' : 'Shelf'}</span>
+                </button>
+              )}
+
+              {!currentUser.isDefaultOperator && (
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  title="Заблокировать станцию и вернуться в режим Оператора"
+                  aria-label="В режим Оператора"
+                  className="inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                  {!hasHeaderToolbar && <span className="hidden sm:inline">В режим Оператора</span>}
+                </button>
+              )}
+            </div>
+          </header>
+
+          {/* Global Toast for Quick Uploads outside Files screen */}
+          {activeModule === 'audit' && activeView !== 'files' && (uploadError || uploadSuccess) && (
+            <div className="px-4 sm:px-6 pt-3">
+              {uploadError && (
+                <div className="bg-white dark:bg-[#23181B] border border-[#DC2626] dark:border-[#F87171]/60 rounded-lg px-4 py-2.5 text-xs text-[#DC2626] dark:text-[#FCA5A5] font-medium">
+                  {uploadError}
+                </div>
+              )}
+              {uploadSuccess && (
+                <div className="bg-[#EDF7EF] dark:bg-[#16291A] border border-[#2E8B3C] dark:border-[#2E8B3C] rounded-lg px-4 py-2.5 text-xs text-[#2E8B3C] dark:text-[#46B958] font-medium">
+                  {uploadSuccess}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Viewport Content */}
+          <main
+            className={`flex-1 w-full mx-auto ${
+              activeModule === 'equipment' || activeModule === 'schedule'
+                ? 'max-w-full flex flex-col p-0 print:block'
+                : 'max-w-[1440px] p-3 sm:p-4'
+            }`}
+          >
+            {activeModule === 'schedule' && canAccessCards ? (
+              <ShiftScheduleModule
+                activeSubView={scheduleSubView}
+                onSelectSubView={setScheduleSubView}
+                onMetaChange={setScheduleMeta}
+              />
           ) : activeModule === 'admin' ? (
             adminSubView === 'users' && currentUser.role === 'admin' ? (
               <UsersRolesView currentUser={currentUser} />
@@ -2417,8 +2391,9 @@ export default function App() {
               )}
             </>
           )}
-        </main>
-      </div>
+          </main>
+        </div>
+      </HeaderPortalContext.Provider>
 
       {/* Slide-Over Detail Inspector */}
       {analysis && (

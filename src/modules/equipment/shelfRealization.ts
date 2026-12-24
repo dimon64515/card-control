@@ -21,11 +21,13 @@ export interface ShelfShiftWindow {
 export interface ShelfShiftRawBundle {
   window: ShelfShiftWindow;
   reportCode: string;
+  product?: string;
   encoding: 'UTF-8' | 'Windows-1251';
   saleFileName: string;
   saleCsv: string;
   checkAvgFileName: string;
   checkAvgCsv: string;
+  docSummCsv?: string;
 }
 
 function decodeCsvBuffer(buffer: ArrayBuffer): { text: string; encoding: 'UTF-8' | 'Windows-1251' } {
@@ -396,6 +398,85 @@ export function parseShelfCheckAverageCsvText(text: string): number {
 }
 
 /**
+ * Backup vehicle-count parser for Shelf `ReportDocumentSumm` («Документы сводный»).
+ * Header: "№";"Продавец";"Тип";"Кол-во";"Сумма";...
+ * Row:    "1";"ООО 'Дездело'";"продажа";"928";"592589.39";...
+ */
+export function parseShelfDocumentSummChecks(text: string): number {
+  if (!text) return 0;
+  const rawLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  let headerIdx = -1;
+  let delimiter = ';';
+  let colType = -1;
+  let colQty = -1;
+
+  for (let i = 0; i < Math.min(rawLines.length, 25); i++) {
+    const line = rawLines[i].trim();
+    if (!line) continue;
+    const delim = detectDelimiter(line);
+    const cells = parseCsvLine(line, delim).map((c) => c.toLowerCase().replace(/\s+/g, ' ').trim());
+    const tIdx = cells.findIndex((c) => c === 'тип');
+    const qIdx = cells.findIndex((c) => c === 'кол-во' || c === 'количество');
+    if (tIdx !== -1 && qIdx !== -1) {
+      headerIdx = i;
+      delimiter = delim;
+      colType = tIdx;
+      colQty = qIdx;
+      break;
+    }
+  }
+
+  if (headerIdx === -1) return 0;
+
+  let total = 0;
+  for (let i = headerIdx + 1; i < rawLines.length; i++) {
+    const line = rawLines[i].trim();
+    if (!line) continue;
+    const cells = parseCsvLine(line, delimiter);
+    const docType = (cells[colType] || '').toLowerCase().trim();
+    if (docType.includes('продаж')) {
+      const n = parseLocalizedNumber(cells[colQty]);
+      if (n !== null && n > 0) total += Math.round(n);
+    }
+  }
+  return total;
+}
+
+export function extractShelfReportPeriodLine(csvText: string): string | null {
+  if (!csvText) return null;
+  const lines = csvText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n').slice(0, 8);
+  for (const line of lines) {
+    const clean = line.replace(/;+/g, '').replace(/^"+|"+$/g, '').trim();
+    if (clean.toLowerCase().includes('параметры отчета') || clean.toLowerCase().includes('период:')) {
+      return clean;
+    }
+  }
+  return null;
+}
+
+export function summarizeShelfBundleDiagnostics(bundle: ShelfShiftRawBundle): string {
+  const periodLine = extractShelfReportPeriodLine(bundle.saleCsv);
+  const nonEmptySale = bundle.saleCsv
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean).length;
+  const nonEmptyCheck = bundle.checkAvgCsv
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean).length;
+
+  const parts = [
+    `${bundle.window.dateBegin} ${bundle.window.timeBegin}–${bundle.window.dateEnd} ${bundle.window.timeEnd}`,
+    `${bundle.reportCode} (product=${bundle.product ?? '-1'}, строк: ${nonEmptySale})`,
+    `ReportCheckAverage (строк: ${nonEmptyCheck})`,
+  ];
+  if (periodLine) parts.push(periodLine);
+  return parts.join(' · ');
+}
+
+/**
  * Checks whether a CSV text is Shelf GasStation `ReportSaleReturn` («Реализация товара»)
  * with the 4-row multi-level horizontal payment breakdown header.
  */
@@ -417,23 +498,23 @@ function detectSaleReturnHeader(rawLines: string[]): {
     const topCells = parseCsvLine(line, delim).map((c) =>
       c.toLowerCase().replace(/\s+/g, ' ').trim()
     );
-    const colType = topCells.findIndex((c) => c === 'тип товара');
-    const colSale = topCells.findIndex((c) => c === 'продажа');
+    const colType = topCells.findIndex((c) => c.includes('тип товара'));
+    const colSale = topCells.findIndex((c) => c.includes('продаж'));
     if (colType === -1 || colSale === -1) continue;
 
-    const colName = topCells.findIndex((c) => c === 'наименование');
-    const colUnit = topCells.findIndex((c) => c === 'ед.' || c === 'ед');
-    const colReturn = topCells.findIndex((c) => c === 'возврат');
+    const colName = topCells.findIndex((c) => c.includes('наименован'));
+    const colUnit = topCells.findIndex((c) => c === 'ед.' || c === 'ед' || c.startsWith('ед.'));
+    const colReturn = topCells.findIndex((c) => c.includes('возврат'));
 
     // Find subheader row with repeated "Кол-во" / "Сумма"
     let subHeaderIdx = -1;
     let paymentRowIdx = -1;
-    for (let j = i + 1; j <= Math.min(i + 4, rawLines.length - 1); j++) {
+    for (let j = i + 1; j <= Math.min(i + 5, rawLines.length - 1); j++) {
       const subCells = parseCsvLine(rawLines[j], delim).map((c) =>
         c.toLowerCase().replace(/\s+/g, ' ').trim()
       );
       const qtyCount = subCells.filter((c) => c === 'кол-во' || c === 'количество').length;
-      if (qtyCount >= 3) {
+      if (qtyCount >= 2) {
         subHeaderIdx = j;
         paymentRowIdx = j - 1;
         break;
@@ -525,9 +606,10 @@ export function parseShelfSaleReturnCsvText(
     const nameLower = meta.colName >= 0 ? (cells[meta.colName] || '').toLowerCase().trim() : '';
 
     const isGasRow =
-      unitLower === 'м3' ||
-      unitLower === 'м³' ||
-      unitLower === 'нм3' ||
+      unitLower.includes('м3') ||
+      unitLower.includes('м³') ||
+      unitLower.includes('m3') ||
+      unitLower.includes('куб') ||
       typeLower.includes('газообраз') ||
       nameLower.includes('кпг') ||
       nameLower.includes('метан');
@@ -879,7 +961,10 @@ export function parseShelfShiftBundles(
 
   for (const bundle of bundles) {
     encoding = bundle.encoding;
-    const vehiclesCount = parseShelfCheckAverageCsvText(bundle.checkAvgCsv);
+    let vehiclesCount = parseShelfCheckAverageCsvText(bundle.checkAvgCsv);
+    if (vehiclesCount === 0 && bundle.docSummCsv) {
+      vehiclesCount = parseShelfDocumentSummChecks(bundle.docSummCsv);
+    }
     const parsed = parseShelfRealizationCsvText(
       bundle.saleCsv,
       config,
@@ -958,7 +1043,7 @@ export async function fetchShelfShiftRealizationFromServer(params: {
       timeBegin: params.window.timeBegin,
       dateEnd: params.window.dateEnd,
       timeEnd: params.window.timeEnd,
-      product: params.product || '1',
+      product: params.product || '-1',
       document: '-1',
       payment: params.payment || '-1',
     }),
@@ -976,12 +1061,14 @@ export async function fetchShelfShiftRealizationFromServer(params: {
   return {
     window: params.window,
     reportCode: typeof json.reportCode === 'string' ? json.reportCode : params.reportCode,
+    product: typeof json.product === 'string' ? json.product : params.product || '-1',
     encoding: json.encoding === 'UTF-8' ? 'UTF-8' : 'Windows-1251',
     saleFileName: typeof json.saleFileName === 'string' ? json.saleFileName : 'ReportSaleReturn.csv',
     saleCsv: typeof json.saleCsv === 'string' ? json.saleCsv : '',
     checkAvgFileName:
       typeof json.checkAvgFileName === 'string' ? json.checkAvgFileName : 'ReportCheckAverage.csv',
     checkAvgCsv: typeof json.checkAvgCsv === 'string' ? json.checkAvgCsv : '',
+    docSummCsv: typeof json.docSummCsv === 'string' ? json.docSummCsv : '',
   };
 }
 
@@ -1006,7 +1093,7 @@ export async function fetchShelfRealizationCsvFromServer(params: {
       timeBegin: params.timeBegin,
       dateEnd: params.dateEnd,
       timeEnd: params.timeEnd,
-      product: params.product || '1',
+      product: params.product || '-1',
       document: '-1',
       payment: params.payment || '-1',
     }),

@@ -638,7 +638,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
 
   if (!doc) {
     return (
-      <div className="p-4 sm:p-6">
+      <div className="p-3 sm:p-4">
         <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-12 text-center text-xs text-[#5B6470] dark:text-[#A7B0BA]">
           Загрузка журнала производственных показателей...
         </div>
@@ -648,7 +648,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
-      <div className="flex-1 p-4 sm:p-6 space-y-3">
+      <div className="flex-1 p-3 sm:p-4 space-y-3">
         {conflictDoc && (
           <div className="bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2 text-[#121417] dark:text-[#F3F5F7]">

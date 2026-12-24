@@ -15,6 +15,7 @@ import {
   Search,
   Upload,
 } from 'lucide-react';
+import { HeaderPortal } from '../lib/headerPortal';
 import {
   ActiveView,
   AuditAnalysis,
@@ -449,11 +450,9 @@ export function OverviewView({
         </div>
       )}
 
-      {/* Unified Filter Bar + KPI Strip + Compact Shift Ribbon */}
-      <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
-        {/* Top Control Row: Date Range, Filler, Shift Stepper, Chart Toggle */}
-        <div className="px-4 py-3 border-b border-[#D4DAE1] dark:border-[#3A414B] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
+      {/* Top Control Row mounted in top header */}
+      <HeaderPortal>
+        <div className="flex flex-wrap items-center gap-2">
             {/* Period by Days */}
             <div className="inline-flex items-center gap-1.5 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
               <span>Дни:</span>
@@ -566,7 +565,10 @@ export function OverviewView({
             <BarChart2 className="w-3.5 h-3.5" />
             {showChart ? 'Скрыть график' : 'Показать график'}
           </button>
-        </div>
+      </HeaderPortal>
+
+      {/* KPI Strip + Compact Shift Ribbon */}
+      <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
 
         {/* Compact 4-Metric Strip (Reacts Immediately to Selected Period / Shift) */}
         <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#D4DAE1] dark:divide-[#3A414B] border-b border-[#D4DAE1] dark:border-[#3A414B]">
@@ -961,9 +963,9 @@ export function OverviewView({
             По текущему фильтру карт не найдено.
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="overflow-auto max-h-[calc(100vh-180px)]">
             <table className="w-full text-left border-collapse">
-              <thead>
+              <thead className="sticky top-0 z-20 shadow-[0_1px_0_0_#D4DAE1] dark:shadow-[0_1px_0_0_#3A414B]">
                 <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] bg-[#ECEFF2] dark:bg-[#23282F] text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA]">
                   <th className="py-2.5 pl-5 pr-2 w-10">#</th>
                   <th className="py-2.5 px-3">Дисконтная карта</th>

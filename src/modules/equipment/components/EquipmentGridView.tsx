@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { UserRole } from '../../../lib/authClient';
+import { HeaderPortal } from '../../../lib/headerPortal';
 import {
   ComputedDailyRow,
   ComputedEquipmentRow,
@@ -453,8 +454,8 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
         ))}
       </datalist>
 
-      {/* Primary Workspace Toolbar */}
-      <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-3 flex flex-wrap items-center justify-between gap-2.5">
+      {/* Primary Workspace Toolbar mounted in top header */}
+      <HeaderPortal>
         {/* Left: Month switcher + employee filter */}
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center border border-[#D4DAE1] dark:border-[#3A414B] rounded-md bg-[#F4F5F7] dark:bg-[#23282F] overflow-hidden">
@@ -593,16 +594,16 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
             Экспорт XLSX
           </button>
         </div>
-      </div>
+      </HeaderPortal>
 
       {/* Main Excel-Parity Scrollable Spreadsheet Container */}
       <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
         <div
           ref={scrollContainerRef}
-          className="overflow-x-auto max-h-[calc(100vh-200px)] overflow-y-auto"
+          className="overflow-auto max-h-[calc(100vh-124px)]"
         >
           <table className="border-collapse w-max min-w-full select-none">
-            <thead className="sticky top-0 z-20">
+            <thead className="sticky top-0 z-20 shadow-[0_1px_0_0_#BFC7D1] dark:shadow-[0_1px_0_0_#3A414B]">
               <tr className="bg-[#ECEFF2] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] text-[11px] font-semibold leading-tight">
                 {/* Frozen 4 left columns */}
                 <th className="sticky left-0 z-30 bg-[#ECEFF2] dark:bg-[#23282F] border-r border-b-2 border-[#BFC7D1] dark:border-[#3A414B] px-2 py-2.5 text-center w-[84px] min-w-[84px]">

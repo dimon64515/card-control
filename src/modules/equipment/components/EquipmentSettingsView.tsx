@@ -676,7 +676,7 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
               Фильтр типа товара Shelf
             </span>
             <select
-              value={settings.shelfConfig.productCode || '1'}
+              value={settings.shelfConfig.productCode || '-1'}
               onChange={(e) =>
                 onUpdateSettings({
                   ...settings,
@@ -685,8 +685,8 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
               }
               className="w-full px-2.5 py-1.5 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md text-xs"
             >
-              <option value="1">1 — Топливо газообразное (КПГ)</option>
-              <option value="-1">-1 — Все товары</option>
+              <option value="-1">-1 — Все товары (рекомендуется)</option>
+              <option value="1">1 — Топливо газообразное</option>
             </select>
           </label>
 

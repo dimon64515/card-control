@@ -7,6 +7,7 @@ import {
   formatPct,
 } from '../lib/formatters';
 import { CardStatusText, RiskLevelText } from './StatusText';
+import { HeaderPortal } from '../lib/headerPortal';
 
 interface CardsViewProps {
   analysis: AuditAnalysis;
@@ -77,9 +78,9 @@ export function CardsView({
   }, [analysis.cards]);
 
   return (
-    <div className="space-y-5">
-      {/* Filter & Sort Toolbar */}
-      <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+    <div className="space-y-3">
+      {/* Filter & Sort Toolbar mounted in top header */}
+      <HeaderPortal>
         <div className="flex flex-wrap items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
           {(
             [
@@ -95,7 +96,7 @@ export function CardsView({
               key={val}
               type="button"
               onClick={() => setFilter(val)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 filter === val
                   ? 'bg-[#E6C800] text-[#121417] shadow-xs'
                   : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
@@ -106,15 +107,15 @@ export function CardsView({
           ))}
         </div>
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-          <div className="relative flex-1 sm:w-60">
-            <Search className="w-3.5 h-3.5 text-[#5B6470] dark:text-[#A7B0BA] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-52">
+            <Search className="w-3.5 h-3.5 text-[#5B6470] dark:text-[#A7B0BA] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Номер карты, комментарий, ФИО..."
-              className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg text-[#121417] dark:text-[#F3F5F7] placeholder:text-[#7A8491] dark:placeholder:text-[#7B8591] focus:outline-none focus:border-[#E6C800]"
+              placeholder="Карта, заметка, ФИО..."
+              className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg text-[#121417] dark:text-[#F3F5F7] placeholder:text-[#7A8491] dark:placeholder:text-[#7B8591] focus:outline-none focus:border-[#E6C800]"
             />
           </div>
 
@@ -122,23 +123,23 @@ export function CardsView({
             aria-label="Сортировка карт"
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as SortKey)}
-            className="px-3 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg text-[#121417] dark:text-[#F3F5F7] focus:outline-none focus:border-[#E6C800]"
+            className="px-2.5 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg text-[#121417] dark:text-[#F3F5F7] focus:outline-none focus:border-[#E6C800]"
           >
-            <option value="risk">Сортировка: по уровню риска</option>
+            <option value="risk">Сортировка: по риску</option>
             <option value="swipes">По числу проведений</option>
             <option value="minGap">По мин. интервалу</option>
-            <option value="cash5">По наличным со сдачей 5%</option>
-            <option value="concentration">По привязке к наполнителю</option>
+            <option value="cash5">По наличным 5%</option>
+            <option value="concentration">По наполнителю</option>
             <option value="discount">По сумме скидки</option>
           </select>
         </div>
-      </div>
+      </HeaderPortal>
 
       {/* Cards Table */}
       <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="overflow-auto max-h-[calc(100vh-108px)]">
           <table className="w-full text-left border-collapse">
-            <thead>
+            <thead className="sticky top-0 z-20 shadow-[0_1px_0_0_#D4DAE1] dark:shadow-[0_1px_0_0_#3A414B]">
               <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] bg-[#ECEFF2] dark:bg-[#23282F] text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA]">
                 <th className="py-2.5 px-5">Номер карты и заметка</th>
                 <th className="py-2.5 px-3 text-right">Чеков</th>

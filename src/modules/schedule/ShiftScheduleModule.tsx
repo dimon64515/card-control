@@ -38,6 +38,7 @@ import {
   isAbsenceCode,
 } from './scheduleEngine';
 import { loadScheduleDocument, saveScheduleDocument } from './storageClient';
+import { HeaderPortal } from '../../lib/headerPortal';
 import { ShiftCellPopover } from './ShiftCellPopover';
 import { RosterDrawer } from './RosterDrawer';
 import { ScheduleHistoryDrawer } from './ScheduleHistoryDrawer';
@@ -757,10 +758,10 @@ export function ShiftScheduleModule({
 
   return (
     <div className="flex-1 flex flex-col min-w-0">
-      {/* Compact Uncluttered Workspace Toolbar (hidden on print) */}
-      <div className="print:hidden bg-white dark:bg-[#1B1F24] border-b border-[#D4DAE1] dark:border-[#3A414B] px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
+      {/* Compact Uncluttered Workspace Toolbar mounted in top header */}
+      <HeaderPortal>
         {/* Left: Period Navigator (Month or Year) + Quiet Status Text */}
-        <div className="flex items-center gap-4 min-w-0 flex-wrap">
+        <div className="flex items-center gap-3 min-w-0 flex-wrap">
           {activeSubView === 'year' || activeSubView === 'vacations' ? (
             <div className="inline-flex items-center bg-[#F4F5F7] dark:bg-[#121417] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-0.5">
               <button
@@ -987,10 +988,10 @@ export function ShiftScheduleModule({
             Печать
           </button>
         </div>
-      </div>
+      </HeaderPortal>
 
       {/* Main Content Area (hidden on print) */}
-      <div className="print:hidden flex-1 p-4 sm:p-5 overflow-auto">
+      <div className="print:hidden flex-1 p-3 sm:p-4 min-w-0">
         {activeSubView === 'year' ? (
           <AnnualScheduleView
             metrics={annualMetrics}
@@ -1010,7 +1011,6 @@ export function ShiftScheduleModule({
             vacations={yearVacations}
             onUpdateVacation={handleUpdateVacation}
             onSyncToShifts={handleSyncVacationsToShifts}
-            onPrint={handlePrint}
           />
         ) : activeSubView === 'print' ? (
           /* On-screen exact A4 Landscape Preview */
@@ -1042,7 +1042,7 @@ export function ShiftScheduleModule({
           /* Interactive Direct-Click Schedule Grid */
           <div className="space-y-3">
             <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
-              <div className="overflow-x-auto">
+              <div className="overflow-auto max-h-[calc(100vh-112px)]">
                 <table
                   className="w-full border-collapse text-xs select-none min-w-[1260px]"
                   onMouseLeave={() => {
@@ -1050,47 +1050,47 @@ export function ShiftScheduleModule({
                     setHoveredDay0(null);
                   }}
                 >
-                  <thead>
+                  <thead className="sticky top-0 z-20 shadow-[0_1px_0_0_#475569] dark:shadow-[0_1px_0_0_#7A8699]">
                     <tr className="bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7]">
                       <th
                         rowSpan={2}
-                        className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-2 text-[11px] font-semibold text-center w-8 sticky left-0 z-20 bg-[#F4F5F7] dark:bg-[#23282F]"
+                        className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-2 text-[11px] font-semibold text-center w-8 sticky left-0 z-30 bg-[#F4F5F7] dark:bg-[#23282F]"
                       >
                         №
                       </th>
                       <th
                         rowSpan={2}
-                        className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-2.5 py-2 text-[11px] font-semibold text-left min-w-[175px] sticky left-8 z-20 bg-[#F4F5F7] dark:bg-[#23282F]"
+                        className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-2.5 py-2 text-[11px] font-semibold text-left min-w-[175px] sticky left-8 z-30 bg-[#F4F5F7] dark:bg-[#23282F]"
                       >
                         ФИО
                       </th>
                       <th
                         rowSpan={2}
-                        className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-2 text-[11px] font-semibold text-center w-10"
+                        className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-2 text-[11px] font-semibold text-center w-10 bg-[#F4F5F7] dark:bg-[#23282F]"
                       >
                         Таб.
                       </th>
                       <th
                         rowSpan={2}
-                        className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-2 text-[11px] font-semibold text-left min-w-[130px]"
+                        className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-2 text-[11px] font-semibold text-left min-w-[130px] bg-[#F4F5F7] dark:bg-[#23282F]"
                       >
                         Должность
                       </th>
                       <th
                         rowSpan={2}
-                        className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-2 text-[10px] font-semibold text-center w-[66px]"
+                        className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-2 text-[10px] font-semibold text-center w-[66px] bg-[#F4F5F7] dark:bg-[#23282F]"
                       >
                         Строка
                       </th>
                       <th
                         colSpan={metrics.daysInMonth}
-                        className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-1 text-[11px] font-semibold text-center"
+                        className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-1 text-[11px] font-semibold text-center bg-[#F4F5F7] dark:bg-[#23282F]"
                       >
                         Отметки о явках и неявках на работу по числам месяца — {monthTitle}
                       </th>
                       <th
                         colSpan={3}
-                        className="border-b border-[#D4DAE1] dark:border-[#3A414B] px-2 py-1 text-[11px] font-semibold text-center"
+                        className="border-b border-[#D4DAE1] dark:border-[#3A414B] px-2 py-1 text-[11px] font-semibold text-center bg-[#F4F5F7] dark:bg-[#23282F]"
                       >
                         Итого часов
                       </th>
@@ -1115,7 +1115,7 @@ export function ShiftScheduleModule({
                                   ? 'bg-[#F7E97C] dark:bg-[#423D17] text-[#121417] dark:text-[#FEF08A]'
                                   : dm.isWeekend
                                     ? 'bg-[#E2E6EC] dark:bg-[#2E3540] text-[#121417] dark:text-[#F3F5F7]'
-                                    : ''
+                                    : 'bg-[#F4F5F7] dark:bg-[#23282F]'
                             }`}
                           >
                             <div className="font-mono tabular-nums text-[11px] font-semibold leading-tight">
@@ -1135,13 +1135,13 @@ export function ShiftScheduleModule({
                           </th>
                         );
                       })}
-                      <th className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-[10px] font-semibold text-center w-11">
+                      <th className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-[10px] font-semibold text-center w-11 bg-[#F4F5F7] dark:bg-[#23282F]">
                         Всего
                       </th>
-                      <th className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-[10px] font-semibold text-center w-11">
+                      <th className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-[10px] font-semibold text-center w-11 bg-[#F4F5F7] dark:bg-[#23282F]">
                         Ночн.
                       </th>
-                      <th className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] px-1.5 py-1 text-[10px] font-semibold text-center w-12">
+                      <th className="border-b-2 border-b-[#475569] dark:border-b-[#7A8699] px-1.5 py-1 text-[10px] font-semibold text-center w-12 bg-[#F4F5F7] dark:bg-[#23282F]">
                         Итого
                       </th>
                     </tr>

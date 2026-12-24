@@ -29,6 +29,7 @@ import {
   fetchShelfShiftRealizationFromServer,
   getShiftWindowBounds,
   parseShelfShiftBundles,
+  summarizeShelfBundleDiagnostics,
 } from '../shelfRealization';
 import { UserRole } from '../../../lib/authClient';
 
@@ -345,7 +346,7 @@ export const ShiftHandoffPanel: React.FC<ShiftHandoffPanelProps> = ({
       const bundle = await fetchShelfShiftRealizationFromServer({
         window: shiftWindow,
         reportCode,
-        product: cfg.productCode || '1',
+        product: cfg.productCode || '-1',
         payment: cfg.paymentCode || '-1',
       });
 
@@ -355,9 +356,10 @@ export const ShiftHandoffPanel: React.FC<ShiftHandoffPanelProps> = ({
         parsed.shifts[0];
 
       if (!matched) {
+        const diag = summarizeShelfBundleDiagnostics(bundle);
         setShelfMsg({
           type: 'err',
-          text: 'В Shelf не найдено заправок за выбранную смену. Проверьте период или настройки Shelf.',
+          text: `В Shelf не найдено заправок за смену (${diag}).`,
         });
         return;
       }
