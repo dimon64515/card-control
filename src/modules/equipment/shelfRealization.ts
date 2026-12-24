@@ -83,7 +83,10 @@ export function parseTimeToMinutes(hhmm: string, fallback: number): number {
   return Number(m[1]) * 60 + Number(m[2]);
 }
 
-export function subtractOneMinute(hhmm: string, fallback = '07:59'): string {
+export const DEFAULT_DAY_START_TIME = '08:10';
+export const DEFAULT_NIGHT_START_TIME = '20:10';
+
+export function subtractOneMinute(hhmm: string, fallback = '08:09'): string {
   const mins = parseTimeToMinutes(hhmm, -1);
   if (mins < 0) return fallback;
   const prev = (mins - 1 + 1440) % 1440;
@@ -92,13 +95,29 @@ export function subtractOneMinute(hhmm: string, fallback = '07:59'): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
+export function addOneMinute(hhmm: string, fallback = '20:11'): string {
+  const mins = parseTimeToMinutes(hhmm, -1);
+  if (mins < 0) return fallback;
+  const next = (mins + 1) % 1440;
+  const h = Math.floor(next / 60);
+  const m = next % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+/**
+ * Shelf ignores seconds in the time filter and includes the whole minute of `time-end`
+ * (time-end=20:10 -> "20:10:59"), while `time-begin` starts at the beginning of its minute.
+ * Reference journal numbers match the real station shifts (e.g. 08:10..20:10), so:
+ *   day   = [dayStart .. nightStart]            (both minutes inclusive)
+ *   night = [nightStart+1min .. dayStart-1min]  (next day) — no overlap with day
+ */
 export function getShiftWindowBounds(
   isoDate: string,
   shiftKind: EquipmentShiftKind,
   config: ShelfRealizationConfig
 ): ShelfShiftWindow {
-  const dayStart = config.dayStartTime || '08:00';
-  const nightStart = config.nightStartTime || '20:00';
+  const dayStart = config.dayStartTime || DEFAULT_DAY_START_TIME;
+  const nightStart = config.nightStartTime || DEFAULT_NIGHT_START_TIME;
 
   if (shiftKind === '00:00 - 08:00') {
     return {
@@ -107,7 +126,7 @@ export function getShiftWindowBounds(
       dateBegin: isoDate,
       timeBegin: '00:00',
       dateEnd: isoDate,
-      timeEnd: subtractOneMinute(dayStart, '07:59'),
+      timeEnd: subtractOneMinute(dayStart, '08:09'),
     };
   }
   if (shiftKind === 'day') {
@@ -117,16 +136,16 @@ export function getShiftWindowBounds(
       dateBegin: isoDate,
       timeBegin: dayStart,
       dateEnd: isoDate,
-      timeEnd: subtractOneMinute(nightStart, '19:59'),
+      timeEnd: nightStart,
     };
   }
   return {
     isoDate,
     shiftKind: 'night',
     dateBegin: isoDate,
-    timeBegin: nightStart,
+    timeBegin: addOneMinute(nightStart, '20:11'),
     dateEnd: addDaysIso(isoDate, 1),
-    timeEnd: subtractOneMinute(dayStart, '07:59'),
+    timeEnd: subtractOneMinute(dayStart, '08:09'),
   };
 }
 
@@ -138,8 +157,8 @@ function toUtcMinutes(isoDate: string, hhmm: string): number {
 
 /**
  * Splits a user-selected date/time range into exact Shelf shift windows.
- * Shelf filters inclusively by minute (time-end=19:59 covers up to 19:59:59),
- * so day = 08:00..19:59 and night = 20:00..07:59 next day without overlap.
+ * Day window ends at nightStart minute (see getShiftWindowBounds); night starts one minute later,
+ * so the two windows never overlap while matching the reported station shift numbers.
  */
 export function buildShiftWindowsForRequest(params: {
   dateBegin: string;
@@ -150,12 +169,17 @@ export function buildShiftWindowsForRequest(params: {
   preset?: { isoDate: string; shiftKind?: EquipmentShiftKind } | null;
 }): ShelfShiftWindow[] {
   const { dateBegin, timeBegin, dateEnd, timeEnd, config, preset } = params;
-  const dayStartMin = parseTimeToMinutes(config.dayStartTime || '08:00', 8 * 60);
-  const nightStartMin = parseTimeToMinutes(config.nightStartTime || '20:00', 20 * 60);
+  const dayStartMin = parseTimeToMinutes(config.dayStartTime || DEFAULT_DAY_START_TIME, 8 * 60 + 10);
+  const nightStartMin = parseTimeToMinutes(config.nightStartTime || DEFAULT_NIGHT_START_TIME, 20 * 60 + 10);
 
   // Full day(s) range (00:00 .. 23:59) -> generate all station shifts per calendar date
   if (timeBegin === '00:00' && timeEnd === '23:59') {
     const windows: ShelfShiftWindow[] = [];
+    // Early-morning hours of dateBegin (00:00..dayStart-1) belong to the previous date's night shift
+    // (on the 1st of a month they form the dedicated "00:00 - 08:00" shift instead).
+    if (!dateBegin.endsWith('-01')) {
+      windows.push(getShiftWindowBounds(addDaysIso(dateBegin, -1), 'night', config));
+    }
     let cur = dateBegin;
     for (let guard = 0; guard < 31 && cur <= dateEnd; guard++) {
       if (cur.endsWith('-01')) {

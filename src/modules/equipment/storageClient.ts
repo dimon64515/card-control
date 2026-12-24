@@ -59,6 +59,10 @@ export function mergeWithEquipmentDefaults(
   if (!fuelCardKeywords.includes('топ.карт') && !fuelCardKeywords.includes('б/н топ.карта')) {
     fuelCardKeywords = ['б/н топ.карта', 'топ.карт', ...fuelCardKeywords];
   }
+  // Station journal column «Топливная» is Shelf's «б/н id-карта» payment type
+  if (!fuelCardKeywords.some((kw) => kw.toLowerCase().includes('id-карт'))) {
+    fuelCardKeywords = [...fuelCardKeywords, 'id-карта'];
+  }
 
   return {
     version: typeof raw.version === 'number' ? raw.version : 1,

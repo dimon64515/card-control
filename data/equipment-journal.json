@@ -42,8 +42,8 @@
       "reportLabel": "Реализация товара (ReportSaleReturn)",
       "productCode": "-1",
       "paymentCode": "-1",
-      "dayStartTime": "08:00",
-      "nightStartTime": "20:00",
+      "dayStartTime": "08:10",
+      "nightStartTime": "20:10",
       "paymentMapping": {
         "cash": [
           "наличные",
@@ -63,7 +63,8 @@
           "топлив",
           "смарт",
           "тк",
-          "талон"
+          "талон",
+          "id-карта"
         ],
         "statement": [
           "б/н ведомость",

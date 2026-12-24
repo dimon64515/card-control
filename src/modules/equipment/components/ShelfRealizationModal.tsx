@@ -15,6 +15,7 @@ import {
   discoverShelfReportsFromServer,
   fetchShelfShiftRealizationFromServer,
   getShiftWindowBounds,
+  addOneMinute,
   parseShelfShiftBundles,
   ShelfShiftRawBundle,
   subtractOneMinute,
@@ -58,10 +59,11 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
   onApplyShifts,
 }) => {
   const isOperator = userRole === 'operator';
-  const dayStart = config.dayStartTime || '08:00';
-  const nightStart = config.nightStartTime || '20:00';
-  const dayEnd = subtractOneMinute(nightStart, '19:59');
-  const nightEnd = subtractOneMinute(dayStart, '07:59');
+  const dayStart = config.dayStartTime || '08:10';
+  const nightStart = config.nightStartTime || '20:10';
+  const dayEnd = nightStart;
+  const nightBegin = addOneMinute(nightStart, '20:11');
+  const nightEnd = subtractOneMinute(dayStart, '08:09');
 
   const operatorAllowsPresetPrevNight =
     isOperator &&
@@ -315,12 +317,12 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
                   type="button"
                   onClick={() => {
                     setDateBegin(operatorWindow.yesterdayIso);
-                    setTimeBegin(nightStart);
+                    setTimeBegin(nightBegin);
                     setDateEnd(todayIso);
                     setTimeEnd(nightEnd);
                   }}
                   className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
-                    dateBegin === operatorWindow.yesterdayIso && timeBegin === nightStart
+                    dateBegin === operatorWindow.yesterdayIso && timeBegin === nightBegin
                       ? 'bg-[#E6C800] text-[#121417] border-[#E6C800] font-semibold'
                       : 'bg-white dark:bg-[#1B1F24] text-[#5B6470] dark:text-[#A7B0BA] border-[#BFC7D1] dark:border-[#3A414B]'
                   }`}
@@ -348,7 +350,7 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
                 type="button"
                 onClick={() => {
                   setDateBegin(todayIso);
-                  setTimeBegin(nightStart);
+                  setTimeBegin(nightBegin);
                   setDateEnd(addDaysIso(todayIso, 1));
                   setTimeEnd(nightEnd);
                 }}
