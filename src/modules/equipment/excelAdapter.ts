@@ -678,17 +678,36 @@ export function mergeEquipmentJournals(
   mode: EquipmentImportMode,
   fileName: string
 ): { nextDoc: EquipmentJournalDocument; stats: EquipmentMergeStats } {
-  const machinists = Array.from(
-    new Set([...existing.settings.machinists, ...incoming.machinists])
-  )
-    .filter(Boolean)
-    .sort((a, b) => a.localeCompare(b, 'ru'));
+  const dismissedMachSet = new Set(
+    (existing.settings.dismissedMachinists || []).map((n) => n.trim().toLowerCase())
+  );
+  const dismissedFillSet = new Set(
+    (existing.settings.dismissedFillers || []).map((n) => n.trim().toLowerCase())
+  );
 
-  const fillers = Array.from(
-    new Set([...existing.settings.fillers, ...incoming.fillers])
-  )
-    .filter(Boolean)
-    .sort((a, b) => a.localeCompare(b, 'ru'));
+  const dedupeActive = (list: string[], dismissedSet: Set<string>): string[] => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of list) {
+      const clean = raw.trim().replace(/\s+/g, ' ');
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (dismissedSet.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+    }
+    return out.sort((a, b) => a.localeCompare(b, 'ru'));
+  };
+
+  const machinists = dedupeActive(
+    [...existing.settings.machinists, ...incoming.machinists],
+    dismissedMachSet
+  );
+
+  const fillers = dedupeActive(
+    [...existing.settings.fillers, ...incoming.fillers],
+    dismissedFillSet
+  );
 
   if (mode === 'replace') {
     const dedup = new Map<string, EquipmentShiftEntry>();

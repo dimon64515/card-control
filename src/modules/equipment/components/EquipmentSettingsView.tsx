@@ -88,6 +88,11 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
   const isAdmin = userRole === 'admin';
   const [newMachinist, setNewMachinist] = useState('');
   const [newFiller, setNewFiller] = useState('');
+  const [personNotice, setPersonNotice] = useState<{
+    role: 'machinists' | 'fillers';
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
   const [discoveredReports, setDiscoveredReports] = useState<ShelfSelectOption[]>([]);
   const [isDiscovering, setIsDiscovering] = useState(false);
   const [discoverMsg, setDiscoverMsg] = useState<string | null>(null);
@@ -189,22 +194,91 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
     }
   };
 
+  const normalizeName = (s: string) => s.trim().replace(/\s+/g, ' ');
+  const nameKey = (s: string) => normalizeName(s).toLowerCase();
+
   const handleAddPerson = (role: 'machinists' | 'fillers') => {
-    const val = (role === 'machinists' ? newMachinist : newFiller).trim();
+    const val = normalizeName(role === 'machinists' ? newMachinist : newFiller);
     if (!val) return;
-    if (settings[role].includes(val)) return;
+    const key = nameKey(val);
+    const active = settings[role];
+    const dismissedKey: 'dismissedMachinists' | 'dismissedFillers' =
+      role === 'machinists' ? 'dismissedMachinists' : 'dismissedFillers';
+    const dismissed = settings[dismissedKey] || [];
+
+    if (active.some((p) => nameKey(p) === key)) {
+      setPersonNotice({ role, type: 'err', text: `«${val}» уже есть в действующем штате.` });
+      return;
+    }
+
+    const wasDismissed = dismissed.some((p) => nameKey(p) === key);
     onUpdateSettings({
       ...settings,
-      [role]: [...settings[role], val].sort((a, b) => a.localeCompare(b, 'ru')),
+      [role]: [...active, val].sort((a, b) => a.localeCompare(b, 'ru')),
+      [dismissedKey]: dismissed.filter((p) => nameKey(p) !== key),
     });
     if (role === 'machinists') setNewMachinist('');
     else setNewFiller('');
+    setPersonNotice({
+      role,
+      type: 'ok',
+      text: wasDismissed
+        ? `Сотрудник «${val}» восстановлен в штат и снова доступен при выборе.`
+        : `Сотрудник «${val}» принят и добавлен в список выбора.`,
+    });
   };
 
-  const handleRemovePerson = (role: 'machinists' | 'fillers', name: string) => {
+  const handleDismissPerson = (role: 'machinists' | 'fillers', name: string) => {
+    const key = nameKey(name);
+    const dismissedKey: 'dismissedMachinists' | 'dismissedFillers' =
+      role === 'machinists' ? 'dismissedMachinists' : 'dismissedFillers';
+    const dismissed = settings[dismissedKey] || [];
+    const nextDismissed = dismissed.some((p) => nameKey(p) === key)
+      ? dismissed
+      : [...dismissed, name].sort((a, b) => a.localeCompare(b, 'ru'));
+
     onUpdateSettings({
       ...settings,
-      [role]: settings[role].filter((p) => p !== name),
+      [role]: settings[role].filter((p) => nameKey(p) !== key),
+      [dismissedKey]: nextDismissed,
+    });
+    setPersonNotice({
+      role,
+      type: 'ok',
+      text: `«${name}» перенесён в архив уволенных. Прошлые смены сохранены, в новых списках не отображается.`,
+    });
+  };
+
+  const handleRestorePerson = (role: 'machinists' | 'fillers', name: string) => {
+    const key = nameKey(name);
+    const dismissedKey: 'dismissedMachinists' | 'dismissedFillers' =
+      role === 'machinists' ? 'dismissedMachinists' : 'dismissedFillers';
+    const dismissed = settings[dismissedKey] || [];
+    const active = settings[role];
+    const nextActive = active.some((p) => nameKey(p) === key)
+      ? active
+      : [...active, name].sort((a, b) => a.localeCompare(b, 'ru'));
+
+    onUpdateSettings({
+      ...settings,
+      [role]: nextActive,
+      [dismissedKey]: dismissed.filter((p) => nameKey(p) !== key),
+    });
+    setPersonNotice({
+      role,
+      type: 'ok',
+      text: `«${name}» восстановлен в действующий штат.`,
+    });
+  };
+
+  const handlePurgeDismissed = (role: 'machinists' | 'fillers', name: string) => {
+    const key = nameKey(name);
+    const dismissedKey: 'dismissedMachinists' | 'dismissedFillers' =
+      role === 'machinists' ? 'dismissedMachinists' : 'dismissedFillers';
+    const dismissed = settings[dismissedKey] || [];
+    onUpdateSettings({
+      ...settings,
+      [dismissedKey]: dismissed.filter((p) => nameKey(p) !== key),
     });
   };
 
@@ -754,79 +828,139 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
 
       {/* Personnel Directories */}
       <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-5 space-y-3">
-          <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">Справочник машинистов</h3>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={newMachinist}
-              onChange={(e) => setNewMachinist(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && handleAddPerson('machinists')}
-              placeholder="Фамилия И.О."
-              className="flex-1 px-3 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] placeholder:text-[#7A8491] dark:placeholder:text-[#7B8591] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md"
-            />
-            <button
-              type="button"
-              onClick={() => handleAddPerson('machinists')}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Добавить
-            </button>
-          </div>
-          <div className="divide-y divide-[#D4DAE1] dark:divide-[#2B313A] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md">
-            {settings.machinists.map((name) => (
-              <div key={name} className="px-3 py-1.5 flex items-center justify-between text-xs">
-                <span className="text-[#121417] dark:text-[#F3F5F7]">{name}</span>
-                <button
-                  type="button"
-                  onClick={() => handleRemovePerson('machinists', name)}
-                  className="text-[#7A8491] dark:text-[#7B8591] hover:text-[#DC2626] dark:hover:text-[#F87171] p-0.5"
-                  aria-label={`Удалить ${name}`}
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
+        {(
+          [
+            {
+              role: 'machinists' as const,
+              title: 'Справочник машинистов',
+              value: newMachinist,
+              setValue: setNewMachinist,
+              active: settings.machinists,
+              dismissed: settings.dismissedMachinists || [],
+            },
+            {
+              role: 'fillers' as const,
+              title: 'Справочник наполнителей',
+              value: newFiller,
+              setValue: setNewFiller,
+              active: settings.fillers,
+              dismissed: settings.dismissedFillers || [],
+            },
+          ]
+        ).map((dir) => (
+          <div
+            key={dir.role}
+            className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                {dir.title}
+              </h3>
+              <span className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                В штате: {dir.active.length}
+                {dir.dismissed.length > 0 ? ` · Уволены: ${dir.dismissed.length}` : ''}
+              </span>
+            </div>
 
-        <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-5 space-y-3">
-          <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">Справочник наполнителей</h3>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={newFiller}
-              onChange={(e) => setNewFiller(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && handleAddPerson('fillers')}
-              placeholder="Фамилия И.О."
-              className="flex-1 px-3 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] placeholder:text-[#7A8491] dark:placeholder:text-[#7B8591] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md"
-            />
-            <button
-              type="button"
-              onClick={() => handleAddPerson('fillers')}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Добавить
-            </button>
-          </div>
-          <div className="divide-y divide-[#D4DAE1] dark:divide-[#2B313A] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md">
-            {settings.fillers.map((name) => (
-              <div key={name} className="px-3 py-1.5 flex items-center justify-between text-xs">
-                <span className="text-[#121417] dark:text-[#F3F5F7]">{name}</span>
-                <button
-                  type="button"
-                  onClick={() => handleRemovePerson('fillers', name)}
-                  className="text-[#7A8491] dark:text-[#7B8591] hover:text-[#DC2626] dark:hover:text-[#F87171] p-0.5"
-                  aria-label={`Удалить ${name}`}
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={dir.value}
+                onChange={(e) => {
+                  dir.setValue(e.target.value);
+                  if (personNotice?.role === dir.role) setPersonNotice(null);
+                }}
+                onKeyDown={(e) => e.key === 'Enter' && handleAddPerson(dir.role)}
+                placeholder="Фамилия И.О."
+                className="flex-1 px-3 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] placeholder:text-[#7A8491] dark:placeholder:text-[#7B8591] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md"
+              />
+              <button
+                type="button"
+                onClick={() => handleAddPerson(dir.role)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Принять
+              </button>
+            </div>
+
+            {personNotice && personNotice.role === dir.role && (
+              <div
+                className={`text-[11px] rounded-md px-2.5 py-1.5 border ${
+                  personNotice.type === 'err'
+                    ? 'bg-[#FEF2F2] dark:bg-[#2A1519] border-[#DC2626]/50 text-[#DC2626] dark:text-[#FCA5A5]'
+                    : 'bg-[#EDF7EF] dark:bg-[#16291A] border-[#2E8B3C]/50 text-[#2E8B3C] dark:text-[#46B958]'
+                }`}
+              >
+                {personNotice.text}
               </div>
-            ))}
+            )}
+
+            <div className="divide-y divide-[#D4DAE1] dark:divide-[#2B313A] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md">
+              {dir.active.length === 0 ? (
+                <div className="px-3 py-2.5 text-[11px] text-[#7A8491] dark:text-[#7B8591]">
+                  Список пуст — добавьте сотрудников выше.
+                </div>
+              ) : (
+                dir.active.map((name) => (
+                  <div key={name} className="px-3 py-1.5 flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[#121417] dark:text-[#F3F5F7] truncate">{name}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleDismissPerson(dir.role, name)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#DC2626] dark:hover:text-[#F87171] hover:bg-[#FEF2F2] dark:hover:bg-[#2A1519] rounded transition-colors shrink-0"
+                      title={`Уволить ${name} (убрать из выбора, сохранив историю смен)`}
+                      aria-label={`Уволить ${name}`}
+                    >
+                      <span>Уволить</span>
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {dir.dismissed.length > 0 && (
+              <div className="pt-1 space-y-1.5">
+                <div className="text-[11px] font-medium text-[#5B6470] dark:text-[#A7B0BA]">
+                  Архив уволенных (не показываются при выборе, история смен сохранена):
+                </div>
+                <div className="divide-y divide-[#E2E8F0] dark:divide-[#2B313A] border border-dashed border-[#CBD5E1] dark:border-[#3A414B] rounded-md bg-[#F8FAFC] dark:bg-[#16191E]">
+                  {dir.dismissed.map((name) => (
+                    <div
+                      key={name}
+                      className="px-3 py-1.5 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="text-[#64748B] dark:text-[#94A3B8] line-through truncate">
+                        {name}
+                      </span>
+                      <div className="inline-flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleRestorePerson(dir.role, name)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-[#2E8B3C] dark:text-[#46B958] hover:bg-[#EDF7EF] dark:hover:bg-[#16291A] rounded transition-colors"
+                          title={`Восстановить ${name} в действующий штат`}
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          Вернуть
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handlePurgeDismissed(dir.role, name)}
+                          className="p-0.5 text-[#7A8491] hover:text-[#DC2626] dark:hover:text-[#F87171] rounded"
+                          title={`Убрать ${name} из списка архива`}
+                          aria-label={`Убрать ${name} из архива`}
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
-        </div>
+        ))}
       </section>
 
       {/* Cross-Module Link, Excel/JSON Migration Import & Maintenance */}

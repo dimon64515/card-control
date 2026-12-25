@@ -579,3 +579,109 @@ export function generateMonthShifts(year: number, month1Based: number): Equipmen
   }
   return entries;
 }
+
+const MAX_AUTO_GAP_DAYS = 366;
+
+export function hasShiftEntryData(entry: EquipmentShiftEntry): boolean {
+  return (
+    entry.machinist.trim().length > 0 ||
+    entry.filler.trim().length > 0 ||
+    entry.ku1ReadingMin !== null ||
+    entry.ku2ReadingMin !== null ||
+    entry.ku3ReadingMin !== null ||
+    entry.elecReading !== null ||
+    entry.vehiclesCount !== null ||
+    entry.soldCashM3 !== null ||
+    entry.soldBankM3 !== null ||
+    entry.soldFuelCardM3 !== null ||
+    entry.soldStatementM3 !== null ||
+    entry.uzgDirectM3 !== null
+  );
+}
+
+/**
+ * Adds empty day rows for every missing calendar date between the latest
+ * existing journal date and `targetIso` (inclusive), preventing skipped days.
+ */
+export function fillMissingDaysUpTo(
+  entries: EquipmentShiftEntry[],
+  targetIso: string
+): { entries: EquipmentShiftEntry[]; addedDates: string[] } {
+  const existingDates = new Set<string>();
+  let maxIso = '';
+  for (const e of entries) {
+    existingDates.add(e.isoDate);
+    if (!maxIso || e.isoDate > maxIso) {
+      maxIso = e.isoDate;
+    }
+  }
+
+  const addedEntries: EquipmentShiftEntry[] = [];
+  const addedDates: string[] = [];
+
+  if (maxIso && maxIso < targetIso) {
+    let cursor = addDaysIso(maxIso, 1);
+    let guard = 0;
+    while (cursor <= targetIso && guard < MAX_AUTO_GAP_DAYS) {
+      if (!existingDates.has(cursor)) {
+        addedEntries.push(...createDayShifts(cursor, '', ''));
+        addedDates.push(cursor);
+        existingDates.add(cursor);
+      }
+      cursor = addDaysIso(cursor, 1);
+      guard += 1;
+    }
+  } else if (!existingDates.has(targetIso)) {
+    addedEntries.push(...createDayShifts(targetIso, '', ''));
+    addedDates.push(targetIso);
+  }
+
+  if (addedEntries.length === 0) {
+    return { entries, addedDates: [] };
+  }
+
+  return {
+    entries: sortEntries([...entries, ...addedEntries]),
+    addedDates,
+  };
+}
+
+/**
+ * If the chronologically latest existing day in `entries` has at least one filled
+ * shift (and was among `modifiedIsoDates` when specified), automatically appends
+ * the next empty calendar day so the journal always has a ready next day.
+ */
+export function ensureTrailingEmptyDayIfLastFilled(
+  entries: EquipmentShiftEntry[],
+  modifiedIsoDates?: string[]
+): { entries: EquipmentShiftEntry[]; addedIsoDate: string | null } {
+  if (entries.length === 0) return { entries, addedIsoDate: null };
+
+  let maxIso = '';
+  for (const e of entries) {
+    if (!maxIso || e.isoDate > maxIso) {
+      maxIso = e.isoDate;
+    }
+  }
+  if (!maxIso) return { entries, addedIsoDate: null };
+
+  if (modifiedIsoDates && !modifiedIsoDates.includes(maxIso)) {
+    return { entries, addedIsoDate: null };
+  }
+
+  const lastDayHasData = entries.some((e) => e.isoDate === maxIso && hasShiftEntryData(e));
+  if (!lastDayHasData) {
+    return { entries, addedIsoDate: null };
+  }
+
+  const nextIso = addDaysIso(maxIso, 1);
+  if (entries.some((e) => e.isoDate === nextIso)) {
+    return { entries, addedIsoDate: null };
+  }
+
+  const nextDayShifts = createDayShifts(nextIso, '', '');
+  return {
+    entries: sortEntries([...entries, ...nextDayShifts]),
+    addedIsoDate: nextIso,
+  };
+}

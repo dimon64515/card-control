@@ -64,6 +64,39 @@ export function mergeWithEquipmentDefaults(
     fuelCardKeywords = [...fuelCardKeywords, 'id-карта'];
   }
 
+  const normalizeList = (arr: unknown, fallback: string[]): string[] => {
+    const src = Array.isArray(arr) ? arr : fallback;
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of src) {
+      if (typeof item !== 'string') continue;
+      const clean = item.trim().replace(/\s+/g, ' ');
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+    }
+    return out.sort((a, b) => a.localeCompare(b, 'ru'));
+  };
+
+  const activeMachinists = normalizeList(
+    raw.settings?.machinists,
+    DEFAULT_EQUIPMENT_SETTINGS.machinists
+  );
+  const activeFillers = normalizeList(
+    raw.settings?.fillers,
+    DEFAULT_EQUIPMENT_SETTINGS.fillers
+  );
+  const activeMachSet = new Set(activeMachinists.map((n) => n.toLowerCase()));
+  const activeFillSet = new Set(activeFillers.map((n) => n.toLowerCase()));
+  const dismissedMachinists = normalizeList(raw.settings?.dismissedMachinists, []).filter(
+    (n) => !activeMachSet.has(n.toLowerCase())
+  );
+  const dismissedFillers = normalizeList(raw.settings?.dismissedFillers, []).filter(
+    (n) => !activeFillSet.has(n.toLowerCase())
+  );
+
   return {
     version: typeof raw.version === 'number' ? raw.version : 1,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
@@ -72,12 +105,10 @@ export function mergeWithEquipmentDefaults(
     settings: {
       ...DEFAULT_EQUIPMENT_SETTINGS,
       ...(raw.settings || {}),
-      machinists: Array.isArray(raw.settings?.machinists)
-        ? raw.settings.machinists
-        : DEFAULT_EQUIPMENT_SETTINGS.machinists,
-      fillers: Array.isArray(raw.settings?.fillers)
-        ? raw.settings.fillers
-        : DEFAULT_EQUIPMENT_SETTINGS.fillers,
+      machinists: activeMachinists,
+      fillers: activeFillers,
+      dismissedMachinists,
+      dismissedFillers,
       shelfConfig: {
         ...DEFAULT_EQUIPMENT_SETTINGS.shelfConfig,
         ...(rawShelf || {}),
@@ -402,4 +433,29 @@ export async function downloadEquipmentBackup(fileName: string): Promise<void> {
   a.click();
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function syncEquipmentPersonnelFromSchedule(payload: {
+  addMachinists?: string[];
+  dismissMachinists?: string[];
+  addFillers?: string[];
+  dismissFillers?: string[];
+}): Promise<boolean> {
+  try {
+    const res = await authFetch('/api/equipment/personnel-sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      const json = await res.json().catch(() => null);
+      if (json?.data) {
+        saveEquipmentToLocalStorage(mergeWithEquipmentDefaults(json.data));
+      }
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }

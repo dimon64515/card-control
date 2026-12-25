@@ -129,6 +129,97 @@ export function isShiftEditableByOperator(
   return false;
 }
 
+const MAX_AUTO_GAP_DAYS = 366;
+
+const RAW_SHIFT_ORDER: Record<string, number> = {
+  '00:00 - 08:00': 0,
+  day: 1,
+  night: 2,
+};
+
+function addDaysIsoServer(isoDate: string, deltaDays: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+function hasShiftEntryDataServer(entry: RawShiftEntry): boolean {
+  return (
+    (typeof entry.machinist === 'string' && entry.machinist.trim().length > 0) ||
+    (typeof entry.filler === 'string' && entry.filler.trim().length > 0) ||
+    (entry.ku1ReadingMin !== null && entry.ku1ReadingMin !== undefined) ||
+    (entry.ku2ReadingMin !== null && entry.ku2ReadingMin !== undefined) ||
+    (entry.ku3ReadingMin !== null && entry.ku3ReadingMin !== undefined) ||
+    (entry.elecReading !== null && entry.elecReading !== undefined) ||
+    (entry.vehiclesCount !== null && entry.vehiclesCount !== undefined) ||
+    (entry.soldCashM3 !== null && entry.soldCashM3 !== undefined) ||
+    (entry.soldBankM3 !== null && entry.soldBankM3 !== undefined) ||
+    (entry.soldFuelCardM3 !== null && entry.soldFuelCardM3 !== undefined) ||
+    (entry.soldStatementM3 !== null && entry.soldStatementM3 !== undefined) ||
+    (entry.uzgDirectM3 !== null && entry.uzgDirectM3 !== undefined)
+  );
+}
+
+function createEmptyDayShiftsServer(isoDate: string): RawShiftEntry[] {
+  const kinds: string[] = isoDate.endsWith('-01')
+    ? ['00:00 - 08:00', 'day', 'night']
+    : ['day', 'night'];
+  return kinds.map((k) => ({
+    id: `${isoDate}_${k === '00:00 - 08:00' ? '00-08' : k}`,
+    isoDate,
+    shiftKind: k,
+    machinist: '',
+    filler: '',
+    ku1ReadingMin: null,
+    ku2ReadingMin: null,
+    ku3ReadingMin: null,
+    elecReading: null,
+    vehiclesCount: null,
+    soldCashM3: null,
+    soldBankM3: null,
+    soldFuelCardM3: null,
+    soldStatementM3: null,
+    uzgDirectM3: null,
+    realizationSource: 'manual',
+  }));
+}
+
+function sortRawEntriesServer(entries: RawShiftEntry[]): RawShiftEntry[] {
+  return [...entries].sort((a, b) => {
+    if (a.isoDate !== b.isoDate) return a.isoDate.localeCompare(b.isoDate);
+    return (RAW_SHIFT_ORDER[a.shiftKind] ?? 9) - (RAW_SHIFT_ORDER[b.shiftKind] ?? 9);
+  });
+}
+
+function getMaxIsoDateServer(entries: RawShiftEntry[]): string {
+  let maxIso = '';
+  for (const e of entries) {
+    if (e && typeof e.isoDate === 'string' && (!maxIso || e.isoDate > maxIso)) {
+      maxIso = e.isoDate;
+    }
+  }
+  return maxIso;
+}
+
+function fillMissingDaysBeforeServer(entries: RawShiftEntry[], targetIso: string): void {
+  const prevMaxIso = getMaxIsoDateServer(entries);
+  if (!prevMaxIso || prevMaxIso >= targetIso) return;
+  const existingDates = new Set(entries.map((e) => e.isoDate));
+  let cursor = addDaysIsoServer(prevMaxIso, 1);
+  let guard = 0;
+  while (cursor < targetIso && guard < MAX_AUTO_GAP_DAYS) {
+    if (!existingDates.has(cursor)) {
+      entries.push(...createEmptyDayShiftsServer(cursor));
+      existingDates.add(cursor);
+    }
+    cursor = addDaysIsoServer(cursor, 1);
+    guard += 1;
+  }
+}
+
 function getExternalBackupDir(): string | null {
   const raw = (process.env.EXTERNAL_BACKUP_DIR || '').trim();
   if (!raw) return null;
@@ -291,10 +382,22 @@ function validateOperatorJournalMutation(
     }
   }
 
-  // Verify no new entry outside allowed window was added
+  // Verify no new entry outside allowed window was added, except strictly empty
+  // gap-filler days between previous max date and today, or an empty trailing tomorrow row.
+  const prevMaxIso = getMaxIsoDateServer(existingEntries);
   for (const [id, newEntry] of incomingById.entries()) {
     if (!existingById.has(id) && !isShiftEditableByOperator(newEntry.isoDate, newEntry.shiftKind, win)) {
-      return `Оператор может добавлять или редактировать только смены за ${formatOperatorWindowRu(win)}.`;
+      const isEmptyPlaceholder = !hasShiftEntryDataServer(newEntry);
+      const isGapFillUpToToday =
+        isEmptyPlaceholder &&
+        prevMaxIso !== '' &&
+        newEntry.isoDate > prevMaxIso &&
+        newEntry.isoDate <= win.todayIso;
+      const isAutoTrailingTomorrow =
+        isEmptyPlaceholder && newEntry.isoDate === win.tomorrowIso;
+      if (!isGapFillUpToToday && !isAutoTrailingTomorrow) {
+        return `Оператор может добавлять или редактировать только смены за ${formatOperatorWindowRu(win)}.`;
+      }
     }
   }
 
@@ -740,37 +843,20 @@ export function createEquipmentRouter(
         (e) => e.id === cleanEntry.id || (e.isoDate === isoDate && e.shiftKind === shiftKind)
       );
 
+      const prevEntry = existingIdx >= 0 ? nextEntries[existingIdx] : null;
       if (existingIdx >= 0) {
         nextEntries[existingIdx] = { ...nextEntries[existingIdx], ...cleanEntry };
       } else {
-        // Ensure full day row structure exists (day + night, plus 00-08 on 1st of month)
+        // Ensure no skipped dates exist before this new date, and create full day structure
         const hasAnyForDate = nextEntries.some((e) => e.isoDate === isoDate);
         if (!hasAnyForDate && req.body?.createDayIfMissing !== false) {
-          const kinds: string[] = isoDate.endsWith('-01')
-            ? ['00:00 - 08:00', 'day', 'night']
-            : ['day', 'night'];
-          for (const k of kinds) {
-            if (k === shiftKind) {
+          fillMissingDaysBeforeServer(nextEntries, isoDate);
+          const dayShifts = createEmptyDayShiftsServer(isoDate);
+          for (const s of dayShifts) {
+            if (s.shiftKind === shiftKind) {
               nextEntries.push(cleanEntry);
             } else {
-              nextEntries.push({
-                id: `${isoDate}_${k === '00:00 - 08:00' ? '00-08' : k}`,
-                isoDate,
-                shiftKind: k,
-                machinist: '',
-                filler: '',
-                ku1ReadingMin: null,
-                ku2ReadingMin: null,
-                ku3ReadingMin: null,
-                elecReading: null,
-                vehiclesCount: null,
-                soldCashM3: null,
-                soldBankM3: null,
-                soldFuelCardM3: null,
-                soldStatementM3: null,
-                uzgDirectM3: null,
-                realizationSource: 'manual',
-              });
+              nextEntries.push(s);
             }
           }
         } else {
@@ -778,22 +864,56 @@ export function createEquipmentRouter(
         }
       }
 
-      // Auto-register new names in settings lists if non-empty
+      // Auto-append an empty next day when the chronologically latest existing day is filled
+      const maxIsoAfterUpsert = getMaxIsoDateServer(nextEntries);
+      if (isoDate === maxIsoAfterUpsert && hasShiftEntryDataServer(cleanEntry)) {
+        const nextEmptyIso = addDaysIsoServer(isoDate, 1);
+        if (!nextEntries.some((e) => e.isoDate === nextEmptyIso)) {
+          nextEntries.push(...createEmptyDayShiftsServer(nextEmptyIso));
+        }
+      }
+
+      const sortedNextEntries = sortRawEntriesServer(nextEntries);
+
+      // Auto-register a newly typed surname ONLY if it actually changed on this shift
+      // and is NOT in the dismissed archive (so editing old shifts never resurrects fired staff).
       const settingsObj =
         baseDoc.settings && typeof baseDoc.settings === 'object'
           ? { ...(baseDoc.settings as Record<string, unknown>) }
           : {};
-      if (cleanEntry.machinist) {
+      const normKey = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+      const dismissedMachSet = new Set(
+        (Array.isArray(settingsObj.dismissedMachinists)
+          ? (settingsObj.dismissedMachinists as string[])
+          : []
+        ).map(normKey)
+      );
+      const dismissedFillSet = new Set(
+        (Array.isArray(settingsObj.dismissedFillers)
+          ? (settingsObj.dismissedFillers as string[])
+          : []
+        ).map(normKey)
+      );
+
+      if (
+        cleanEntry.machinist &&
+        (!prevEntry || normKey(prevEntry.machinist || '') !== normKey(cleanEntry.machinist))
+      ) {
+        const key = normKey(cleanEntry.machinist);
         const list = Array.isArray(settingsObj.machinists) ? [...(settingsObj.machinists as string[])] : [];
-        if (!list.includes(cleanEntry.machinist)) {
+        if (!dismissedMachSet.has(key) && !list.some((n) => normKey(n) === key)) {
           list.push(cleanEntry.machinist);
           list.sort((a, b) => a.localeCompare(b, 'ru'));
           settingsObj.machinists = list;
         }
       }
-      if (cleanEntry.filler) {
+      if (
+        cleanEntry.filler &&
+        (!prevEntry || normKey(prevEntry.filler || '') !== normKey(cleanEntry.filler))
+      ) {
+        const key = normKey(cleanEntry.filler);
         const list = Array.isArray(settingsObj.fillers) ? [...(settingsObj.fillers as string[])] : [];
-        if (!list.includes(cleanEntry.filler)) {
+        if (!dismissedFillSet.has(key) && !list.some((n) => normKey(n) === key)) {
           list.push(cleanEntry.filler);
           list.sort((a, b) => a.localeCompare(b, 'ru'));
           settingsObj.fillers = list;
@@ -803,7 +923,7 @@ export function createEquipmentRouter(
       const payload: Record<string, unknown> = {
         ...baseDoc,
         settings: settingsObj,
-        entries: nextEntries,
+        entries: sortedNextEntries,
         updatedAt: new Date().toISOString(),
       };
 
@@ -1002,6 +1122,159 @@ export function createEquipmentRouter(
       });
     } catch {
       res.status(500).json({ error: 'Не удалось сохранить журнал оборудования на диск.' });
+    }
+  });
+
+  // Sync hired / dismissed machinists & fillers from Shift Schedule module into Equipment settings
+  router.post('/personnel-sync', requireRole('admin', 'manager'), (req: Request, res: Response) => {
+    if (!isSameOriginOrFetchHeader(req)) {
+      res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+      return;
+    }
+
+    const toCleanArr = (v: unknown): string[] =>
+      Array.isArray(v)
+        ? v
+            .filter((x): x is string => typeof x === 'string')
+            .map((x) => x.trim().replace(/\s+/g, ' ').slice(0, 80))
+            .filter(Boolean)
+        : [];
+
+    const addMachinists = toCleanArr(req.body?.addMachinists);
+    const dismissMachinists = toCleanArr(req.body?.dismissMachinists);
+    const addFillers = toCleanArr(req.body?.addFillers);
+    const dismissFillers = toCleanArr(req.body?.dismissFillers);
+
+    if (
+      addMachinists.length === 0 &&
+      dismissMachinists.length === 0 &&
+      addFillers.length === 0 &&
+      dismissFillers.length === 0
+    ) {
+      res.status(200).json({ ok: true, changed: false });
+      return;
+    }
+
+    try {
+      if (!fs.existsSync(journalFilePath)) {
+        res.status(200).json({ ok: true, changed: false });
+        return;
+      }
+
+      const existingDoc = JSON.parse(fs.readFileSync(journalFilePath, 'utf-8')) as Record<
+        string,
+        unknown
+      >;
+      const settingsObj =
+        existingDoc.settings && typeof existingDoc.settings === 'object'
+          ? { ...(existingDoc.settings as Record<string, unknown>) }
+          : {};
+
+      const normKey = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+      const applyDiff = (
+        activeRaw: unknown,
+        dismissedRaw: unknown,
+        toAdd: string[],
+        toDismiss: string[]
+      ) => {
+        const active = Array.isArray(activeRaw)
+          ? [...(activeRaw as string[])].filter((x): x is string => typeof x === 'string')
+          : [];
+        const dismissed = Array.isArray(dismissedRaw)
+          ? [...(dismissedRaw as string[])].filter((x): x is string => typeof x === 'string')
+          : [];
+
+        // Match dismissed names by exact short name OR unique surname match
+        for (const rem of toDismiss) {
+          const remKey = normKey(rem);
+          const remSurname = remKey.split(' ')[0] || '';
+          let matchedIdx = active.findIndex((n) => normKey(n) === remKey);
+          if (matchedIdx < 0 && remSurname) {
+            const surnameMatches = active
+              .map((n, i) => ({ n, i }))
+              .filter((x) => normKey(x.n).split(' ')[0] === remSurname);
+            if (surnameMatches.length === 1) {
+              matchedIdx = surnameMatches[0].i;
+            }
+          }
+          if (matchedIdx >= 0) {
+            const removedName = active[matchedIdx];
+            active.splice(matchedIdx, 1);
+            if (!dismissed.some((n) => normKey(n) === normKey(removedName))) {
+              dismissed.push(removedName);
+            }
+          } else if (!dismissed.some((n) => normKey(n) === remKey)) {
+            dismissed.push(rem);
+          }
+        }
+
+        for (const add of toAdd) {
+          const addKey = normKey(add);
+          if (!active.some((n) => normKey(n) === addKey)) {
+            active.push(add);
+          }
+          for (let i = dismissed.length - 1; i >= 0; i--) {
+            if (normKey(dismissed[i]) === addKey) {
+              dismissed.splice(i, 1);
+            }
+          }
+        }
+
+        active.sort((a, b) => a.localeCompare(b, 'ru'));
+        dismissed.sort((a, b) => a.localeCompare(b, 'ru'));
+        return { active, dismissed };
+      };
+
+      const machRes = applyDiff(
+        settingsObj.machinists,
+        settingsObj.dismissedMachinists,
+        addMachinists,
+        dismissMachinists
+      );
+      const fillRes = applyDiff(
+        settingsObj.fillers,
+        settingsObj.dismissedFillers,
+        addFillers,
+        dismissFillers
+      );
+
+      settingsObj.machinists = machRes.active;
+      settingsObj.dismissedMachinists = machRes.dismissed;
+      settingsObj.fillers = fillRes.active;
+      settingsObj.dismissedFillers = fillRes.dismissed;
+
+      const payload = {
+        ...existingDoc,
+        settings: settingsObj,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const tmpPath = `${journalFilePath}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(payload), 'utf-8');
+      fs.renameSync(tmpPath, journalFilePath);
+
+      const actor = (req as AuthenticatedRequest).authUser!;
+      const parts: string[] = [];
+      if (addMachinists.length) parts.push(`приняты маш.: ${addMachinists.join(', ')}`);
+      if (dismissMachinists.length) parts.push(`уволены маш.: ${dismissMachinists.join(', ')}`);
+      if (addFillers.length) parts.push(`приняты наполн.: ${addFillers.join(', ')}`);
+      if (dismissFillers.length) parts.push(`уволены наполн.: ${dismissFillers.join(', ')}`);
+      activityLog.append({
+        userId: actor.id,
+        username: actor.username,
+        displayName: actor.displayName,
+        role: actor.role,
+        module: 'equipment',
+        action: 'personnel_sync',
+        summary: `Обновлён справочник персонала из графика сменности`,
+        details: parts.join('; '),
+        ip: getClientIp(req),
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json({ ok: true, changed: true, updatedAt: payload.updatedAt, data: payload });
+    } catch {
+      res.status(500).json({ error: 'Не удалось синхронизировать справочник персонала.' });
     }
   });
 

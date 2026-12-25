@@ -33,6 +33,7 @@ import {
   parseHoursMinutes,
   parseLocalizedNumber,
 } from '../formulaEngine';
+import { PersonnelCombobox } from './PersonnelCombobox';
 
 type EditableField =
   | 'machinist'
@@ -442,18 +443,6 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* Datalists for quick autocomplete */}
-      <datalist id="eq-machinists-list">
-        {doc.settings.machinists.map((name) => (
-          <option key={name} value={name} />
-        ))}
-      </datalist>
-      <datalist id="eq-fillers-list">
-        {doc.settings.fillers.map((name) => (
-          <option key={name} value={name} />
-        ))}
-      </datalist>
-
       {/* Primary Workspace Toolbar mounted in top header */}
       <HeaderPortal>
         {/* Left: Month switcher + employee filter */}
@@ -946,42 +935,15 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                       {/* Frozen Machinist */}
                       {isRowEditable ? (
                         <td className="sticky left-[176px] z-10 bg-[#FDF8D6] dark:bg-[#2E2B14] border-r border-b border-[#D4DAE1] dark:border-[#3A414B] p-0 w-[118px]">
-                          <input
-                            type="text"
-                            data-eq-cell={`${s.id}::machinist`}
-                            list="eq-machinists-list"
-                            defaultValue={s.entry.machinist}
-                            key={`${s.id}_m_${s.entry.machinist}`}
-                            onBlur={(e) => {
-                              if (e.target.value.trim() !== s.entry.machinist) {
-                                commitField(s.id, 'machinist', e.target.value);
-                              }
-                            }}
-                            onKeyDown={(e) => {
-                              const input = e.currentTarget;
-                              if (e.key === 'Enter' || e.key === 'ArrowDown') {
-                                e.preventDefault();
-                                input.blur();
-                                navigateCell(s.id, 'machinist', 'down');
-                              } else if (e.key === 'ArrowUp') {
-                                e.preventDefault();
-                                input.blur();
-                                navigateCell(s.id, 'machinist', 'up');
-                              } else if (e.key === 'Tab') {
-                                e.preventDefault();
-                                input.blur();
-                                navigateCell(s.id, 'machinist', e.shiftKey ? 'left' : 'right');
-                              } else if (
-                                e.key === 'ArrowRight' &&
-                                input.selectionStart === input.value.length &&
-                                input.selectionEnd === input.value.length
-                              ) {
-                                e.preventDefault();
-                                input.blur();
-                                navigateCell(s.id, 'machinist', 'right');
-                              }
-                            }}
-                            className="w-full h-[30px] px-1.5 text-[11px] bg-transparent outline-none focus:bg-[#F7E87A] dark:focus:bg-[#464018] focus:ring-2 focus:ring-inset focus:ring-[#E6C800] text-[#121417] dark:text-[#F3F5F7]"
+                          <PersonnelCombobox
+                            value={s.entry.machinist}
+                            options={doc.settings.machinists}
+                            dismissedOptions={doc.settings.dismissedMachinists}
+                            placeholder="Машинист"
+                            variant="excel"
+                            dataCellAttr={{ name: 'data-eq-cell', value: `${s.id}::machinist` }}
+                            onCommit={(raw) => commitField(s.id, 'machinist', raw)}
+                            onNavigate={(dir) => navigateCell(s.id, 'machinist', dir)}
                           />
                         </td>
                       ) : (
@@ -996,50 +958,15 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                       {/* Frozen Filler */}
                       {isRowEditable ? (
                         <td className="sticky left-[294px] z-10 bg-[#FDF8D6] dark:bg-[#2E2B14] border-r-2 border-b border-[#D4DAE1] dark:border-[#3A414B] border-r-[#BFC7D1] dark:border-r-[#3A414B] p-0 w-[118px] shadow-[2px_0_4px_-2px_rgba(18,20,23,0.14)] dark:shadow-[2px_0_4px_-2px_rgba(0,0,0,0.55)]">
-                          <input
-                            type="text"
-                            data-eq-cell={`${s.id}::filler`}
-                            list="eq-fillers-list"
-                            defaultValue={s.entry.filler}
-                            key={`${s.id}_f_${s.entry.filler}`}
-                            onBlur={(e) => {
-                              if (e.target.value.trim() !== s.entry.filler) {
-                                commitField(s.id, 'filler', e.target.value);
-                              }
-                            }}
-                            onKeyDown={(e) => {
-                              const input = e.currentTarget;
-                              if (e.key === 'Enter' || e.key === 'ArrowDown') {
-                                e.preventDefault();
-                                input.blur();
-                                navigateCell(s.id, 'filler', 'down');
-                              } else if (e.key === 'ArrowUp') {
-                                e.preventDefault();
-                                input.blur();
-                                navigateCell(s.id, 'filler', 'up');
-                              } else if (e.key === 'Tab') {
-                                e.preventDefault();
-                                input.blur();
-                                navigateCell(s.id, 'filler', e.shiftKey ? 'left' : 'right');
-                              } else if (
-                                e.key === 'ArrowRight' &&
-                                input.selectionStart === input.value.length &&
-                                input.selectionEnd === input.value.length
-                              ) {
-                                e.preventDefault();
-                                input.blur();
-                                navigateCell(s.id, 'filler', 'right');
-                              } else if (
-                                e.key === 'ArrowLeft' &&
-                                input.selectionStart === 0 &&
-                                input.selectionEnd === 0
-                              ) {
-                                e.preventDefault();
-                                input.blur();
-                                navigateCell(s.id, 'filler', 'left');
-                              }
-                            }}
-                            className="w-full h-[30px] px-1.5 text-[11px] bg-transparent outline-none focus:bg-[#F7E87A] dark:focus:bg-[#464018] focus:ring-2 focus:ring-inset focus:ring-[#E6C800] text-[#121417] dark:text-[#F3F5F7]"
+                          <PersonnelCombobox
+                            value={s.entry.filler}
+                            options={doc.settings.fillers}
+                            dismissedOptions={doc.settings.dismissedFillers}
+                            placeholder="Наполнитель"
+                            variant="excel"
+                            dataCellAttr={{ name: 'data-eq-cell', value: `${s.id}::filler` }}
+                            onCommit={(raw) => commitField(s.id, 'filler', raw)}
+                            onNavigate={(dir) => navigateCell(s.id, 'filler', dir)}
                           />
                         </td>
                       ) : (

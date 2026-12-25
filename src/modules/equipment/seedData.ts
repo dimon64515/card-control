@@ -18,6 +18,8 @@ export const DEFAULT_EQUIPMENT_SETTINGS: EquipmentSettings = {
     'Хасанова М.И.',
     'Яланская Л.И.',
   ],
+  dismissedMachinists: [],
+  dismissedFillers: [],
   shelfConfig: {
     reportCode: 'ReportSaleReturn',
     reportLabel: 'Реализация товара (ReportSaleReturn)',
@@ -49,6 +51,8 @@ export function createEmptyEquipmentJournal(): EquipmentJournalDocument {
       ...DEFAULT_EQUIPMENT_SETTINGS,
       machinists: [...DEFAULT_EQUIPMENT_SETTINGS.machinists],
       fillers: [...DEFAULT_EQUIPMENT_SETTINGS.fillers],
+      dismissedMachinists: [],
+      dismissedFillers: [],
       shelfConfig: {
         ...DEFAULT_EQUIPMENT_SETTINGS.shelfConfig,
         paymentMapping: {

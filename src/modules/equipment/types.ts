@@ -100,6 +100,8 @@ export interface EquipmentSettings {
   imbalanceGreenMaxM3: number; // Traffic light threshold: <= -250 => green, > -250 => red
   machinists: string[];
   fillers: string[];
+  dismissedMachinists?: string[];
+  dismissedFillers?: string[];
   shelfConfig: ShelfRealizationConfig;
   backupConfig: EquipmentBackupConfig;
 }

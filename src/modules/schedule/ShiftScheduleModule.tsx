@@ -34,10 +34,12 @@ import {
   cloneCellsMap,
   computeAnnualMetrics,
   computeMonthMetrics,
+  ensureEmployeeRows,
   getCellDisplay,
   isAbsenceCode,
 } from './scheduleEngine';
 import { loadScheduleDocument, saveScheduleDocument } from './storageClient';
+import { syncEquipmentPersonnelFromSchedule } from '../equipment/storageClient';
 import { HeaderPortal } from '../../lib/headerPortal';
 import { ShiftCellPopover } from './ShiftCellPopover';
 import { RosterDrawer } from './RosterDrawer';
@@ -78,6 +80,26 @@ interface ActiveCellTarget {
   employeeId: string;
   day0: number;
   rect: DOMRect;
+}
+
+function formatFullNameToShort(fullName: string): string {
+  const cleaned = fullName.trim().replace(/\s+/g, ' ');
+  if (!cleaned) return '';
+  const parts = cleaned.split(' ');
+  if (parts.length === 1) return parts[0];
+  const surname = parts[0];
+  // Already formatted like "Иванов И.И." or "Иванов И."
+  if (parts.length === 2 && /^[А-ЯЁA-Z]\.(?:[А-ЯЁA-Z]\.)?$/i.test(parts[1])) {
+    return `${surname} ${parts[1].toUpperCase()}`;
+  }
+  const initials = parts
+    .slice(1, 3)
+    .map((p) => {
+      const ch = p.replace(/[^А-ЯЁA-Zа-яёa-z]/g, '')[0];
+      return ch ? `${ch.toUpperCase()}.` : '';
+    })
+    .join('');
+  return initials ? `${surname} ${initials}` : surname;
 }
 
 function getEditorTopCellClass(
@@ -469,7 +491,8 @@ export function ShiftScheduleModule({
       const baseMonth =
         prev.months[monthKey] ??
         autoFillMonth(monthKey, prev.groups, prev.employees, null, prevM, true);
-      const row = [...(baseMonth.cells[employeeId] ?? [])];
+      const ensuredCells = ensureEmployeeRows(baseMonth, prev.employees);
+      const row = [...(ensuredCells[employeeId] ?? [])];
       const existing = row[day0] ?? { code: 'V' as ShiftCellCode };
       const nextTint: CellTint =
         existing.tint === 'red'
@@ -487,7 +510,7 @@ export function ShiftScheduleModule({
           [monthKey]: {
             ...baseMonth,
             cells: {
-              ...baseMonth.cells,
+              ...ensuredCells,
               [employeeId]: row,
             },
             updatedAt: new Date().toISOString(),
@@ -684,9 +707,49 @@ export function ShiftScheduleModule({
       nextHeader: ScheduleHeaderInfo,
       nextGroups: ScheduleGroup[],
       nextEmployees: ScheduleEmployee[],
-      shouldRefill: boolean
+      shouldRefill: boolean,
+      syncToEquipment: boolean
     ) => {
       setRosterOpen(false);
+
+      if (syncToEquipment) {
+        const diffGroup = (groupId: string) => {
+          const prevList = doc.employees
+            .filter((e) => e.groupId === groupId)
+            .map((e) => formatFullNameToShort(e.fullName))
+            .filter(Boolean);
+          const nextList = nextEmployees
+            .filter((e) => e.groupId === groupId)
+            .map((e) => formatFullNameToShort(e.fullName))
+            .filter(Boolean);
+          const prevMap = new Map(prevList.map((n) => [n.toLowerCase(), n]));
+          const nextMap = new Map(nextList.map((n) => [n.toLowerCase(), n]));
+          const added = Array.from(nextMap.entries())
+            .filter(([k]) => !prevMap.has(k))
+            .map(([, v]) => v);
+          const dismissed = Array.from(prevMap.entries())
+            .filter(([k]) => !nextMap.has(k))
+            .map(([, v]) => v);
+          return { added, dismissed };
+        };
+
+        const mach = diffGroup('machinists');
+        const fill = diffGroup('fillers');
+        if (
+          mach.added.length > 0 ||
+          mach.dismissed.length > 0 ||
+          fill.added.length > 0 ||
+          fill.dismissed.length > 0
+        ) {
+          void syncEquipmentPersonnelFromSchedule({
+            addMachinists: mach.added,
+            dismissMachinists: mach.dismissed,
+            addFillers: fill.added,
+            dismissFillers: fill.dismissed,
+          });
+        }
+      }
+
       pushUndoAndUpdate((prev) => {
         const prevM = prev.months[shiftMonthKey(monthKey, -1)] ?? null;
         const baseMonth = prev.months[monthKey] ?? null;
@@ -695,9 +758,26 @@ export function ShiftScheduleModule({
           : baseMonth
             ? {
                 ...baseMonth,
+                cells: ensureEmployeeRows(baseMonth, nextEmployees),
                 updatedAt: new Date().toISOString(),
               }
             : autoFillMonth(monthKey, nextGroups, nextEmployees, null, prevM, true);
+
+        const nextEmpIds = new Set(nextEmployees.map((e) => e.id));
+        let nextVacationsByYear = prev.vacationsByYear;
+        if (prev.vacationsByYear) {
+          const cleanedYears: Record<string, Record<string, EmployeeVacationRecord>> = {};
+          for (const [yKey, recs] of Object.entries(prev.vacationsByYear)) {
+            const cleanedRecs: Record<string, EmployeeVacationRecord> = {};
+            for (const [empId, rec] of Object.entries(recs)) {
+              if (nextEmpIds.has(empId)) {
+                cleanedRecs[empId] = rec;
+              }
+            }
+            cleanedYears[yKey] = cleanedRecs;
+          }
+          nextVacationsByYear = cleanedYears;
+        }
 
         return {
           ...prev,
@@ -705,6 +785,7 @@ export function ShiftScheduleModule({
           header: nextHeader,
           groups: nextGroups,
           employees: nextEmployees,
+          vacationsByYear: nextVacationsByYear,
           months: {
             ...prev.months,
             [monthKey]: nextMonth,
@@ -712,7 +793,7 @@ export function ShiftScheduleModule({
         };
       });
     },
-    [monthKey, pushUndoAndUpdate]
+    [doc.employees, monthKey, pushUndoAndUpdate]
   );
 
   const handlePrint = useCallback(() => {

@@ -43,6 +43,7 @@ import {
   parseHoursMinutes,
   parseLocalizedNumber,
 } from '../formulaEngine';
+import { PersonnelCombobox } from './PersonnelCombobox';
 
 type EditableField =
   | 'machinist'
@@ -733,20 +734,17 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
     setVisibleBlocks(DEFAULT_VISIBLE_BLOCKS);
   };
 
+  const lastVisibleRightBlock = useMemo<BlockKey | null>(() => {
+    const order: BlockKey[] = ['ku', 'sku', 'elec', 'sales', 'uzg'];
+    let last: BlockKey | null = null;
+    for (const k of order) {
+      if (visibleBlocks[k]) last = k;
+    }
+    return last;
+  }, [visibleBlocks]);
+
   return (
     <div className="space-y-2.5">
-      {/* Datalists for quick autocomplete */}
-      <datalist id="eq-card-machinists-list">
-        {doc.settings.machinists.map((name) => (
-          <option key={name} value={name} />
-        ))}
-      </datalist>
-      <datalist id="eq-card-fillers-list">
-        {doc.settings.fillers.map((name) => (
-          <option key={name} value={name} />
-        ))}
-      </datalist>
-
       {/* Clean Prioritized Header Toolbar */}
       <HeaderPortal>
         {/* Left: Month selector + Filters Dropdown + Live search */}
@@ -1110,11 +1108,15 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
           ref={scrollContainerRef}
           className="overflow-auto max-h-[calc(100vh-124px)] min-h-[420px] pb-2 pr-1"
         >
-          <div className="flex items-start gap-3 w-max min-w-full">
+          <div className="flex items-start gap-0 w-max min-w-full">
             {/* =================================================================
                 BLOCK 1: СМЕНА И ПЕРСОНАЛ (Sticky Left Card — Slimmer Personnel Columns)
                 ================================================================= */}
-            <div className="sticky left-0 z-20 shrink-0 rounded-xl border border-[#CBD5E1] dark:border-[#3A414B] bg-white dark:bg-[#181C21] overflow-clip shadow-[6px_0_16px_-10px_rgba(15,23,42,0.18)] dark:shadow-[6px_0_18px_-8px_rgba(0,0,0,0.6)]">
+            <div
+              className={`sticky left-0 z-20 shrink-0 ${
+                lastVisibleRightBlock === null ? 'rounded-xl' : 'rounded-l-xl'
+              } border border-[#CBD5E1] dark:border-[#3A414B] bg-white dark:bg-[#181C21] overflow-clip shadow-[6px_0_16px_-10px_rgba(15,23,42,0.18)] dark:shadow-[6px_0_18px_-8px_rgba(0,0,0,0.6)]`}
+            >
               <table className="border-collapse table-fixed w-[304px]">
                 <colgroup>
                   <col className="w-[116px]" />
@@ -1261,33 +1263,33 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                           )}
                         </td>
                         <td className="p-0 h-[30px] border-r border-[#E2E8F0] dark:border-[#28303B]">
-                          <InlineCardCell
-                            entryId={s.id}
-                            field="machinist"
-                            displayValue={s.entry.machinist}
-                            align="left"
+                          <PersonnelCombobox
+                            value={s.entry.machinist}
+                            options={doc.settings.machinists}
+                            dismissedOptions={doc.settings.dismissedMachinists}
                             placeholder="Машинист"
-                            listId="eq-card-machinists-list"
                             readOnly={!isRowEditable}
                             readOnlyHint={operatorLockHint}
+                            variant="cell"
+                            dataCellAttr={{ name: 'data-card-cell', value: `${s.id}::machinist` }}
                             focusRingClass="focus:ring-[#64748B]"
                             onCommit={(raw) => commitField(s.id, 'machinist', raw)}
-                            onNavigate={navigateCell}
+                            onNavigate={(dir) => navigateCell(s.id, 'machinist', dir)}
                           />
                         </td>
                         <td className="p-0 h-[30px]">
-                          <InlineCardCell
-                            entryId={s.id}
-                            field="filler"
-                            displayValue={s.entry.filler}
-                            align="left"
+                          <PersonnelCombobox
+                            value={s.entry.filler}
+                            options={doc.settings.fillers}
+                            dismissedOptions={doc.settings.dismissedFillers}
                             placeholder="Наполн."
-                            listId="eq-card-fillers-list"
                             readOnly={!isRowEditable}
                             readOnlyHint={operatorLockHint}
+                            variant="cell"
+                            dataCellAttr={{ name: 'data-card-cell', value: `${s.id}::filler` }}
                             focusRingClass="focus:ring-[#64748B]"
                             onCommit={(raw) => commitField(s.id, 'filler', raw)}
-                            onNavigate={navigateCell}
+                            onNavigate={(dir) => navigateCell(s.id, 'filler', dir)}
                           />
                         </td>
                       </tr>
@@ -1301,7 +1303,11 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                 BLOCK 2: ПОКАЗАНИЯ КУ (ч) — Soft Sky Blue Pastel Card
                 ================================================================= */}
             {visibleBlocks.ku && (
-              <div className="shrink-0 rounded-xl border border-[#BFDBFE] dark:border-[#1E3A5F] bg-[#F8FBFF] dark:bg-[#141D26] overflow-clip">
+              <div
+                className={`shrink-0 ${
+                  lastVisibleRightBlock === 'ku' ? 'rounded-r-xl' : ''
+                } border-y border-r border-[#BFDBFE] dark:border-[#1E3A5F] bg-[#F8FBFF] dark:bg-[#141D26] overflow-clip`}
+              >
                 <table className="border-collapse table-fixed w-[240px]">
                   <colgroup>
                     <col className="w-[80px]" />
@@ -1446,7 +1452,11 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                 BLOCK 3: НАРАБОТКА СКУ (ч) — Warm Sand / Amber Pastel Card
                 ================================================================= */}
             {visibleBlocks.sku && (
-              <div className="shrink-0 rounded-xl border border-[#FDE68A] dark:border-[#4D3D19] bg-[#FFFDF5] dark:bg-[#1F1C14] overflow-clip">
+              <div
+                className={`shrink-0 ${
+                  lastVisibleRightBlock === 'sku' ? 'rounded-r-xl' : ''
+                } border-y border-r border-[#FDE68A] dark:border-[#4D3D19] bg-[#FFFDF5] dark:bg-[#1F1C14] overflow-clip`}
+              >
                 <table className="border-collapse table-fixed w-[290px]">
                   <colgroup>
                     <col className="w-[66px]" />
@@ -1573,7 +1583,11 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                 BLOCK 4: ЭЛЕКТРОЭНЕРГИЯ (кВт·ч) — Soft Mint / Green Pastel Card
                 ================================================================= */}
             {visibleBlocks.elec && (
-              <div className="shrink-0 rounded-xl border border-[#BBF7D0] dark:border-[#1E462C] bg-[#F5FCF7] dark:bg-[#131F18] overflow-clip">
+              <div
+                className={`shrink-0 ${
+                  lastVisibleRightBlock === 'elec' ? 'rounded-r-xl' : ''
+                } border-y border-r border-[#BBF7D0] dark:border-[#1E462C] bg-[#F5FCF7] dark:bg-[#131F18] overflow-clip`}
+              >
                 <table className="border-collapse table-fixed w-[262px]">
                   <colgroup>
                     <col className="w-[86px]" />
@@ -1703,7 +1717,11 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                 BLOCK 5: РЕАЛИЗАЦИЯ И СБЫТ (м³) — Soft Lavender / Violet Card
                 ================================================================= */}
             {visibleBlocks.sales && (
-              <div className="shrink-0 rounded-xl border border-[#DDD6FE] dark:border-[#3B2E5E] bg-[#FAF7FF] dark:bg-[#1B1726] overflow-clip">
+              <div
+                className={`shrink-0 ${
+                  lastVisibleRightBlock === 'sales' ? 'rounded-r-xl' : ''
+                } border-y border-r border-[#DDD6FE] dark:border-[#3B2E5E] bg-[#FAF7FF] dark:bg-[#1B1726] overflow-clip`}
+              >
                 <table className="border-collapse table-fixed w-[456px]">
                   <colgroup>
                     <col className="w-[66px]" />
@@ -1941,7 +1959,11 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                 BLOCK 6: УЗГ И ЭФФЕКТИВНОСТЬ — Soft Cyan / Teal Pastel Card
                 ================================================================= */}
             {visibleBlocks.uzg && (
-              <div className="shrink-0 rounded-xl border border-[#A5F3FC] dark:border-[#1B4954] bg-[#F4FCFC] dark:bg-[#122024] overflow-clip">
+              <div
+                className={`shrink-0 ${
+                  lastVisibleRightBlock === 'uzg' ? 'rounded-r-xl' : ''
+                } border-y border-r border-[#A5F3FC] dark:border-[#1B4954] bg-[#F4FCFC] dark:bg-[#122024] overflow-clip`}
+              >
                 <table className="border-collapse table-fixed w-[412px]">
                   <colgroup>
                     <col className="w-[86px]" />

@@ -13,6 +13,8 @@ import {
   addDaysIso,
   computeEquipmentRows,
   createDayShifts,
+  ensureTrailingEmptyDayIfLastFilled,
+  fillMissingDaysUpTo,
   getMonthKey,
   isoToRuDate,
   sortEntries,
@@ -95,6 +97,8 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
   } | null>(null);
 
   const saveTimerRef = useRef<number | null>(null);
+  const pendingDocRef = useRef<EquipmentJournalDocument | null>(null);
+  const inFlightFullSaveRef = useRef<Promise<void> | null>(null);
   const serverUpdatedAtRef = useRef<string | null>(null);
   const didHydrateRef = useRef(false);
   const canEditAllDays = userRole === 'admin' || userRole === 'manager';
@@ -167,41 +171,68 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
     onEntriesSync(doc.entries);
   }, [doc, onEntriesSync]);
 
+  const commitFullSaveNow = useCallback(
+    (nextDoc: EquipmentJournalDocument): Promise<void> => {
+      pendingDocRef.current = null;
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      setSaveState('saving');
+      const task = persistEquipmentJournal(nextDoc, {
+        expectedUpdatedAt: serverUpdatedAtRef.current,
+      }).then(async (res) => {
+        if (res.operatorWindow) setOperatorWindow(res.operatorWindow);
+        if (res.savedOnServer) {
+          serverUpdatedAtRef.current = res.updatedAt;
+          setConflictDoc(null);
+          setSaveState('saved_server');
+        } else if (res.conflict) {
+          setConflictDoc(res.latestDoc || null);
+          setSaveState('saved_browser');
+          showNotice(
+            'err',
+            res.error || 'Журнал был обновлён с другого ПК. Загрузите свежую версию.'
+          );
+        } else if (res.forbidden) {
+          showNotice('err', res.error || 'Недостаточно прав для сохранения этого изменения.');
+          await reloadFromServer();
+        } else {
+          setSaveState('saved_browser');
+          if (res.error) showNotice('err', res.error);
+        }
+      });
+      const tracked = task.finally(() => {
+        if (inFlightFullSaveRef.current === tracked) {
+          inFlightFullSaveRef.current = null;
+        }
+      });
+      inFlightFullSaveRef.current = tracked;
+      return tracked;
+    },
+    [reloadFromServer, showNotice]
+  );
+
   // Debounced full-document persistence (for settings, day add/delete, multi-shift Shelf apply)
   const scheduleSave = useCallback(
-    (nextDoc: EquipmentJournalDocument) => {
+    (nextDoc: EquipmentJournalDocument, immediate = false) => {
       if (!didHydrateRef.current) return;
+      if (immediate) {
+        void commitFullSaveNow(nextDoc);
+        return;
+      }
       setSaveState('saving');
+      pendingDocRef.current = nextDoc;
       if (saveTimerRef.current) {
         window.clearTimeout(saveTimerRef.current);
       }
       saveTimerRef.current = window.setTimeout(() => {
-        void persistEquipmentJournal(nextDoc, {
-          expectedUpdatedAt: serverUpdatedAtRef.current,
-        }).then(async (res) => {
-          if (res.operatorWindow) setOperatorWindow(res.operatorWindow);
-          if (res.savedOnServer) {
-            serverUpdatedAtRef.current = res.updatedAt;
-            setConflictDoc(null);
-            setSaveState('saved_server');
-          } else if (res.conflict) {
-            setConflictDoc(res.latestDoc || null);
-            setSaveState('saved_browser');
-            showNotice(
-              'err',
-              res.error || 'Журнал был обновлён с другого ПК. Загрузите свежую версию.'
-            );
-          } else if (res.forbidden) {
-            showNotice('err', res.error || 'Недостаточно прав для сохранения этого изменения.');
-            await reloadFromServer();
-          } else {
-            setSaveState('saved_browser');
-            if (res.error) showNotice('err', res.error);
-          }
-        });
+        saveTimerRef.current = null;
+        const latest = pendingDocRef.current || nextDoc;
+        void commitFullSaveNow(latest);
       }, 450);
     },
-    [reloadFromServer, showNotice]
+    [commitFullSaveNow]
   );
 
   useEffect(() => {
@@ -211,11 +242,14 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
   }, []);
 
   const updateDoc = useCallback(
-    (updater: (prev: EquipmentJournalDocument) => EquipmentJournalDocument) => {
+    (
+      updater: (prev: EquipmentJournalDocument) => EquipmentJournalDocument,
+      options?: { immediate?: boolean }
+    ) => {
       setDoc((prev) => {
         if (!prev) return prev;
         const next = updater(prev);
-        scheduleSave(next);
+        scheduleSave(next, Boolean(options?.immediate));
         return next;
       });
     },
@@ -250,6 +284,13 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
   // Atomic single-shift save (used by both Grid cell edits and Shift Handoff form — zero lost updates!)
   const persistSingleShift = useCallback(
     async (nextEntry: EquipmentShiftEntry, showToast = false): Promise<boolean> => {
+      // Flush any pending full-document save (e.g. recently hired/dismissed staff in Settings)
+      // BEFORE patching a single shift so server response never overwrites fresh settings.
+      if (pendingDocRef.current) {
+        await commitFullSaveNow(pendingDocRef.current);
+      } else if (inFlightFullSaveRef.current) {
+        await inFlightFullSaveRef.current;
+      }
       setSaveState('saving');
       const res = await patchEquipmentShift(nextEntry, doc?.settings);
       if (res.operatorWindow) setOperatorWindow(res.operatorWindow);
@@ -272,7 +313,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
       if (res.error) showNotice('err', res.error);
       return false;
     },
-    [doc?.settings, reloadFromServer, showNotice]
+    [commitFullSaveNow, doc?.settings, reloadFromServer, showNotice]
   );
 
   const handleUpdateEntry = useCallback(
@@ -291,12 +332,17 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
       }
 
       const updatedEntry: EquipmentShiftEntry = { ...target, ...patch };
-      // Optimistic local state update for snappy grid feel, then atomic PATCH to server
+      // Optimistic local state update for snappy grid feel (+ auto-append empty next day if last day filled),
+      // then atomic PATCH to server which confirms and persists the same state
       setDoc((prev) => {
         if (!prev) return prev;
+        const mapped = prev.entries.map((e) => (e.id === entryId ? updatedEntry : e));
+        const { entries: nextEntries } = ensureTrailingEmptyDayIfLastFilled(mapped, [
+          updatedEntry.isoDate,
+        ]);
         return {
           ...prev,
-          entries: prev.entries.map((e) => (e.id === entryId ? updatedEntry : e)),
+          entries: nextEntries,
         };
       });
       void persistSingleShift(updatedEntry, false);
@@ -341,7 +387,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
       const sorted = sortEntries(prev.entries);
       const last = sorted[sorted.length - 1];
       const nextIso = last ? addDaysIso(last.isoDate, 1) : todayIso;
-      const added = createDayShifts(nextIso, last?.machinist || '', last?.filler || '');
+      const added = createDayShifts(nextIso, '', '');
       const nextMonth = getMonthKey(nextIso);
       if (selectedMonth !== 'ALL' && selectedMonth !== nextMonth) {
         setSelectedMonth(nextMonth);
@@ -350,25 +396,43 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
         ...prev,
         entries: sortEntries([...prev.entries, ...added]),
       };
-    });
+    }, { immediate: true });
   }, [canEditAllDays, selectedMonth, showNotice, todayIso, updateDoc]);
 
   const handleAddToday = useCallback(() => {
-    updateDoc((prev) => {
-      if (prev.entries.some((e) => e.isoDate === todayIso)) return prev;
-      const sorted = sortEntries(prev.entries);
-      const last = sorted[sorted.length - 1];
-      const added = createDayShifts(todayIso, last?.machinist || '', last?.filler || '');
-      const nextMonth = getMonthKey(todayIso);
-      if (selectedMonth !== 'ALL' && selectedMonth !== nextMonth) {
-        setSelectedMonth(nextMonth);
-      }
-      return {
-        ...prev,
-        entries: sortEntries([...prev.entries, ...added]),
-      };
-    });
-  }, [selectedMonth, todayIso, updateDoc]);
+    if (!doc) return;
+    if (doc.entries.some((e) => e.isoDate === todayIso)) return;
+    const preview = fillMissingDaysUpTo(doc.entries, todayIso);
+    if (preview.addedDates.length === 0) return;
+
+    const nextMonth = getMonthKey(todayIso);
+    if (selectedMonth !== 'ALL' && selectedMonth !== nextMonth) {
+      setSelectedMonth(nextMonth);
+    }
+
+    updateDoc(
+      (prev) => {
+        if (prev.entries.some((e) => e.isoDate === todayIso)) return prev;
+        const filled = fillMissingDaysUpTo(prev.entries, todayIso);
+        return {
+          ...prev,
+          entries: filled.entries,
+        };
+      },
+      { immediate: true }
+    );
+
+    if (preview.addedDates.length > 1) {
+      showNotice(
+        'ok',
+        `Добавлены сутки с ${isoToRuDate(preview.addedDates[0])} по ${isoToRuDate(
+          preview.addedDates[preview.addedDates.length - 1]
+        )} (пропущенные даты созданы пустыми).`
+      );
+    } else {
+      showNotice('ok', `Добавлены сутки ${isoToRuDate(preview.addedDates[0])}.`);
+    }
+  }, [doc, selectedMonth, showNotice, todayIso, updateDoc]);
 
   const handleDeleteDay = useCallback(
     (isoDate: string) => {
@@ -555,12 +619,30 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
       }
 
       updateDoc((prev) => {
+        // Fill any missing intermediate dates up to the latest applied Shelf date so no days are skipped
+        let seededEntries = prev.entries;
+        const maxAllowedIso = allowed.reduce(
+          (max, u) => (!max || u.isoDate > max ? u.isoDate : max),
+          ''
+        );
+        if (maxAllowedIso) {
+          seededEntries = fillMissingDaysUpTo(seededEntries, maxAllowedIso).entries;
+        }
+
         const map = new Map<string, EquipmentShiftEntry>();
-        for (const e of prev.entries) {
+        for (const e of seededEntries) {
           map.set(`${e.isoDate}__${e.shiftKind}`, e);
         }
 
         for (const u of allowed) {
+          // Ensure full day shift structure exists for this date if it was missing
+          const hasAnyForDate = Array.from(map.values()).some((e) => e.isoDate === u.isoDate);
+          if (!hasAnyForDate) {
+            for (const s of createDayShifts(u.isoDate, '', '')) {
+              map.set(`${s.isoDate}__${s.shiftKind}`, s);
+            }
+          }
+
           const key = `${u.isoDate}__${u.shiftKind}`;
           const existing = map.get(key);
           if (existing) {
@@ -597,11 +679,17 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
           }
         }
 
+        const sortedEntries = sortEntries(Array.from(map.values()));
+        const { entries: withTrailingDay } = ensureTrailingEmptyDayIfLastFilled(
+          sortedEntries,
+          allowed.map((u) => u.isoDate)
+        );
+
         return {
           ...prev,
-          entries: sortEntries(Array.from(map.values())),
+          entries: withTrailingDay,
         };
-      });
+      }, { immediate: true });
       showNotice('ok', `Обновлена реализация из Shelf по ${allowed.length} сменам.`);
     },
     [canEditAllDays, doc, operatorWindow, persistSingleShift, showNotice, todayIso, updateDoc]
@@ -613,7 +701,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
         showNotice('err', 'Изменение настроек доступно только Начальнику и Админу.');
         return;
       }
-      updateDoc((prev) => ({ ...prev, settings: nextSettings }));
+      updateDoc((prev) => ({ ...prev, settings: nextSettings }), { immediate: true });
     },
     [canEditAllDays, showNotice, updateDoc]
   );

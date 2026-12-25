@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react';
 import {
   ScheduleEmployee,
@@ -15,9 +15,14 @@ interface RosterDrawerProps {
     nextHeader: ScheduleHeaderInfo,
     nextGroups: ScheduleGroup[],
     nextEmployees: ScheduleEmployee[],
-    shouldRefill: boolean
+    shouldRefill: boolean,
+    syncToEquipment: boolean
   ) => void;
   onClose: () => void;
+}
+
+function normalizeName(s: string): string {
+  return s.trim().replace(/\s+/g, ' ');
 }
 
 export function RosterDrawer({
@@ -35,14 +40,45 @@ export function RosterDrawer({
     employees.map((e) => ({ ...e }))
   );
   const [activeTab, setActiveTab] = useState<'employees' | 'header'>('employees');
+  const [syncToEquipment, setSyncToEquipment] = useState<boolean>(true);
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const focusEmpIdRef = useRef<string | null>(null);
+  const nameInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  useEffect(() => {
+    if (!focusEmpIdRef.current) return;
+    const targetId = focusEmpIdRef.current;
+    focusEmpIdRef.current = null;
+    const el = nameInputRefs.current[targetId];
+    if (el) {
+      el.focus();
+      el.select();
+    }
+  }, [draftEmployees]);
+
+  const hasEquipmentPersonnelDiff = useMemo(() => {
+    const extract = (list: ScheduleEmployee[], groupId: string) =>
+      list
+        .filter((e) => e.groupId === groupId)
+        .map((e) => normalizeName(e.fullName).toLowerCase())
+        .filter(Boolean)
+        .sort()
+        .join('|');
+    return (
+      extract(employees, 'machinists') !== extract(draftEmployees, 'machinists') ||
+      extract(employees, 'fillers') !== extract(draftEmployees, 'fillers')
+    );
+  }, [employees, draftEmployees]);
 
   const handleUpdateEmp = (id: string, patch: Partial<ScheduleEmployee>) => {
+    setValidationError(null);
     setDraftEmployees((prev) =>
       prev.map((e) => (e.id === id ? { ...e, ...patch } : e))
     );
   };
 
   const handleDeleteEmp = (id: string) => {
+    setValidationError(null);
     setDraftEmployees((prev) => prev.filter((e) => e.id !== id));
   };
 
@@ -65,26 +101,67 @@ export function RosterDrawer({
   };
 
   const handleAddEmp = (groupId: string) => {
+    setValidationError(null);
     const groupMembers = draftEmployees.filter((e) => e.groupId === groupId);
-    const defaultPos = groupMembers[0]?.position ?? 'Сотрудник';
+    const defaultPos =
+      groupMembers[0]?.position ??
+      (groupId === 'machinists'
+        ? 'Машинист компрессорных установок'
+        : groupId === 'fillers'
+          ? 'Наполнитель баллонов'
+          : 'Сотрудник');
     const maxTab = draftEmployees.reduce((max, e) => {
       const n = Number(e.tabNumber);
       return Number.isFinite(n) && n > max ? n : max;
     }, 0);
+    const newId = `emp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const newEmp: ScheduleEmployee = {
-      id: `emp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      id: newId,
       groupId,
       tabNumber: String(maxTab + 1),
-      fullName: 'Новый сотрудник',
+      fullName: '',
       position: defaultPos,
       topRowLabel: 'Всего',
     };
+    focusEmpIdRef.current = newId;
     setDraftEmployees((prev) => [...prev, newEmp]);
   };
 
   const handleGroupPatternChange = (groupId: string, pattern: ShiftPattern) => {
     setDraftGroups((prev) =>
       prev.map((g) => (g.id === groupId ? { ...g, pattern } : g))
+    );
+  };
+
+  const handleCommitSave = (shouldRefill: boolean) => {
+    const cleanedEmployees = draftEmployees.map((e) => ({
+      ...e,
+      tabNumber: e.tabNumber.trim(),
+      fullName: normalizeName(e.fullName),
+      position: normalizeName(e.position) || 'Сотрудник',
+    }));
+
+    const emptyEmp = cleanedEmployees.find((e) => !e.fullName);
+    if (emptyEmp) {
+      setActiveTab('employees');
+      setValidationError('Укажите ФИО для всех добавленных сотрудников или удалите пустую строку.');
+      window.requestAnimationFrame(() => {
+        nameInputRefs.current[emptyEmp.id]?.focus();
+      });
+      return;
+    }
+
+    onSave(
+      {
+        title: draftHeader.title.trim() || header.title,
+        organization: draftHeader.organization.trim() || header.organization,
+        directorTitle: draftHeader.directorTitle.trim() || header.directorTitle,
+        directorName: draftHeader.directorName.trim() || header.directorName,
+      },
+      draftGroups,
+      cleanedEmployees,
+      shouldRefill,
+      hasEquipmentPersonnelDiff && syncToEquipment
     );
   };
 
@@ -141,6 +218,12 @@ export function RosterDrawer({
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+          {validationError && (
+            <div className="px-3 py-2 text-xs font-medium rounded-md border bg-[#FEF2F2] dark:bg-[#2A1519] border-[#DC2626]/50 text-[#DC2626] dark:text-[#FCA5A5]">
+              {validationError}
+            </div>
+          )}
+
           {activeTab === 'header' ? (
             <div className="space-y-4">
               <div>
@@ -249,14 +332,21 @@ export function RosterDrawer({
                           className="px-2 py-1.5 text-xs font-mono tabular-nums text-center bg-[#F4F5F7] dark:bg-[#121417] border border-[#D4DAE1] dark:border-[#3A414B] rounded text-[#121417] dark:text-[#F3F5F7]"
                         />
                         <input
+                          ref={(el) => {
+                            nameInputRefs.current[emp.id] = el;
+                          }}
                           type="text"
                           value={emp.fullName}
                           onChange={(e) =>
                             handleUpdateEmp(emp.id, { fullName: e.target.value })
                           }
-                          placeholder="ФИО"
+                          placeholder="Фамилия Имя Отчество"
                           aria-label="ФИО"
-                          className="px-2.5 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#121417] border border-[#D4DAE1] dark:border-[#3A414B] rounded text-[#121417] dark:text-[#F3F5F7]"
+                          className={`px-2.5 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#121417] border rounded text-[#121417] dark:text-[#F3F5F7] ${
+                            validationError && !emp.fullName.trim()
+                              ? 'border-[#DC2626] dark:border-[#F87171]'
+                              : 'border-[#D4DAE1] dark:border-[#3A414B]'
+                          }`}
                         />
                         <input
                           type="text"
@@ -291,7 +381,7 @@ export function RosterDrawer({
                             type="button"
                             onClick={() => handleDeleteEmp(emp.id)}
                             className="p-1 text-[#5B6470] hover:text-[#DC2626] dark:hover:text-[#F87171]"
-                            title="Удалить"
+                            title="Уволить / удалить из состава"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -306,29 +396,42 @@ export function RosterDrawer({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3.5 border-t border-[#D4DAE1] dark:border-[#3A414B] flex items-center justify-between gap-2 shrink-0 bg-[#F4F5F7] dark:bg-[#121417]">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-3.5 py-1.5 text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]"
-          >
-            Отмена
-          </button>
-          <div className="flex items-center gap-2">
+        <div className="px-5 py-3.5 border-t border-[#D4DAE1] dark:border-[#3A414B] space-y-2.5 shrink-0 bg-[#F4F5F7] dark:bg-[#121417]">
+          {hasEquipmentPersonnelDiff && (
+            <label className="flex items-center gap-2 text-xs text-[#121417] dark:text-[#F3F5F7] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={syncToEquipment}
+                onChange={(e) => setSyncToEquipment(e.target.checked)}
+                className="accent-[#121417] dark:accent-[#E6C800] w-3.5 h-3.5 rounded cursor-pointer"
+              />
+              <span>Обновить справочник фамилий в журнале оборудования</span>
+            </label>
+          )}
+          <div className="flex items-center justify-between gap-2">
             <button
               type="button"
-              onClick={() => onSave(draftHeader, draftGroups, draftEmployees, false)}
-              className="px-3.5 py-1.5 text-xs font-semibold bg-white dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] text-[#121417] dark:text-[#F3F5F7] rounded-md hover:bg-[#ECEFF2] dark:hover:bg-[#2C333C]"
+              onClick={onClose}
+              className="px-3.5 py-1.5 text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]"
             >
-              Сохранить
+              Отмена
             </button>
-            <button
-              type="button"
-              onClick={() => onSave(draftHeader, draftGroups, draftEmployees, true)}
-              className="px-3.5 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-md"
-            >
-              Сохранить и пересчитать
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleCommitSave(false)}
+                className="px-3.5 py-1.5 text-xs font-semibold bg-white dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] text-[#121417] dark:text-[#F3F5F7] rounded-md hover:bg-[#ECEFF2] dark:hover:bg-[#2C333C]"
+              >
+                Сохранить
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCommitSave(true)}
+                className="px-3.5 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-md"
+              >
+                Сохранить и пересчитать
+              </button>
+            </div>
           </div>
         </div>
       </div>

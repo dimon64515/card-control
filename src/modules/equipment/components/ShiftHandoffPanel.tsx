@@ -32,6 +32,7 @@ import {
   summarizeShelfBundleDiagnostics,
 } from '../shelfRealization';
 import { UserRole } from '../../../lib/authClient';
+import { PersonnelCombobox } from './PersonnelCombobox';
 
 interface ShiftHandoffPanelProps {
   doc: EquipmentJournalDocument;
@@ -514,33 +515,33 @@ export const ShiftHandoffPanel: React.FC<ShiftHandoffPanelProps> = ({
           <div className="lg:col-span-7 space-y-4">
             {/* Staff */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="space-y-1 text-xs">
-                <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">
+              <div className="space-y-1 text-xs">
+                <span className="block font-medium text-[#5B6470] dark:text-[#A7B0BA]">
                   Фамилия машиниста
                 </span>
-                <input
-                  type="text"
-                  list="eq-machinists-list"
+                <PersonnelCombobox
                   value={machinist}
-                  onChange={(e) => setMachinist(e.target.value)}
-                  placeholder={prevMeters.lastMachinist || 'Выберите или введите'}
-                  className="w-full px-3 py-2 text-xs bg-[#FDF8D6]/60 dark:bg-[#2E2B14]/70 text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md outline-none focus:border-[#E6C800]"
+                  options={doc.settings.machinists}
+                  dismissedOptions={doc.settings.dismissedMachinists}
+                  placeholder="Выберите или введите"
+                  variant="form"
+                  onCommit={setMachinist}
                 />
-              </label>
+              </div>
 
-              <label className="space-y-1 text-xs">
-                <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">
+              <div className="space-y-1 text-xs">
+                <span className="block font-medium text-[#5B6470] dark:text-[#A7B0BA]">
                   Фамилия наполнителя
                 </span>
-                <input
-                  type="text"
-                  list="eq-fillers-list"
+                <PersonnelCombobox
                   value={filler}
-                  onChange={(e) => setFiller(e.target.value)}
-                  placeholder={prevMeters.lastFiller || 'Выберите или введите'}
-                  className="w-full px-3 py-2 text-xs bg-[#FDF8D6]/60 dark:bg-[#2E2B14]/70 text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md outline-none focus:border-[#E6C800]"
+                  options={doc.settings.fillers}
+                  dismissedOptions={doc.settings.dismissedFillers}
+                  placeholder="Выберите или введите"
+                  variant="form"
+                  onCommit={setFiller}
                 />
-              </label>
+              </div>
             </div>
 
             {/* Compressor meters KU 1, 2, 3 */}
