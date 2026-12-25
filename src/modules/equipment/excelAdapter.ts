@@ -17,6 +17,12 @@ import {
   sortEntries,
 } from './formulaEngine';
 import { buildPivotTree } from './pivotEngine';
+import {
+  computeMeasurementRows,
+  computeShiftDensityRows,
+  createDefaultDensityControlState,
+  trafficLightLabelRu,
+} from './densityEngine';
 
 function pad2(n: number): string {
   return n < 10 ? `0${n}` : `${n}`;
@@ -1222,4 +1228,146 @@ export function exportPivotSheetToXlsx(
   XLSX.utils.book_append_sheet(wb, ws, sheetTitle);
   const today = new Date().toISOString().slice(0, 10);
   XLSX.writeFile(wb, `${sheetTitle.replace(/\s+/g, '_')}_АГНКС_${today}.xlsx`);
+}
+
+export function exportDensityControlToXlsx(
+  doc: EquipmentJournalDocument,
+  monthFilter?: string | null
+): void {
+  const dc = doc.densityControl || createDefaultDensityControlState();
+  const wb = XLSX.utils.book_new();
+
+  // Sheet 1: Operational Control Measurements
+  const measRows = computeMeasurementRows(dc).filter((r) =>
+    monthFilter ? r.entry.endIsoDate.slice(0, 7) === monthFilter : true
+  );
+  const measAoa: (string | number | null)[][] = [
+    [
+      '№',
+      'Начало',
+      'Конец',
+      'Источник',
+      'Реализация по кассе, м³',
+      'Плотность на колонке',
+      'УЗГ нач',
+      'УЗГ кон',
+      'Поступило, м³',
+      'Плотность реальная',
+      'Разбаланс, м³',
+      '% потерь',
+      'Статус',
+      'На компе реализации',
+      'Выставили после',
+      'Примечание',
+    ],
+  ];
+  measRows.forEach(({ entry, metrics }, idx) => {
+    measAoa.push([
+      idx + 1,
+      `${isoToRuDate(entry.startIsoDate)} ${entry.startTime}`,
+      `${isoToRuDate(entry.endIsoDate)} ${entry.endTime}`,
+      entry.realizationSource === 'shelf'
+        ? 'Shelf'
+        : entry.realizationSource === 'journal'
+          ? 'Журнал'
+          : 'Вручную',
+      entry.soldM3,
+      entry.dispenserDensity,
+      entry.uzgStartM3,
+      entry.uzgEndM3,
+      metrics.receivedM3,
+      metrics.realDensity,
+      metrics.imbalanceM3,
+      metrics.lossPct,
+      trafficLightLabelRu(metrics.trafficLight),
+      metrics.recommendedDensity,
+      entry.appliedNewDensity ?? null,
+      entry.note || '',
+    ]);
+  });
+  const wsMeas = XLSX.utils.aoa_to_sheet(measAoa);
+  wsMeas['!cols'] = [
+    { wch: 5 },
+    { wch: 17 },
+    { wch: 17 },
+    { wch: 10 },
+    { wch: 18 },
+    { wch: 16 },
+    { wch: 13 },
+    { wch: 13 },
+    { wch: 14 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 24 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsMeas, 'Контрольные замеры');
+
+  // Sheet 2: Shift-by-Shift Density Control
+  const computed = computeEquipmentRows(doc);
+  const shiftRows = computeShiftDensityRows(
+    computed,
+    doc.baseline,
+    dc,
+    doc.settings.shelfConfig
+  ).filter((r) => (monthFilter ? r.monthKey === monthFilter : true));
+
+  const shiftAoa: (string | number | null)[][] = [
+    [
+      'Дата',
+      'Смена',
+      'Машинист',
+      'Реализация по кассе, м³',
+      'Плотность на колонке',
+      'УЗГ нач',
+      'УЗГ кон',
+      'Поступило, м³',
+      'Плотность реальная',
+      'Разбаланс, м³',
+      '% потерь',
+      'Статус',
+      'На компе реализации',
+    ],
+  ];
+  for (const sr of shiftRows) {
+    shiftAoa.push([
+      sr.dateRu,
+      sr.shiftLabel,
+      sr.machinist,
+      sr.soldM3,
+      sr.dispenserDensity,
+      sr.uzgStartM3,
+      sr.uzgEndM3,
+      sr.metrics.receivedM3,
+      sr.metrics.realDensity,
+      sr.metrics.imbalanceM3,
+      sr.metrics.lossPct,
+      trafficLightLabelRu(sr.metrics.trafficLight),
+      sr.metrics.recommendedDensity,
+    ]);
+  }
+  const wsShift = XLSX.utils.aoa_to_sheet(shiftAoa);
+  wsShift['!cols'] = [
+    { wch: 12 },
+    { wch: 14 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 16 },
+    { wch: 13 },
+    { wch: 13 },
+    { wch: 14 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 16 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsShift, 'Сменный контроль');
+
+  const today = new Date().toISOString().slice(0, 10);
+  const suffix = monthFilter ? `_${monthFilter}` : `_${today}`;
+  XLSX.writeFile(wb, `Контроль_плотности_АГНКС${suffix}.xlsx`);
 }

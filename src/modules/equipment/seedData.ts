@@ -1,4 +1,5 @@
 import { EquipmentJournalDocument, EquipmentSettings } from './types';
+import { createDefaultDensityControlState } from './densityEngine';
 
 export const DEFAULT_EQUIPMENT_SETTINGS: EquipmentSettings = {
   elecMultiplier: 200,
@@ -67,5 +68,6 @@ export function createEmptyEquipmentJournal(): EquipmentJournalDocument {
       },
     },
     entries: [],
+    densityControl: createDefaultDensityControlState(),
   };
 }

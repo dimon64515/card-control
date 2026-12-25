@@ -376,7 +376,7 @@ export function ShiftDigestView({
               onClick={onOpenEquipmentJournal}
               className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#121417] dark:text-[#E6C800] hover:underline whitespace-nowrap shrink-0"
             >
-              Журнал (Excel)
+              Журнал показателей
               <ArrowRight className="w-3 h-3" />
             </button>
           </div>

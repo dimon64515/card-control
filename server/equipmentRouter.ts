@@ -1,5 +1,6 @@
 import express from 'express';
 import type { Request, Response, Router } from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -19,6 +20,28 @@ import {
   createAuthMiddleware,
   getClientIp,
 } from './authRouter.ts';
+import {
+  computeDensityMetrics,
+  computeShiftDensityRows,
+  createDefaultDensityControlState,
+  DEFAULT_DENSITY_CONTROL_SETTINGS,
+  DEFAULT_DISPENSER_DENSITY,
+  sortDensityMeasurements,
+  sortDispenserHistory,
+} from '../src/modules/equipment/densityEngine.ts';
+import { computeEquipmentRows } from '../src/modules/equipment/formulaEngine.ts';
+import {
+  extractShelfReportPeriodLine,
+  parseShelfRealizationCsvText,
+} from '../src/modules/equipment/shelfRealization.ts';
+import type {
+  DensityControlSettings,
+  DensityMeasurementEntry,
+  DispenserDensityChange,
+  EquipmentDensityControlState,
+  EquipmentJournalDocument,
+  ShelfRealizationConfig,
+} from '../src/modules/equipment/types.ts';
 
 const MAX_JOURNAL_JSON_BYTES = 20 * 1024 * 1024; // 20 MB (~25+ years of shifts)
 const BACKUP_FILE_RE =
@@ -696,6 +719,221 @@ function shouldCreateAutoBackup(backupsDir: string, minIntervalMinutes: number):
   return Date.now() - latestMs >= minIntervalMinutes * 60_000;
 }
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+function normalizeDensitySettingsServer(raw: unknown): Required<DensityControlSettings> {
+  const s = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const num = (v: unknown, fb: number, min: number, max: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= min && n <= max ? n : fb;
+  };
+  return {
+    targetCoeff: Math.round(num(s.targetCoeff, DEFAULT_DENSITY_CONTROL_SETTINGS.targetCoeff ?? 0.95, 0.5, 1.2) * 10000) / 10000,
+    greenMinPct: Math.round(num(s.greenMinPct, DEFAULT_DENSITY_CONTROL_SETTINGS.greenMinPct, -30, 15) * 10) / 10,
+    greenMaxPct: Math.round(num(s.greenMaxPct, DEFAULT_DENSITY_CONTROL_SETTINGS.greenMaxPct, -30, 15) * 10) / 10,
+    yellowMarginPct: Math.round(num(s.yellowMarginPct, DEFAULT_DENSITY_CONTROL_SETTINGS.yellowMarginPct, 0.1, 15) * 10) / 10,
+    minReliableVolumeM3: Math.round(num(s.minReliableVolumeM3, DEFAULT_DENSITY_CONTROL_SETTINGS.minReliableVolumeM3, 0, 50000)),
+  };
+}
+
+function normalizeDensityControlServer(raw: unknown): EquipmentDensityControlState & {
+  settings: Required<DensityControlSettings>;
+} {
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const settings = normalizeDensitySettingsServer(obj.settings);
+  const rawCur = Number(obj.currentDispenserDensity);
+  const currentDispenserDensity =
+    Number.isFinite(rawCur) && rawCur >= 0.3 && rawCur <= 1.5
+      ? Math.round(rawCur * 1000) / 1000
+      : DEFAULT_DISPENSER_DENSITY;
+
+  const dispenserHistory: DispenserDensityChange[] = Array.isArray(obj.dispenserHistory)
+    ? (obj.dispenserHistory as unknown[])
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item) => {
+          const d = Number(item.density);
+          const isoDate = typeof item.isoDate === 'string' && ISO_DATE_RE.test(item.isoDate) ? item.isoDate : '';
+          const timeHHMM = typeof item.timeHHMM === 'string' && HHMM_RE.test(item.timeHHMM) ? item.timeHHMM : '08:10';
+          if (!isoDate || !Number.isFinite(d) || d < 0.3 || d > 1.5) return null;
+          return {
+            id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 64) : `dc_${crypto.randomUUID().slice(0, 10)}`,
+            isoDate,
+            timeHHMM,
+            shiftKind:
+              item.shiftKind === 'day' || item.shiftKind === 'night' || item.shiftKind === '00:00 - 08:00'
+                ? item.shiftKind
+                : undefined,
+            density: Math.round(d * 1000) / 1000,
+            note: typeof item.note === 'string' ? item.note.trim().slice(0, 200) : undefined,
+            createdBy: typeof item.createdBy === 'string' ? item.createdBy.trim().slice(0, 80) : undefined,
+            createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
+          } as DispenserDensityChange;
+        })
+        .filter((x): x is DispenserDensityChange => x !== null)
+    : [];
+
+  const measurements: DensityMeasurementEntry[] = Array.isArray(obj.measurements)
+    ? (obj.measurements as unknown[])
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item) => {
+          const uzgStartM3 = Number(item.uzgStartM3);
+          const uzgEndM3 = Number(item.uzgEndM3);
+          const soldM3 = Number(item.soldM3);
+          const dispenserDensity = Number(item.dispenserDensity);
+          const startIsoDate = typeof item.startIsoDate === 'string' && ISO_DATE_RE.test(item.startIsoDate) ? item.startIsoDate : '';
+          const endIsoDate = typeof item.endIsoDate === 'string' && ISO_DATE_RE.test(item.endIsoDate) ? item.endIsoDate : '';
+          if (
+            !startIsoDate ||
+            !endIsoDate ||
+            !Number.isFinite(uzgStartM3) ||
+            !Number.isFinite(uzgEndM3) ||
+            !Number.isFinite(soldM3) ||
+            !Number.isFinite(dispenserDensity) ||
+            dispenserDensity < 0.3 ||
+            dispenserDensity > 1.5
+          ) {
+            return null;
+          }
+          const appliedRaw =
+            item.appliedNewDensity !== null && item.appliedNewDensity !== undefined && item.appliedNewDensity !== ''
+              ? Number(item.appliedNewDensity)
+              : null;
+          const appliedNewDensity =
+            appliedRaw !== null && Number.isFinite(appliedRaw) && appliedRaw >= 0.3 && appliedRaw <= 1.5
+              ? Math.round(appliedRaw * 1000) / 1000
+              : null;
+          const returnsRaw = Number(item.returnsM3);
+          return {
+            id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 64) : `dm_${crypto.randomUUID().slice(0, 10)}`,
+            startIsoDate,
+            startTime: typeof item.startTime === 'string' && HHMM_RE.test(item.startTime) ? item.startTime : '08:10',
+            endIsoDate,
+            endTime: typeof item.endTime === 'string' && HHMM_RE.test(item.endTime) ? item.endTime : '20:10',
+            intervalMode:
+              item.intervalMode === 'shift_start' ||
+              item.intervalMode === 'prev_measurement' ||
+              item.intervalMode === 'manual'
+                ? item.intervalMode
+                : 'manual',
+            shiftRefId: typeof item.shiftRefId === 'string' ? item.shiftRefId.slice(0, 64) : undefined,
+            uzgStartM3: Math.round(uzgStartM3 * 100) / 100,
+            uzgEndM3: Math.round(uzgEndM3 * 100) / 100,
+            soldM3: Math.round(soldM3 * 100) / 100,
+            dispenserDensity: Math.round(dispenserDensity * 1000) / 1000,
+            appliedNewDensity,
+            realizationSource:
+              item.realizationSource === 'shelf' || item.realizationSource === 'journal'
+                ? item.realizationSource
+                : 'manual',
+            returnsM3: Number.isFinite(returnsRaw) && returnsRaw > 0 ? Math.round(returnsRaw * 100) / 100 : undefined,
+            note: typeof item.note === 'string' ? item.note.trim().slice(0, 300) : undefined,
+            createdBy: typeof item.createdBy === 'string' ? item.createdBy.trim().slice(0, 80) : undefined,
+            createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
+            updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : undefined,
+          } as DensityMeasurementEntry;
+        })
+        .filter((x): x is DensityMeasurementEntry => x !== null)
+    : [];
+
+  return {
+    settings,
+    currentDispenserDensity,
+    dispenserHistory: sortDispenserHistory(dispenserHistory),
+    measurements: sortDensityMeasurements(measurements),
+  };
+}
+
+/**
+ * Prepares the journal document for the requesting actor.
+ * For operators: computes recommendedDensity & trafficLight on the server for all measurements
+ * and shift rows, then REDACTS `targetCoeff` so operators never see the target coefficient setting.
+ */
+function prepareJournalDocForActor(
+  rawDoc: Record<string, unknown>,
+  role: string
+): Record<string, unknown> {
+  const dc = normalizeDensityControlServer(rawDoc.densityControl);
+  if (role !== 'operator') {
+    return {
+      ...rawDoc,
+      densityControl: dc,
+    };
+  }
+
+  // Enrich measurements with server-computed recommendation & traffic light
+  const enrichedMeasurements: DensityMeasurementEntry[] = dc.measurements.map((m) => {
+    const computed = computeDensityMetrics(
+      {
+        uzgStartM3: m.uzgStartM3,
+        uzgEndM3: m.uzgEndM3,
+        soldM3: m.soldM3,
+        dispenserDensity: m.dispenserDensity,
+      },
+      dc.settings
+    );
+    return {
+      ...m,
+      serverRecommendedDensity: computed.recommendedDensity,
+      serverTrafficLight: computed.trafficLight,
+    };
+  });
+
+  // Pre-compute shift-level recommendations & traffic lights for operators using server targetCoeff
+  const serverShiftComputed: Record<
+    string,
+    { recommendedDensity: number | null; trafficLight: 'green' | 'yellow' | 'red' | 'neutral' }
+  > = {};
+  try {
+    const docForCalc = {
+      ...rawDoc,
+      densityControl: dc,
+    } as unknown as EquipmentJournalDocument;
+    if (Array.isArray(docForCalc.entries) && docForCalc.entries.length > 0) {
+      const computedRows = computeEquipmentRows(docForCalc);
+      const shelfCfg = (docForCalc.settings?.shelfConfig || {
+        dayStartTime: '08:10',
+        nightStartTime: '20:10',
+      }) as Pick<ShelfRealizationConfig, 'dayStartTime' | 'nightStartTime'>;
+      const shiftDensityRows = computeShiftDensityRows(
+        computedRows,
+        docForCalc.baseline ?? null,
+        dc,
+        shelfCfg
+      );
+      for (const sr of shiftDensityRows) {
+        serverShiftComputed[sr.shiftId] = {
+          recommendedDensity: sr.metrics.recommendedDensity,
+          trafficLight: sr.metrics.trafficLight,
+        };
+      }
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+
+  const { targetCoeff: _redacted, ...safeSettings } = dc.settings;
+  void _redacted;
+
+  return {
+    ...rawDoc,
+    densityControl: {
+      settings: safeSettings,
+      currentDispenserDensity: dc.currentDispenserDensity,
+      dispenserHistory: dc.dispenserHistory,
+      measurements: enrichedMeasurements,
+      serverShiftComputed,
+    },
+  };
+}
+
+function isDensityDateAllowedForOperator(isoDate: string, win: OperatorEditWindow): boolean {
+  if (isoDate === win.todayIso) return true;
+  if (isoDate === win.yesterdayIso) return true;
+  if (isoDate === win.tomorrowIso) return true;
+  return false;
+}
+
 export function createEquipmentRouter(
   rootDir: string,
   authStore: AuthStore,
@@ -710,9 +948,49 @@ export function createEquipmentRouter(
   router.use(express.json({ limit: '20mb' }));
   router.use(resolveActorOrOperator);
 
+  const loadOrInitDiskJournal = (): Record<string, unknown> => {
+    if (fs.existsSync(journalFilePath)) {
+      return JSON.parse(fs.readFileSync(journalFilePath, 'utf-8')) as Record<string, unknown>;
+    }
+    return {
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      baseline: null,
+      settings: {
+        elecMultiplier: 200,
+        dailyColNMode: 'excel_exact',
+        imbalanceGreenMaxM3: -250,
+        machinists: [],
+        fillers: [],
+      },
+      entries: [],
+      densityControl: createDefaultDensityControlState(),
+    };
+  };
+
+  const writeDiskJournalAtomically = (payload: Record<string, unknown>): void => {
+    fs.mkdirSync(dataDir, { recursive: true });
+    const backupCfg = extractBackupConfig(payload);
+    if (
+      fs.existsSync(journalFilePath) &&
+      backupCfg.enabled &&
+      shouldCreateAutoBackup(backupsDir, backupCfg.minIntervalMinutes)
+    ) {
+      createBackupFromDiskFile(journalFilePath, backupsDir, 'auto', backupCfg.maxBackups);
+    }
+    const serialized = JSON.stringify(payload);
+    if (Buffer.byteLength(serialized, 'utf-8') > MAX_JOURNAL_JSON_BYTES) {
+      throw new Error('Размер данных журнала превышает 20 МБ.');
+    }
+    const tmpPath = `${journalFilePath}.tmp`;
+    fs.writeFileSync(tmpPath, serialized, 'utf-8');
+    fs.renameSync(tmpPath, journalFilePath);
+  };
+
   // Load saved local equipment journal JSON
-  router.get('/journal', (_req: Request, res: Response) => {
+  router.get('/journal', (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
+    const actor = (req as AuthenticatedRequest).authUser!;
     const operatorWindow = getOperatorEditWindow();
     const serverTodayIso = operatorWindow.todayIso;
     try {
@@ -726,13 +1004,14 @@ export function createEquipmentRouter(
         return;
       }
       const raw = fs.readFileSync(journalFilePath, 'utf-8');
-      const parsed = JSON.parse(raw);
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const safeData = prepareJournalDocForActor(parsed, actor.role);
       res.status(200).json({
         exists: true,
         updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : stat.mtime.toISOString(),
         serverTodayIso,
         operatorWindow,
-        data: parsed,
+        data: safeData,
       });
     } catch {
       res.status(500).json({ error: 'Не удалось прочитать локальный файл журнала оборудования.' });
@@ -972,7 +1251,7 @@ export function createEquipmentRouter(
         ok: true,
         updatedAt: payload.updatedAt,
         entry: cleanEntry,
-        data: payload,
+        data: prepareJournalDocForActor(payload, actor.role),
         backupCreated,
         serverTodayIso: operatorWindow.todayIso,
         operatorWindow,
@@ -1084,8 +1363,18 @@ export function createEquipmentRouter(
         }
       }
 
+      // Preserve server-owned densityControl when operator saves journal or when legacy client payload omits it
+      const existingDensity = normalizeDensityControlServer(existingDoc?.densityControl);
+      const nextDensity =
+        actor.role === 'operator'
+          ? existingDensity
+          : req.body.densityControl
+            ? normalizeDensityControlServer(req.body.densityControl)
+            : existingDensity;
+
       const payload = {
         ...req.body,
+        densityControl: nextDensity,
         updatedAt: new Date().toISOString(),
       };
       const serialized = JSON.stringify(payload);
@@ -1695,6 +1984,805 @@ export function createEquipmentRouter(
       res.status(502).json({ error: msg });
     }
   });
+
+  // ============================================================================
+  // Density Control («Контроль плотности») atomic endpoints
+  // ============================================================================
+
+  // Live server-side calculation preview (computes recommendedDensity using server targetCoeff without leaking targetCoeff to operators)
+  router.post('/density/preview', (req: Request, res: Response) => {
+    if (!isSameOriginOrFetchHeader(req)) {
+      res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+      return;
+    }
+    const uzgStartM3 = Number(req.body?.uzgStartM3);
+    const uzgEndM3 = Number(req.body?.uzgEndM3);
+    const soldM3 = Number(req.body?.soldM3);
+    const dispenserDensity = Number(req.body?.dispenserDensity);
+
+    try {
+      const diskDoc = loadOrInitDiskJournal();
+      const dc = normalizeDensityControlServer(diskDoc.densityControl);
+      const metrics = computeDensityMetrics(
+        {
+          uzgStartM3: Number.isFinite(uzgStartM3) ? uzgStartM3 : null,
+          uzgEndM3: Number.isFinite(uzgEndM3) ? uzgEndM3 : null,
+          soldM3: Number.isFinite(soldM3) ? soldM3 : null,
+          dispenserDensity: Number.isFinite(dispenserDensity) ? dispenserDensity : null,
+        },
+        dc.settings
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json({ ok: true, metrics });
+    } catch {
+      res.status(500).json({ error: 'Не удалось выполнить расчёт плотности.' });
+    }
+  });
+
+  // Pull FULL realization across ALL payment types from Shelf for an arbitrary measurement window
+  router.post('/density/shelf-total', async (req: Request, res: Response) => {
+    if (!isSameOriginOrFetchHeader(req)) {
+      res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+      return;
+    }
+
+    const actor = (req as AuthenticatedRequest).authUser!;
+    const win = getOperatorEditWindow();
+
+    let baseUrl: string;
+    let params;
+    let shelfConfig: ShelfRealizationConfig;
+    try {
+      const diskDoc = loadOrInitDiskJournal();
+      const rawSettings = (diskDoc.settings || {}) as Record<string, unknown>;
+      const rawShelf = (rawSettings.shelfConfig || {}) as Partial<ShelfRealizationConfig>;
+      shelfConfig = {
+        reportCode: rawShelf.reportCode || 'ReportSaleReturn',
+        reportLabel: rawShelf.reportLabel || 'Реализация товара (ReportSaleReturn)',
+        productCode: rawShelf.productCode || '-1',
+        paymentCode: '-1',
+        dayStartTime: rawShelf.dayStartTime || '08:10',
+        nightStartTime: rawShelf.nightStartTime || '20:10',
+        paymentMapping: rawShelf.paymentMapping || {
+          cash: ['наличные', 'налич'],
+          bank: ['б/н карта', 'банк', 'эквайр', 'терминал', 'сбп', 'безнал.карт'],
+          fuelCard: ['б/н топ.карта', 'топ.карт', 'топлив', 'id-карта', 'смарт', 'тк', 'талон'],
+          statement: ['б/н ведомость', 'ведомост', 'договор', 'контрагент', 'счет', 'счёт'],
+        },
+      };
+
+      baseUrl = getValidatedShelfBaseUrl();
+      params = validateShelfReportRequest(
+        {
+          reportCode: shelfConfig.reportCode,
+          dateBegin: req.body?.dateBegin,
+          timeBegin: req.body?.timeBegin,
+          dateEnd: req.body?.dateEnd,
+          timeEnd: req.body?.timeEnd,
+          product: shelfConfig.productCode || '-1',
+          document: '-1',
+          payment: '-1',
+        },
+        'ReportSaleReturn'
+      );
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Некорректные параметры периода для выгрузки Shelf.',
+      });
+      return;
+    }
+
+    if (actor.role === 'operator') {
+      const beginOk = isDensityDateAllowedForOperator(params.dateBegin, win);
+      const endOk = isDensityDateAllowedForOperator(params.dateEnd, win);
+      if (!beginOk || !endOk) {
+        res.status(403).json({
+          error: `Оператор может выгружать реализацию для замера плотности только за текущую и вчерашнюю смену.`,
+        });
+        return;
+      }
+    }
+
+    try {
+      await getActiveShelfSessionCookie(baseUrl, false);
+      const { buffer, fileName } = await fetchShelfReportCsv(baseUrl, params, true);
+      const decoded = decodeShelfTextBuffer(new Uint8Array(buffer));
+
+      const parsed = parseShelfRealizationCsvText(
+        decoded.text,
+        shelfConfig,
+        { isoDate: params.dateBegin, shiftKind: 'day' },
+        { encoding: decoded.encoding }
+      );
+
+      let cash = 0;
+      let bank = 0;
+      let fuelCard = 0;
+      let statement = 0;
+      let other = 0;
+      for (const s of parsed.shifts) {
+        cash += s.soldCashM3;
+        bank += s.soldBankM3;
+        fuelCard += s.soldFuelCardM3;
+        statement += s.soldStatementM3;
+        for (const u of Object.values(s.unmatchedPayments)) {
+          other += u.volumeM3;
+        }
+      }
+
+      // Extract returns quantity if warning reported it (or scan ReportSaleReturn directly)
+      let returnsM3 = 0;
+      for (const w of parsed.warnings) {
+        const rm = /возврат товара:\s*([0-9.,]+)/i.exec(w);
+        if (rm) {
+          const val = Number(rm[1].replace(',', '.'));
+          if (Number.isFinite(val) && val > 0) returnsM3 += val;
+        }
+      }
+
+      const round2Local = (n: number) => Math.round(n * 100) / 100;
+      const grossSoldM3 = round2Local(cash + bank + fuelCard + statement + other);
+      const totalSoldM3 = round2Local(Math.max(0, grossSoldM3 - returnsM3));
+      const periodLine = extractShelfReportPeriodLine(decoded.text);
+
+      activityLog.append({
+        userId: actor.id,
+        username: actor.username,
+        displayName: actor.displayName,
+        role: actor.role,
+        module: 'equipment',
+        action: 'density_shelf_pull',
+        summary: `Контроль плотности: выгружена реализация из Shelf (${isoToRu(params.dateBegin)} ${params.timeBegin}–${isoToRu(params.dateEnd)} ${params.timeEnd}) → ${totalSoldM3} м³`,
+        ip: getClientIp(req),
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json({
+        ok: true,
+        totalSoldM3,
+        grossSoldM3,
+        returnsM3: round2Local(returnsM3),
+        breakdown: {
+          cash: round2Local(cash),
+          bank: round2Local(bank),
+          fuelCard: round2Local(fuelCard),
+          statement: round2Local(statement),
+          other: round2Local(other),
+        },
+        periodLine,
+        fileName,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.name === 'TimeoutError' || err.name === 'AbortError'
+            ? 'Превышено время ожидания ответа от Shelf GasStation (25 сек).'
+            : err.message
+          : 'Ошибка при загрузке реализации из Shelf.';
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  // Create a new operational density measurement (Operators + Manager + Admin)
+  router.post('/density/measurements', (req: Request, res: Response) => {
+    if (!isSameOriginOrFetchHeader(req)) {
+      res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+      return;
+    }
+
+    const actor = (req as AuthenticatedRequest).authUser!;
+    const win = getOperatorEditWindow();
+    const body = req.body || {};
+
+    const startIsoDate = typeof body.startIsoDate === 'string' ? body.startIsoDate.trim() : '';
+    const startTime = typeof body.startTime === 'string' ? body.startTime.trim() : '';
+    const endIsoDate = typeof body.endIsoDate === 'string' ? body.endIsoDate.trim() : '';
+    const endTime = typeof body.endTime === 'string' ? body.endTime.trim() : '';
+    const uzgStartM3 = Number(body.uzgStartM3);
+    const uzgEndM3 = Number(body.uzgEndM3);
+    const soldM3 = Number(body.soldM3);
+    const dispenserDensity = Number(body.dispenserDensity);
+    const appliedRaw =
+      body.appliedNewDensity !== null && body.appliedNewDensity !== undefined && body.appliedNewDensity !== ''
+        ? Number(body.appliedNewDensity)
+        : null;
+
+    if (!ISO_DATE_RE.test(startIsoDate) || !ISO_DATE_RE.test(endIsoDate)) {
+      res.status(400).json({ error: 'Укажите корректные даты начала и конца замера.' });
+      return;
+    }
+    if (!HHMM_RE.test(startTime) || !HHMM_RE.test(endTime)) {
+      res.status(400).json({ error: 'Укажите корректное время начала и конца замера (ЧЧ:ММ).' });
+      return;
+    }
+    if (!Number.isFinite(uzgStartM3) || uzgStartM3 < 0 || !Number.isFinite(uzgEndM3) || uzgEndM3 <= uzgStartM3) {
+      res.status(400).json({ error: 'Конечное показание УЗГ должно быть строго больше начального.' });
+      return;
+    }
+    if (!Number.isFinite(soldM3) || soldM3 <= 0 || soldM3 > 500_000) {
+      res.status(400).json({ error: 'Укажите корректную реализацию по кассе (м³ > 0).' });
+      return;
+    }
+    if (!Number.isFinite(dispenserDensity) || dispenserDensity < 0.3 || dispenserDensity > 1.5) {
+      res.status(400).json({ error: 'Плотность на колонке должна быть в диапазоне от 0,300 до 1,500 кг/м³.' });
+      return;
+    }
+    if (appliedRaw !== null && (!Number.isFinite(appliedRaw) || appliedRaw < 0.3 || appliedRaw > 1.5)) {
+      res.status(400).json({ error: 'Новая установленная плотность должна быть в диапазоне 0,300–1,500 кг/м³.' });
+      return;
+    }
+
+    if (actor.role === 'operator') {
+      if (!isDensityDateAllowedForOperator(endIsoDate, win)) {
+        res.status(403).json({
+          error: `Оператор может добавлять замеры плотности только за текущие и вчерашние сутки.`,
+        });
+        return;
+      }
+    }
+
+    try {
+      const diskDoc = loadOrInitDiskJournal();
+      const dc = normalizeDensityControlServer(diskDoc.densityControl);
+      const nowIso = new Date().toISOString();
+      const appliedNewDensity = appliedRaw !== null ? Math.round(appliedRaw * 1000) / 1000 : null;
+
+      const newEntry: DensityMeasurementEntry = {
+        id: `dm_${crypto.randomUUID().slice(0, 10)}`,
+        startIsoDate,
+        startTime,
+        endIsoDate,
+        endTime,
+        intervalMode:
+          body.intervalMode === 'shift_start' ||
+          body.intervalMode === 'prev_measurement' ||
+          body.intervalMode === 'manual'
+            ? body.intervalMode
+            : 'shift_start',
+        shiftRefId: typeof body.shiftRefId === 'string' ? body.shiftRefId.trim().slice(0, 64) : undefined,
+        uzgStartM3: Math.round(uzgStartM3 * 100) / 100,
+        uzgEndM3: Math.round(uzgEndM3 * 100) / 100,
+        soldM3: Math.round(soldM3 * 100) / 100,
+        dispenserDensity: Math.round(dispenserDensity * 1000) / 1000,
+        appliedNewDensity,
+        realizationSource:
+          body.realizationSource === 'shelf' || body.realizationSource === 'journal'
+            ? body.realizationSource
+            : 'manual',
+        returnsM3:
+          Number.isFinite(Number(body.returnsM3)) && Number(body.returnsM3) > 0
+            ? Math.round(Number(body.returnsM3) * 100) / 100
+            : undefined,
+        note: typeof body.note === 'string' ? body.note.trim().slice(0, 300) : undefined,
+        createdBy: actor.displayName || actor.username,
+        createdAt: nowIso,
+      };
+
+      const nextMeasurements = sortDensityMeasurements([...dc.measurements, newEntry]);
+      let nextHistory = [...dc.dispenserHistory];
+      let nextCurrentDensity = dc.currentDispenserDensity;
+
+      if (appliedNewDensity !== null) {
+        nextHistory = sortDispenserHistory([
+          ...nextHistory,
+          {
+            id: `dc_${crypto.randomUUID().slice(0, 10)}`,
+            isoDate: endIsoDate,
+            timeHHMM: endTime,
+            density: appliedNewDensity,
+            note: newEntry.note ? `По замеру: ${newEntry.note}` : 'Выставлено по результатам замера',
+            createdBy: actor.displayName || actor.username,
+            createdAt: nowIso,
+          },
+        ]);
+        const latestChange = nextHistory[nextHistory.length - 1];
+        if (latestChange) nextCurrentDensity = latestChange.density;
+      }
+
+      const payload: Record<string, unknown> = {
+        ...diskDoc,
+        densityControl: {
+          ...dc,
+          currentDispenserDensity: nextCurrentDensity,
+          dispenserHistory: nextHistory,
+          measurements: nextMeasurements,
+        },
+        updatedAt: nowIso,
+      };
+
+      writeDiskJournalAtomically(payload);
+
+      const calc = computeDensityMetrics(
+        {
+          uzgStartM3: newEntry.uzgStartM3,
+          uzgEndM3: newEntry.uzgEndM3,
+          soldM3: newEntry.soldM3,
+          dispenserDensity: newEntry.dispenserDensity,
+        },
+        dc.settings
+      );
+
+      activityLog.append({
+        userId: actor.id,
+        username: actor.username,
+        displayName: actor.displayName,
+        role: actor.role,
+        module: 'equipment',
+        action: 'density_measurement_add',
+        summary: `Замер плотности ${isoToRu(endIsoDate)} ${endTime}: поступило ${calc.receivedM3 ?? 0} м³, реал. ${newEntry.soldM3} м³, ρ=${calc.realDensity ?? '—'}, потери ${calc.lossPct ?? '—'}%`,
+        details: appliedNewDensity !== null ? `Выставлена новая плотность на колонке: ${appliedNewDensity}` : undefined,
+        ip: getClientIp(req),
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json({
+        ok: true,
+        updatedAt: nowIso,
+        entry: newEntry,
+        data: prepareJournalDocForActor(payload, actor.role),
+        serverTodayIso: win.todayIso,
+        operatorWindow: win,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Не удалось сохранить замер плотности.',
+      });
+    }
+  });
+
+  // Update an existing measurement (Manager/Admin: any; Operator: within edit window only)
+  router.patch('/density/measurements/:id', (req: Request, res: Response) => {
+    if (!isSameOriginOrFetchHeader(req)) {
+      res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+      return;
+    }
+
+    const actor = (req as AuthenticatedRequest).authUser!;
+    const win = getOperatorEditWindow();
+    const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!id) {
+      res.status(400).json({ error: 'Не указан идентификатор замера.' });
+      return;
+    }
+
+    try {
+      const diskDoc = loadOrInitDiskJournal();
+      const dc = normalizeDensityControlServer(diskDoc.densityControl);
+      const idx = dc.measurements.findIndex((m) => m.id === id);
+      if (idx < 0) {
+        res.status(404).json({ error: 'Замер плотности не найден.' });
+        return;
+      }
+
+      const existing = dc.measurements[idx];
+      if (actor.role === 'operator' && !isDensityDateAllowedForOperator(existing.endIsoDate, win)) {
+        res.status(403).json({
+          error: 'Оператор может редактировать только замеры за текущие и вчерашние сутки.',
+        });
+        return;
+      }
+
+      const body = req.body || {};
+      const startIsoDate =
+        typeof body.startIsoDate === 'string' && ISO_DATE_RE.test(body.startIsoDate.trim())
+          ? body.startIsoDate.trim()
+          : existing.startIsoDate;
+      const startTime =
+        typeof body.startTime === 'string' && HHMM_RE.test(body.startTime.trim())
+          ? body.startTime.trim()
+          : existing.startTime;
+      const endIsoDate =
+        typeof body.endIsoDate === 'string' && ISO_DATE_RE.test(body.endIsoDate.trim())
+          ? body.endIsoDate.trim()
+          : existing.endIsoDate;
+      const endTime =
+        typeof body.endTime === 'string' && HHMM_RE.test(body.endTime.trim())
+          ? body.endTime.trim()
+          : existing.endTime;
+      const uzgStartM3 = body.uzgStartM3 !== undefined ? Number(body.uzgStartM3) : existing.uzgStartM3;
+      const uzgEndM3 = body.uzgEndM3 !== undefined ? Number(body.uzgEndM3) : existing.uzgEndM3;
+      const soldM3 = body.soldM3 !== undefined ? Number(body.soldM3) : existing.soldM3;
+      const dispenserDensity =
+        body.dispenserDensity !== undefined ? Number(body.dispenserDensity) : existing.dispenserDensity;
+
+      if (!Number.isFinite(uzgStartM3) || uzgStartM3 < 0 || !Number.isFinite(uzgEndM3) || uzgEndM3 <= uzgStartM3) {
+        res.status(400).json({ error: 'Конечное показание УЗГ должно быть больше начального.' });
+        return;
+      }
+      if (!Number.isFinite(soldM3) || soldM3 <= 0) {
+        res.status(400).json({ error: 'Укажите корректную реализацию (м³ > 0).' });
+        return;
+      }
+      if (!Number.isFinite(dispenserDensity) || dispenserDensity < 0.3 || dispenserDensity > 1.5) {
+        res.status(400).json({ error: 'Плотность на колонке должна быть в диапазоне 0,300–1,500.' });
+        return;
+      }
+
+      const appliedRaw =
+        body.appliedNewDensity === undefined
+          ? existing.appliedNewDensity ?? null
+          : body.appliedNewDensity === null || body.appliedNewDensity === ''
+            ? null
+            : Number(body.appliedNewDensity);
+      if (appliedRaw !== null && (!Number.isFinite(appliedRaw) || appliedRaw < 0.3 || appliedRaw > 1.5)) {
+        res.status(400).json({ error: 'Новая плотность должна быть в диапазоне 0,300–1,500.' });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const updated: DensityMeasurementEntry = {
+        ...existing,
+        startIsoDate,
+        startTime,
+        endIsoDate,
+        endTime,
+        uzgStartM3: Math.round(uzgStartM3 * 100) / 100,
+        uzgEndM3: Math.round(uzgEndM3 * 100) / 100,
+        soldM3: Math.round(soldM3 * 100) / 100,
+        dispenserDensity: Math.round(dispenserDensity * 1000) / 1000,
+        appliedNewDensity: appliedRaw !== null ? Math.round(appliedRaw * 1000) / 1000 : null,
+        realizationSource:
+          body.realizationSource === 'shelf' ||
+          body.realizationSource === 'journal' ||
+          body.realizationSource === 'manual'
+            ? body.realizationSource
+            : existing.realizationSource,
+        note: body.note !== undefined ? String(body.note).trim().slice(0, 300) : existing.note,
+        updatedAt: nowIso,
+      };
+
+      const nextMeasurements = [...dc.measurements];
+      nextMeasurements[idx] = updated;
+
+      const payload: Record<string, unknown> = {
+        ...diskDoc,
+        densityControl: {
+          ...dc,
+          measurements: sortDensityMeasurements(nextMeasurements),
+        },
+        updatedAt: nowIso,
+      };
+
+      writeDiskJournalAtomically(payload);
+
+      activityLog.append({
+        userId: actor.id,
+        username: actor.username,
+        displayName: actor.displayName,
+        role: actor.role,
+        module: 'equipment',
+        action: 'density_measurement_edit',
+        summary: `Изменён замер плотности за ${isoToRu(updated.endIsoDate)} ${updated.endTime}`,
+        ip: getClientIp(req),
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json({
+        ok: true,
+        updatedAt: nowIso,
+        data: prepareJournalDocForActor(payload, actor.role),
+        serverTodayIso: win.todayIso,
+        operatorWindow: win,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Не удалось обновить замер плотности.',
+      });
+    }
+  });
+
+  // Delete a density measurement (Manager / Admin ONLY)
+  router.delete(
+    '/density/measurements/:id',
+    requireRole('admin', 'manager'),
+    (req: Request, res: Response) => {
+      if (!isSameOriginOrFetchHeader(req)) {
+        res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+        return;
+      }
+      const actor = (req as AuthenticatedRequest).authUser!;
+      const win = getOperatorEditWindow();
+      const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+
+      try {
+        const diskDoc = loadOrInitDiskJournal();
+        const dc = normalizeDensityControlServer(diskDoc.densityControl);
+        const existing = dc.measurements.find((m) => m.id === id);
+        if (!existing) {
+          res.status(404).json({ error: 'Замер плотности не найден.' });
+          return;
+        }
+        const nextMeasurements = dc.measurements.filter((m) => m.id !== id);
+        const nowIso = new Date().toISOString();
+        const payload: Record<string, unknown> = {
+          ...diskDoc,
+          densityControl: {
+            ...dc,
+            measurements: nextMeasurements,
+          },
+          updatedAt: nowIso,
+        };
+        writeDiskJournalAtomically(payload);
+
+        activityLog.append({
+          userId: actor.id,
+          username: actor.username,
+          displayName: actor.displayName,
+          role: actor.role,
+          module: 'equipment',
+          action: 'density_measurement_delete',
+          summary: `Удалён замер плотности за ${isoToRu(existing.endIsoDate)} ${existing.endTime}`,
+          ip: getClientIp(req),
+        });
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(200).json({
+          ok: true,
+          updatedAt: nowIso,
+          data: prepareJournalDocForActor(payload, actor.role),
+          serverTodayIso: win.todayIso,
+          operatorWindow: win,
+        });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Не удалось удалить замер плотности.',
+        });
+      }
+    }
+  );
+
+  // Log a dispenser density change (Operators can log for current window; Manager/Admin can log for any date/shift)
+  router.post('/density/dispenser-change', (req: Request, res: Response) => {
+    if (!isSameOriginOrFetchHeader(req)) {
+      res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+      return;
+    }
+
+    const actor = (req as AuthenticatedRequest).authUser!;
+    const win = getOperatorEditWindow();
+    const body = req.body || {};
+
+    const isoDate = typeof body.isoDate === 'string' ? body.isoDate.trim() : '';
+    const timeHHMM = typeof body.timeHHMM === 'string' ? body.timeHHMM.trim() : '';
+    const density = Number(body.density);
+
+    if (!ISO_DATE_RE.test(isoDate) || !HHMM_RE.test(timeHHMM)) {
+      res.status(400).json({ error: 'Укажите корректные дату и время изменения плотности.' });
+      return;
+    }
+    if (!Number.isFinite(density) || density < 0.3 || density > 1.5) {
+      res.status(400).json({ error: 'Плотность на колонке должна быть в диапазоне 0,300–1,500 кг/м³.' });
+      return;
+    }
+    if (actor.role === 'operator' && !isDensityDateAllowedForOperator(isoDate, win)) {
+      res.status(403).json({
+        error: 'Оператор может фиксировать смену плотности на колонке только за текущие и вчерашние сутки.',
+      });
+      return;
+    }
+
+    try {
+      const diskDoc = loadOrInitDiskJournal();
+      const dc = normalizeDensityControlServer(diskDoc.densityControl);
+      const nowIso = new Date().toISOString();
+      const roundedDensity = Math.round(density * 1000) / 1000;
+
+      // Upsert if exact same date+time exists, otherwise append
+      const filtered = dc.dispenserHistory.filter(
+        (h) => !(h.isoDate === isoDate && h.timeHHMM === timeHHMM)
+      );
+      const newChange: DispenserDensityChange = {
+        id: `dc_${crypto.randomUUID().slice(0, 10)}`,
+        isoDate,
+        timeHHMM,
+        shiftKind:
+          body.shiftKind === 'day' || body.shiftKind === 'night' || body.shiftKind === '00:00 - 08:00'
+            ? body.shiftKind
+            : undefined,
+        density: roundedDensity,
+        note: typeof body.note === 'string' ? body.note.trim().slice(0, 200) : undefined,
+        createdBy: actor.displayName || actor.username,
+        createdAt: nowIso,
+      };
+
+      const nextHistory = sortDispenserHistory([...filtered, newChange]);
+      const latest = nextHistory[nextHistory.length - 1];
+      const nextCurrent = latest ? latest.density : roundedDensity;
+
+      const payload: Record<string, unknown> = {
+        ...diskDoc,
+        densityControl: {
+          ...dc,
+          currentDispenserDensity: nextCurrent,
+          dispenserHistory: nextHistory,
+        },
+        updatedAt: nowIso,
+      };
+
+      writeDiskJournalAtomically(payload);
+
+      activityLog.append({
+        userId: actor.id,
+        username: actor.username,
+        displayName: actor.displayName,
+        role: actor.role,
+        module: 'equipment',
+        action: 'density_dispenser_change',
+        summary: `Установлена плотность на колонке ${roundedDensity.toFixed(3)} с ${isoToRu(isoDate)} ${timeHHMM}`,
+        details: newChange.note,
+        ip: getClientIp(req),
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json({
+        ok: true,
+        updatedAt: nowIso,
+        change: newChange,
+        data: prepareJournalDocForActor(payload, actor.role),
+        serverTodayIso: win.todayIso,
+        operatorWindow: win,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Не удалось сохранить изменение плотности на колонке.',
+      });
+    }
+  });
+
+  // Delete a dispenser density history entry (Manager / Admin ONLY)
+  router.delete(
+    '/density/dispenser-change/:id',
+    requireRole('admin', 'manager'),
+    (req: Request, res: Response) => {
+      if (!isSameOriginOrFetchHeader(req)) {
+        res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+        return;
+      }
+      const actor = (req as AuthenticatedRequest).authUser!;
+      const win = getOperatorEditWindow();
+      const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+
+      try {
+        const diskDoc = loadOrInitDiskJournal();
+        const dc = normalizeDensityControlServer(diskDoc.densityControl);
+        const existing = dc.dispenserHistory.find((h) => h.id === id);
+        if (!existing) {
+          res.status(404).json({ error: 'Запись истории плотности не найдена.' });
+          return;
+        }
+        const nextHistory = dc.dispenserHistory.filter((h) => h.id !== id);
+        const latest = nextHistory[nextHistory.length - 1];
+        const nextCurrent = latest ? latest.density : dc.currentDispenserDensity;
+        const nowIso = new Date().toISOString();
+
+        const payload: Record<string, unknown> = {
+          ...diskDoc,
+          densityControl: {
+            ...dc,
+            currentDispenserDensity: nextCurrent,
+            dispenserHistory: nextHistory,
+          },
+          updatedAt: nowIso,
+        };
+        writeDiskJournalAtomically(payload);
+
+        activityLog.append({
+          userId: actor.id,
+          username: actor.username,
+          displayName: actor.displayName,
+          role: actor.role,
+          module: 'equipment',
+          action: 'density_dispenser_delete',
+          summary: `Удалена запись плотности колонки (${existing.density.toFixed(3)} от ${isoToRu(existing.isoDate)} ${existing.timeHHMM})`,
+          ip: getClientIp(req),
+        });
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(200).json({
+          ok: true,
+          updatedAt: nowIso,
+          data: prepareJournalDocForActor(payload, actor.role),
+          serverTodayIso: win.todayIso,
+          operatorWindow: win,
+        });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Не удалось удалить запись истории плотности.',
+        });
+      }
+    }
+  );
+
+  // Update manager-only density control settings (targetCoeff, traffic-light bounds, minReliableVolumeM3)
+  router.put(
+    '/density/settings',
+    requireRole('admin', 'manager'),
+    (req: Request, res: Response) => {
+      if (!isSameOriginOrFetchHeader(req)) {
+        res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+        return;
+      }
+
+      const actor = (req as AuthenticatedRequest).authUser!;
+      const win = getOperatorEditWindow();
+      const raw = req.body?.settings;
+      if (!raw || typeof raw !== 'object') {
+        res.status(400).json({ error: 'Некорректные параметры контроля плотности.' });
+        return;
+      }
+
+      const targetCoeff = Number(raw.targetCoeff);
+      const greenMinPct = Number(raw.greenMinPct);
+      const greenMaxPct = Number(raw.greenMaxPct);
+      const yellowMarginPct = Number(raw.yellowMarginPct);
+      const minReliableVolumeM3 = Number(raw.minReliableVolumeM3);
+
+      if (!Number.isFinite(targetCoeff) || targetCoeff < 0.5 || targetCoeff > 1.2) {
+        res.status(400).json({ error: 'Целевой коэффициент должен быть в диапазоне от 0,50 до 1,20.' });
+        return;
+      }
+      if (!Number.isFinite(greenMinPct) || !Number.isFinite(greenMaxPct) || greenMinPct > greenMaxPct) {
+        res.status(400).json({ error: 'Нижняя граница зелёного коридора должна быть не больше верхней.' });
+        return;
+      }
+      if (!Number.isFinite(yellowMarginPct) || yellowMarginPct < 0.1 || yellowMarginPct > 15) {
+        res.status(400).json({ error: 'Допуск жёлтой зоны должен быть в диапазоне 0,1–15%.' });
+        return;
+      }
+      if (!Number.isFinite(minReliableVolumeM3) || minReliableVolumeM3 < 0 || minReliableVolumeM3 > 50_000) {
+        res.status(400).json({ error: 'Порог минимального объёма должен быть от 0 до 50 000 м³.' });
+        return;
+      }
+
+      try {
+        const diskDoc = loadOrInitDiskJournal();
+        const dc = normalizeDensityControlServer(diskDoc.densityControl);
+        const nextSettings: Required<DensityControlSettings> = {
+          targetCoeff: Math.round(targetCoeff * 10000) / 10000,
+          greenMinPct: Math.round(greenMinPct * 10) / 10,
+          greenMaxPct: Math.round(greenMaxPct * 10) / 10,
+          yellowMarginPct: Math.round(yellowMarginPct * 10) / 10,
+          minReliableVolumeM3: Math.round(minReliableVolumeM3),
+        };
+        const nowIso = new Date().toISOString();
+
+        const payload: Record<string, unknown> = {
+          ...diskDoc,
+          densityControl: {
+            ...dc,
+            settings: nextSettings,
+          },
+          updatedAt: nowIso,
+        };
+
+        writeDiskJournalAtomically(payload);
+
+        activityLog.append({
+          userId: actor.id,
+          username: actor.username,
+          displayName: actor.displayName,
+          role: actor.role,
+          module: 'equipment',
+          action: 'density_settings_update',
+          summary: `Обновлены параметры контроля плотности (к-т ${nextSettings.targetCoeff}, норма ${nextSettings.greenMinPct}%..${nextSettings.greenMaxPct}%)`,
+          ip: getClientIp(req),
+        });
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(200).json({
+          ok: true,
+          updatedAt: nowIso,
+          data: prepareJournalDocForActor(payload, actor.role),
+          serverTodayIso: win.todayIso,
+          operatorWindow: win,
+        });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Не удалось сохранить параметры контроля плотности.',
+        });
+      }
+    }
+  );
 
   return router;
 }

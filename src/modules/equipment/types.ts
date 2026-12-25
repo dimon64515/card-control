@@ -2,10 +2,10 @@ export type EquipmentShiftKind = '00:00 - 08:00' | 'day' | 'night';
 
 export type EquipmentSubView =
   | 'journal'
-  | 'journal_test'
   | 'moto'
   | 'kso'
   | 'balance'
+  | 'density'
   | 'analytics'
   | 'settings';
 
@@ -106,6 +106,70 @@ export interface EquipmentSettings {
   backupConfig: EquipmentBackupConfig;
 }
 
+export type DensityTrafficLight = 'green' | 'yellow' | 'red' | 'neutral';
+
+export type DensityIntervalMode = 'shift_start' | 'prev_measurement' | 'manual';
+
+export interface DensityControlSettings {
+  /** Target coefficient for recommended density on sales PC (default 0.95 = -5.0%). Omitted for operators! */
+  targetCoeff?: number;
+  /** Green corridor lower bound for % losses (e.g. -6.0) */
+  greenMinPct: number;
+  /** Green corridor upper bound for % losses (e.g. -4.0) */
+  greenMaxPct: number;
+  /** Yellow warning buffer outside green bounds (e.g. 1.5 percentage points) */
+  yellowMarginPct: number;
+  /** Minimum received m3 for a reliable measurement (default 500) */
+  minReliableVolumeM3: number;
+}
+
+export interface DispenserDensityChange {
+  id: string;
+  isoDate: string; // YYYY-MM-DD
+  timeHHMM: string; // HH:MM
+  shiftKind?: EquipmentShiftKind;
+  density: number; // kg/m3, e.g. 0.675
+  note?: string;
+  createdBy?: string;
+  createdAt: string;
+}
+
+export interface DensityMeasurementEntry {
+  id: string;
+  startIsoDate: string;
+  startTime: string;
+  endIsoDate: string;
+  endTime: string;
+  intervalMode: DensityIntervalMode;
+  shiftRefId?: string;
+  uzgStartM3: number;
+  uzgEndM3: number;
+  soldM3: number;
+  dispenserDensity: number;
+  appliedNewDensity?: number | null;
+  realizationSource: 'shelf' | 'journal' | 'manual';
+  returnsM3?: number;
+  note?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt?: string;
+  /** Server-computed fields attached when targetCoeff is redacted for operators */
+  serverRecommendedDensity?: number | null;
+  serverTrafficLight?: DensityTrafficLight;
+}
+
+export interface EquipmentDensityControlState {
+  settings: DensityControlSettings;
+  currentDispenserDensity: number;
+  dispenserHistory: DispenserDensityChange[];
+  measurements: DensityMeasurementEntry[];
+  /** Server-computed recommendations for journal shift rows (used when targetCoeff is redacted for operators) */
+  serverShiftComputed?: Record<
+    string,
+    { recommendedDensity: number | null; trafficLight: DensityTrafficLight }
+  >;
+}
+
 export interface EquipmentJournalDocument {
   version: number;
   updatedAt: string;
@@ -113,6 +177,7 @@ export interface EquipmentJournalDocument {
   baseline: EquipmentBaseline | null;
   settings: EquipmentSettings;
   entries: EquipmentShiftEntry[];
+  densityControl?: EquipmentDensityControlState;
 }
 
 export interface CellWarning {

@@ -1,10 +1,22 @@
 import {
+  DensityControlSettings,
+  DensityIntervalMode,
   EquipmentBackupItem,
+  EquipmentDensityControlState,
   EquipmentJournalDocument,
   EquipmentSettings,
   EquipmentShiftEntry,
+  EquipmentShiftKind,
   OperatorEditWindow,
 } from './types';
+import {
+  ComputedDensityMetrics,
+  createDefaultDensityControlState,
+  DEFAULT_DENSITY_CONTROL_SETTINGS,
+  DEFAULT_DISPENSER_DENSITY,
+  sortDensityMeasurements,
+  sortDispenserHistory,
+} from './densityEngine';
 import { createEmptyEquipmentJournal, DEFAULT_EQUIPMENT_SETTINGS } from './seedData';
 import { authFetch } from '../../lib/authClient';
 
@@ -97,6 +109,45 @@ export function mergeWithEquipmentDefaults(
     (n) => !activeFillSet.has(n.toLowerCase())
   );
 
+  const rawDc = raw.densityControl;
+  const normalizedDensityControl: EquipmentDensityControlState = rawDc
+    ? {
+        settings: {
+          ...(typeof rawDc.settings?.targetCoeff === 'number'
+            ? { targetCoeff: rawDc.settings.targetCoeff }
+            : {}),
+          greenMinPct:
+            typeof rawDc.settings?.greenMinPct === 'number'
+              ? rawDc.settings.greenMinPct
+              : DEFAULT_DENSITY_CONTROL_SETTINGS.greenMinPct,
+          greenMaxPct:
+            typeof rawDc.settings?.greenMaxPct === 'number'
+              ? rawDc.settings.greenMaxPct
+              : DEFAULT_DENSITY_CONTROL_SETTINGS.greenMaxPct,
+          yellowMarginPct:
+            typeof rawDc.settings?.yellowMarginPct === 'number'
+              ? rawDc.settings.yellowMarginPct
+              : DEFAULT_DENSITY_CONTROL_SETTINGS.yellowMarginPct,
+          minReliableVolumeM3:
+            typeof rawDc.settings?.minReliableVolumeM3 === 'number'
+              ? rawDc.settings.minReliableVolumeM3
+              : DEFAULT_DENSITY_CONTROL_SETTINGS.minReliableVolumeM3,
+        },
+        currentDispenserDensity:
+          typeof rawDc.currentDispenserDensity === 'number' &&
+          Number.isFinite(rawDc.currentDispenserDensity)
+            ? rawDc.currentDispenserDensity
+            : DEFAULT_DISPENSER_DENSITY,
+        dispenserHistory: Array.isArray(rawDc.dispenserHistory)
+          ? sortDispenserHistory(rawDc.dispenserHistory)
+          : [],
+        measurements: Array.isArray(rawDc.measurements)
+          ? sortDensityMeasurements(rawDc.measurements)
+          : [],
+        serverShiftComputed: rawDc.serverShiftComputed,
+      }
+    : createDefaultDensityControlState();
+
   return {
     version: typeof raw.version === 'number' ? raw.version : 1,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
@@ -131,6 +182,7 @@ export function mergeWithEquipmentDefaults(
       },
     },
     entries: Array.isArray(raw.entries) ? raw.entries : [],
+    densityControl: normalizedDensityControl,
   };
 }
 
@@ -457,5 +509,286 @@ export async function syncEquipmentPersonnelFromSchedule(payload: {
     return false;
   } catch {
     return false;
+  }
+}
+
+export interface DensityMutationResult {
+  ok: boolean;
+  doc?: EquipmentJournalDocument;
+  updatedAt?: string;
+  operatorWindow?: OperatorEditWindow;
+  error?: string;
+  forbidden?: boolean;
+}
+
+export async function fetchDensityPreviewFromServer(input: {
+  uzgStartM3: number;
+  uzgEndM3: number;
+  soldM3: number;
+  dispenserDensity: number;
+}): Promise<ComputedDensityMetrics | null> {
+  try {
+    const res = await authFetch('/api/equipment/density/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) return null;
+    const json = await res.json().catch(() => null);
+    return json?.metrics ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export interface DensityShelfTotalResult {
+  totalSoldM3: number;
+  grossSoldM3: number;
+  returnsM3: number;
+  breakdown: {
+    cash: number;
+    bank: number;
+    fuelCard: number;
+    statement: number;
+    other: number;
+  };
+  periodLine: string | null;
+  fileName: string;
+}
+
+export async function fetchDensityShelfTotalFromServer(params: {
+  dateBegin: string;
+  timeBegin: string;
+  dateEnd: string;
+  timeEnd: string;
+}): Promise<DensityShelfTotalResult> {
+  const res = await authFetch('/api/equipment/density/shelf-total', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(
+      typeof json?.error === 'string'
+        ? json.error
+        : `Не удалось получить реализацию из Shelf (HTTP ${res.status}).`
+    );
+  }
+  return {
+    totalSoldM3: Number(json.totalSoldM3) || 0,
+    grossSoldM3: Number(json.grossSoldM3) || 0,
+    returnsM3: Number(json.returnsM3) || 0,
+    breakdown: json.breakdown || { cash: 0, bank: 0, fuelCard: 0, statement: 0, other: 0 },
+    periodLine: typeof json.periodLine === 'string' ? json.periodLine : null,
+    fileName: typeof json.fileName === 'string' ? json.fileName : 'ReportSaleReturn.csv',
+  };
+}
+
+export async function createDensityMeasurementOnServer(payload: {
+  startIsoDate: string;
+  startTime: string;
+  endIsoDate: string;
+  endTime: string;
+  intervalMode: DensityIntervalMode;
+  shiftRefId?: string;
+  uzgStartM3: number;
+  uzgEndM3: number;
+  soldM3: number;
+  dispenserDensity: number;
+  appliedNewDensity?: number | null;
+  realizationSource: 'shelf' | 'journal' | 'manual';
+  returnsM3?: number;
+  note?: string;
+}): Promise<DensityMutationResult> {
+  try {
+    const res = await authFetch('/api/equipment/density/measurements', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (res.ok && json?.data) {
+      const merged = mergeWithEquipmentDefaults(json.data);
+      saveEquipmentToLocalStorage(merged);
+      return {
+        ok: true,
+        doc: merged,
+        updatedAt: typeof json.updatedAt === 'string' ? json.updatedAt : merged.updatedAt,
+        operatorWindow: json.operatorWindow as OperatorEditWindow | undefined,
+      };
+    }
+    return {
+      ok: false,
+      forbidden: res.status === 403 || res.status === 401,
+      error: typeof json?.error === 'string' ? json.error : `Ошибка сохранения замера (HTTP ${res.status}).`,
+    };
+  } catch {
+    return { ok: false, error: 'Нет связи с сервером при сохранении замера плотности.' };
+  }
+}
+
+export async function updateDensityMeasurementOnServer(
+  id: string,
+  patch: Partial<{
+    startIsoDate: string;
+    startTime: string;
+    endIsoDate: string;
+    endTime: string;
+    uzgStartM3: number;
+    uzgEndM3: number;
+    soldM3: number;
+    dispenserDensity: number;
+    appliedNewDensity: number | null;
+    realizationSource: 'shelf' | 'journal' | 'manual';
+    note: string;
+  }>
+): Promise<DensityMutationResult> {
+  try {
+    const res = await authFetch(`/api/equipment/density/measurements/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (res.ok && json?.data) {
+      const merged = mergeWithEquipmentDefaults(json.data);
+      saveEquipmentToLocalStorage(merged);
+      return {
+        ok: true,
+        doc: merged,
+        updatedAt: typeof json.updatedAt === 'string' ? json.updatedAt : merged.updatedAt,
+        operatorWindow: json.operatorWindow as OperatorEditWindow | undefined,
+      };
+    }
+    return {
+      ok: false,
+      forbidden: res.status === 403 || res.status === 401,
+      error: typeof json?.error === 'string' ? json.error : `Ошибка обновления замера (HTTP ${res.status}).`,
+    };
+  } catch {
+    return { ok: false, error: 'Нет связи с сервером при обновлении замера.' };
+  }
+}
+
+export async function deleteDensityMeasurementOnServer(id: string): Promise<DensityMutationResult> {
+  try {
+    const res = await authFetch(`/api/equipment/density/measurements/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    const json = await res.json().catch(() => ({}));
+    if (res.ok && json?.data) {
+      const merged = mergeWithEquipmentDefaults(json.data);
+      saveEquipmentToLocalStorage(merged);
+      return {
+        ok: true,
+        doc: merged,
+        updatedAt: typeof json.updatedAt === 'string' ? json.updatedAt : merged.updatedAt,
+        operatorWindow: json.operatorWindow as OperatorEditWindow | undefined,
+      };
+    }
+    return {
+      ok: false,
+      forbidden: res.status === 403 || res.status === 401,
+      error: typeof json?.error === 'string' ? json.error : `Ошибка удаления замера (HTTP ${res.status}).`,
+    };
+  } catch {
+    return { ok: false, error: 'Нет связи с сервером при удалении замера.' };
+  }
+}
+
+export async function recordDispenserDensityChangeOnServer(payload: {
+  isoDate: string;
+  timeHHMM: string;
+  density: number;
+  shiftKind?: EquipmentShiftKind;
+  note?: string;
+}): Promise<DensityMutationResult> {
+  try {
+    const res = await authFetch('/api/equipment/density/dispenser-change', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (res.ok && json?.data) {
+      const merged = mergeWithEquipmentDefaults(json.data);
+      saveEquipmentToLocalStorage(merged);
+      return {
+        ok: true,
+        doc: merged,
+        updatedAt: typeof json.updatedAt === 'string' ? json.updatedAt : merged.updatedAt,
+        operatorWindow: json.operatorWindow as OperatorEditWindow | undefined,
+      };
+    }
+    return {
+      ok: false,
+      forbidden: res.status === 403 || res.status === 401,
+      error:
+        typeof json?.error === 'string'
+          ? json.error
+          : `Ошибка сохранения плотности на колонке (HTTP ${res.status}).`,
+    };
+  } catch {
+    return { ok: false, error: 'Нет связи с сервером при сохранении плотности на колонке.' };
+  }
+}
+
+export async function deleteDispenserDensityChangeOnServer(
+  id: string
+): Promise<DensityMutationResult> {
+  try {
+    const res = await authFetch(
+      `/api/equipment/density/dispenser-change/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    );
+    const json = await res.json().catch(() => ({}));
+    if (res.ok && json?.data) {
+      const merged = mergeWithEquipmentDefaults(json.data);
+      saveEquipmentToLocalStorage(merged);
+      return {
+        ok: true,
+        doc: merged,
+        updatedAt: typeof json.updatedAt === 'string' ? json.updatedAt : merged.updatedAt,
+        operatorWindow: json.operatorWindow as OperatorEditWindow | undefined,
+      };
+    }
+    return {
+      ok: false,
+      forbidden: res.status === 403 || res.status === 401,
+      error: typeof json?.error === 'string' ? json.error : `Ошибка удаления записи (HTTP ${res.status}).`,
+    };
+  } catch {
+    return { ok: false, error: 'Нет связи с сервером при удалении записи.' };
+  }
+}
+
+export async function updateDensitySettingsOnServer(
+  settings: Required<DensityControlSettings>
+): Promise<DensityMutationResult> {
+  try {
+    const res = await authFetch('/api/equipment/density/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (res.ok && json?.data) {
+      const merged = mergeWithEquipmentDefaults(json.data);
+      saveEquipmentToLocalStorage(merged);
+      return {
+        ok: true,
+        doc: merged,
+        updatedAt: typeof json.updatedAt === 'string' ? json.updatedAt : merged.updatedAt,
+        operatorWindow: json.operatorWindow as OperatorEditWindow | undefined,
+      };
+    }
+    return {
+      ok: false,
+      forbidden: res.status === 403 || res.status === 401,
+      error: typeof json?.error === 'string' ? json.error : `Ошибка сохранения настроек (HTTP ${res.status}).`,
+    };
+  } catch {
+    return { ok: false, error: 'Нет связи с сервером при сохранении настроек.' };
   }
 }

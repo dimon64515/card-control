@@ -126,8 +126,8 @@ const SIDEBAR_COLLAPSED_KEY = 'limon_sidebar_collapsed_v1';
 const SIDEBAR_HOVER_EXPAND_DELAY_MS = 1050;
 
 const EQUIPMENT_VIEW_TITLES: Record<EquipmentSubView, string> = {
-  journal: 'Журнал показателей (Excel)',
-  journal_test: 'Журнал показателей (Тест)',
+  journal: 'Журнал показателей',
+  density: 'Контроль плотности',
   moto: 'Сводная «Моточасы»',
   balance: 'Сводная «Баланс газа»',
   kso: 'Сводная «КСО»',
@@ -172,7 +172,7 @@ export default function App() {
     [headerSlotEl, registerHeaderPortal]
   );
   const [adminSubView, setAdminSubView] = useState<'activity' | 'users'>('activity');
-  const [equipmentSubView, setEquipmentSubView] = useState<EquipmentSubView>('journal_test');
+  const [equipmentSubView, setEquipmentSubView] = useState<EquipmentSubView>('journal');
   const [scheduleSubView, setScheduleSubView] = useState<ScheduleSubView>('editor');
   const [scheduleMeta, setScheduleMeta] = useState<{
     monthTitle: string;
@@ -1081,17 +1081,12 @@ export default function App() {
     count?: number;
   }[] = [
     {
-      id: 'journal_test',
-      label: 'Журнал (Новый тест)',
+      id: 'journal',
+      label: 'Журнал показателей',
       icon: LayoutGrid,
       count: equipmentMeta.shiftCount || undefined,
     },
-    {
-      id: 'journal',
-      label: 'Журнал (Excel)',
-      icon: Table2,
-      count: equipmentMeta.shiftCount || undefined,
-    },
+    { id: 'density', label: 'Контроль плотности', icon: Gauge },
     { id: 'moto', label: 'Моточасы', icon: Clock },
     { id: 'balance', label: 'Баланс газа', icon: Scale },
     { id: 'kso', label: 'КСО', icon: Layers },
@@ -1319,8 +1314,8 @@ export default function App() {
                   setActiveModule('equipment');
                   setMobileNavOpen(false);
                 }}
-                title="Показатели оборудования"
-                aria-label="Показатели оборудования"
+                title="Журнал показателей"
+                aria-label="Журнал показателей"
                 className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
                   activeModule === 'equipment'
                     ? 'bg-[#E6C800] text-[#121417] shadow-xs'
@@ -1417,8 +1412,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleEquipmentNavClick('journal')}
-              title="Показатели оборудования"
-              aria-label="Показатели оборудования"
+              title="Журнал показателей"
+              aria-label="Журнал показателей"
               className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
                 activeModule === 'equipment'
                   ? 'bg-[#E6C800] text-[#121417] shadow-xs'
@@ -1439,7 +1434,7 @@ export default function App() {
             }`}
           >
             <Gauge className="w-3.5 h-3.5 shrink-0" />
-            Показатели оборудования
+            Журнал показателей
           </button>
         )}
       </div>
@@ -2087,7 +2082,7 @@ export default function App() {
                       : activeModule === 'audit'
                         ? 'Контроль карт'
                         : activeModule === 'equipment'
-                          ? 'Показатели оборудования'
+                          ? 'Оборудование'
                           : activeModule === 'schedule'
                             ? 'Персонал'
                             : 'Контроль и доступ'}

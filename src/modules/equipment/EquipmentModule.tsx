@@ -21,6 +21,7 @@ import {
 } from './formulaEngine';
 import {
   EquipmentImportMode,
+  exportDensityControlToXlsx,
   exportEquipmentToXlsx,
   exportPivotSheetToXlsx,
   importEquipmentFromWorkbook,
@@ -34,10 +35,10 @@ import {
   patchEquipmentShift,
   persistEquipmentJournal,
 } from './storageClient';
-import { EquipmentGridView } from './components/EquipmentGridView';
 import { EquipmentJournalCardsTestView } from './components/EquipmentJournalCardsTestView';
 import { EquipmentAnalyticsView } from './components/EquipmentAnalyticsView';
 import { EquipmentSettingsView } from './components/EquipmentSettingsView';
+import { EquipmentDensityControlView } from './components/EquipmentDensityControlView';
 import { ShelfRealizationModal } from './components/ShelfRealizationModal';
 import { ShiftHandoffPanel } from './components/ShiftHandoffPanel';
 import {
@@ -61,8 +62,8 @@ export interface EquipmentModuleProps {
 }
 
 const EXCEL_SHEET_TABS: { id: EquipmentSubView; label: string; managerOnly?: boolean }[] = [
-  { id: 'journal_test', label: 'Журнал (Новый тест)' },
   { id: 'journal', label: 'Журнал показателей' },
+  { id: 'density', label: 'Контроль плотности' },
   { id: 'moto', label: 'Моточасы' },
   { id: 'balance', label: 'Баланс газа' },
   { id: 'kso', label: 'КСО' },
@@ -164,6 +165,16 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
       onSelectSubView('journal');
     }
   }, [activeSubView, canEditAllDays, onSelectSubView]);
+
+  // Re-fetch journal whenever userRole changes (e.g. login as Manager/Admin or logout to Operator)
+  // so server-redacted fields (like targetCoeff) are always strictly synchronized with the active role.
+  const prevRoleRef = useRef<UserRole>(userRole);
+  useEffect(() => {
+    if (prevRoleRef.current === userRole) return;
+    prevRoleRef.current = userRole;
+    if (!didHydrateRef.current) return;
+    void reloadFromServer();
+  }, [reloadFromServer, userRole]);
 
   // Automatically sync equipment entries up to App.tsx so Cards Check module pulls personnel live
   useEffect(() => {
@@ -558,6 +569,36 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
     [doc, showNotice]
   );
 
+  const handleExportDensityExcel = useCallback(() => {
+    if (!doc) return;
+    try {
+      exportDensityControlToXlsx(doc, selectedMonth === 'ALL' ? null : selectedMonth);
+      showNotice('ok', 'Отчёт «Контроль плотности» экспортирован в XLSX.');
+    } catch (err) {
+      showNotice(
+        'err',
+        err instanceof Error ? err.message : 'Ошибка при экспорте контроля плотности.'
+      );
+    }
+  }, [doc, selectedMonth, showNotice]);
+
+  const handleApplyServerDoc = useCallback(
+    (
+      nextDoc: EquipmentJournalDocument,
+      updatedAt?: string,
+      nextWin?: OperatorEditWindow
+    ) => {
+      if (nextWin) setOperatorWindow(nextWin);
+      if (updatedAt || nextDoc.updatedAt) {
+        serverUpdatedAtRef.current = updatedAt || nextDoc.updatedAt;
+      }
+      setDoc(nextDoc);
+      setConflictDoc(null);
+      setSaveState('saved_server');
+    },
+    []
+  );
+
   const handleApplyShelfShifts = useCallback(
     (updates: ParsedShelfShiftData[]) => {
       const allowed = canEditAllDays
@@ -782,7 +823,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
           </div>
         )}
 
-        {(activeSubView === 'journal' || activeSubView === 'journal_test') && handoffOpen && (
+        {activeSubView === 'journal' && handoffOpen && (
           <ShiftHandoffPanel
             doc={doc}
             operatorWindow={operatorWindow}
@@ -797,7 +838,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
           />
         )}
 
-        {activeSubView === 'journal_test' && (
+        {activeSubView === 'journal' && (
           <EquipmentJournalCardsTestView
             doc={doc}
             computedRows={computedRows}
@@ -823,29 +864,19 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
           />
         )}
 
-        {activeSubView === 'journal' && (
-          <EquipmentGridView
+        {activeSubView === 'density' && (
+          <EquipmentDensityControlView
             doc={doc}
             computedRows={computedRows}
             selectedMonth={selectedMonth}
             availableMonths={availableMonths}
+            onSelectMonth={setSelectedMonth}
             shelfConfigured={shelfConfigured}
             userRole={userRole}
-            todayIso={todayIso}
             operatorWindow={operatorWindow}
-            hasTodayEntries={hasTodayEntries}
-            handoffOpen={handoffOpen}
-            onToggleHandoff={() => setHandoffOpen((v) => !v)}
-            onSelectMonth={setSelectedMonth}
-            onUpdateEntry={handleUpdateEntry}
-            onDeleteDay={handleDeleteDay}
-            onAddNextDay={handleAddNextDay}
-            onAddToday={handleAddToday}
-            onExportExcel={handleExportExcel}
-            onOpenShelfModal={(preset) => {
-              setShelfModalPreset(preset || null);
-              setShelfModalOpen(true);
-            }}
+            onApplyServerDoc={handleApplyServerDoc}
+            onNotify={showNotice}
+            onExportDensityExcel={handleExportDensityExcel}
           />
         )}
 
