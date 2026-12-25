@@ -37,8 +37,10 @@ import {
   formatDurationHMS,
   formatMeterHM,
   formatMonthLabelRu,
+  formatRuInt,
   formatRuNum,
   formatRuPercent,
+  groupIntegerDigits,
   isoToRuDate,
   parseHoursMinutes,
   parseLocalizedNumber,
@@ -115,7 +117,7 @@ function formatShortHM(totalMin: number | null): string {
   const abs = Math.round(Math.abs(totalMin));
   const h = Math.floor(abs / 60);
   const m = abs % 60;
-  return `${sign}${h}:${m < 10 ? `0${m}` : m}`;
+  return `${sign}${groupIntegerDigits(String(h))}:${m < 10 ? `0${m}` : m}`;
 }
 
 interface InlineCardCellProps {
@@ -222,10 +224,10 @@ const InlineCardCell: React.FC<InlineCardCellProps> = ({
               : 'justify-end'
         } text-[12px] leading-none ${align === 'right' ? 'font-mono tabular-nums' : 'font-sans'} ${
           warningMessage
-            ? 'text-[#DC2626] dark:text-[#FCA5A5] font-semibold bg-[#FEF2F2]/80 dark:bg-[#2A1519]/80'
+            ? 'text-[#991B1B] dark:text-[#FCA5A5] font-semibold bg-[#FEF2F2]/80 dark:bg-[#2A1519]/80'
             : displayValue
-              ? 'text-[#1E293B] dark:text-[#E2E8F0]'
-              : 'text-[#94A3B8] dark:text-[#64748B]'
+              ? 'text-[#020617] dark:text-[#F8FAFC] font-medium'
+              : 'text-[#64748B] dark:text-[#64748B]'
         }`}
         title={warningMessage || readOnlyHint || 'Только чтение'}
       >
@@ -280,8 +282,8 @@ const InlineCardCell: React.FC<InlineCardCellProps> = ({
           align === 'right' ? 'font-mono tabular-nums' : 'font-sans'
         } ${
           warningMessage
-            ? 'text-[#DC2626] dark:text-[#FCA5A5] font-semibold'
-            : 'text-[#0F172A] dark:text-[#F3F5F7]'
+            ? 'text-[#991B1B] dark:text-[#FCA5A5] font-semibold'
+            : 'text-[#020617] dark:text-[#F8FAFC] font-medium'
         }`}
       />
     </div>
@@ -652,10 +654,10 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
     const isDay = shiftKind === 'day';
     const isNight = shiftKind === 'night';
     const chipStyle = isDay
-      ? 'bg-[#FEF3C7] text-[#92400E] border-[#F59E0B]/60 dark:bg-[#3B2E12] dark:text-[#FCD34D] dark:border-[#F59E0B]/55'
+      ? 'bg-[#FEF3C7] text-[#451A03] border-[#F59E0B]/60 dark:bg-[#3B2E12] dark:text-[#FCD34D] dark:border-[#F59E0B]/55'
       : isNight
-        ? 'bg-[#E0E7FF] text-[#3730A3] border-[#6366F1]/55 dark:bg-[#1E2240] dark:text-[#A5B4FC] dark:border-[#6366F1]/55'
-        : 'bg-[#E0F2FE] text-[#075985] border-[#0284C7]/55 dark:bg-[#122B3B] dark:text-[#7DD3FC] dark:border-[#0284C7]/55';
+        ? 'bg-[#E0E7FF] text-[#1E1B4B] border-[#6366F1]/55 dark:bg-[#1E2240] dark:text-[#A5B4FC] dark:border-[#6366F1]/55'
+        : 'bg-[#E0F2FE] text-[#082F49] border-[#0284C7]/55 dark:bg-[#122B3B] dark:text-[#7DD3FC] dark:border-[#0284C7]/55';
     const todayRing = isCurrentDay ? 'ring-1 ring-[#16A34A] dark:ring-[#4ADE80]' : '';
     const weightClass = isFirstOfMonth || isCurrentDay ? 'font-bold' : 'font-semibold';
     const shiftTitle = isDay
@@ -669,7 +671,7 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
         title={`${dateRu} — ${shiftTitle}`}
         className={`inline-flex items-center justify-between gap-1 px-1.5 py-[3px] rounded border text-[12px] leading-none font-mono tabular-nums whitespace-nowrap ${chipStyle} ${todayRing} ${weightClass}`}
       >
-        <span className={isFirstOfMonth ? 'text-[#DC2626] dark:text-[#FCA5A5]' : undefined}>
+        <span className={isFirstOfMonth ? 'text-[#991B1B] dark:text-[#FCA5A5]' : undefined}>
           {dateRu}
         </span>
         {isDay ? (
@@ -1177,7 +1179,7 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                                 >
                                   ·
                                 </span>
-                                <span className="font-mono tabular-nums text-[12px] font-bold text-[#0F172A] dark:text-[#F8FAFC]">
+                                <span className="font-mono tabular-nums text-[12px] font-bold text-[#020617] dark:text-[#F8FAFC]">
                                   {d.dateRu}
                                 </span>
                                 <span className="text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8] truncate">
@@ -1308,11 +1310,11 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                   lastVisibleRightBlock === 'ku' ? 'rounded-r-xl' : ''
                 } border-y border-r border-[#BFDBFE] dark:border-[#1E3A5F] bg-[#F8FBFF] dark:bg-[#141D26] overflow-clip`}
               >
-                <table className="border-collapse table-fixed w-[240px]">
+                <table className="border-collapse table-fixed w-[252px]">
                   <colgroup>
-                    <col className="w-[80px]" />
-                    <col className="w-[80px]" />
-                    <col className="w-[80px]" />
+                    <col className="w-[84px]" />
+                    <col className="w-[84px]" />
+                    <col className="w-[84px]" />
                   </colgroup>
                   <thead className="sticky top-0 z-10">
                     <tr className="h-[32px] bg-[#E0F2FE] dark:bg-[#162A40] border-b border-[#BFDBFE] dark:border-[#1E3A5F]">
@@ -1350,25 +1352,25 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                             onClick={() =>
                               setSelectedRowId((prev) => (prev === d.id ? null : d.id))
                             }
-                            className={`h-[32px] bg-[#DBEAFE] dark:bg-[#1B3552] text-[#0C4A6E] dark:text-[#E0F2FE] font-bold border-b-2 border-[#93C5FD] dark:border-[#264B73] cursor-pointer transition-colors ${rowInteractiveClass(
+                            className={`h-[32px] bg-[#DBEAFE] dark:bg-[#1B3552] text-[#020617] dark:text-[#F8FAFC] font-bold border-b-2 border-[#93C5FD] dark:border-[#264B73] cursor-pointer transition-colors ${rowInteractiveClass(
                               d.id,
                               true
                             )}`}
                           >
                             <td
-                              title={`Суточная наработка КУ 1: ${formatDurationHMS(d.ku1DailyMin)}`}
+                              title={`Суточная наработка КУ 1: ${formatDurationHMS(d.ku1DailyMin, true)}`}
                               className="px-1.5 text-right font-mono tabular-nums text-[12px] font-bold border-r border-[#BFDBFE] dark:border-[#264B73]"
                             >
                               {formatShortHM(d.ku1DailyMin)}
                             </td>
                             <td
-                              title={`Суточная наработка КУ 2: ${formatDurationHMS(d.ku2DailyMin)}`}
+                              title={`Суточная наработка КУ 2: ${formatDurationHMS(d.ku2DailyMin, true)}`}
                               className="px-1.5 text-right font-mono tabular-nums text-[12px] font-bold border-r border-[#BFDBFE] dark:border-[#264B73]"
                             >
                               {formatShortHM(d.ku2DailyMin)}
                             </td>
                             <td
-                              title={`Суточная наработка КУ 3: ${formatDurationHMS(d.ku3DailyMin)}`}
+                              title={`Суточная наработка КУ 3: ${formatDurationHMS(d.ku3DailyMin, true)}`}
                               className="px-1.5 text-right font-mono tabular-nums text-[12px] font-bold"
                             >
                               {formatShortHM(d.ku3DailyMin)}
@@ -1402,7 +1404,7 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                             <InlineCardCell
                               entryId={s.id}
                               field="ku1ReadingMin"
-                              displayValue={formatMeterHM(s.entry.ku1ReadingMin)}
+                              displayValue={formatMeterHM(s.entry.ku1ReadingMin, true)}
                               placeholder="0000:00"
                               warningMessage={warnMap.get('ku1ReadingMin')}
                               readOnly={!isRowEditable}
@@ -1416,7 +1418,7 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                             <InlineCardCell
                               entryId={s.id}
                               field="ku2ReadingMin"
-                              displayValue={formatMeterHM(s.entry.ku2ReadingMin)}
+                              displayValue={formatMeterHM(s.entry.ku2ReadingMin, true)}
                               placeholder="0000:00"
                               warningMessage={warnMap.get('ku2ReadingMin')}
                               readOnly={!isRowEditable}
@@ -1430,7 +1432,7 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                             <InlineCardCell
                               entryId={s.id}
                               field="ku3ReadingMin"
-                              displayValue={formatMeterHM(s.entry.ku3ReadingMin)}
+                              displayValue={formatMeterHM(s.entry.ku3ReadingMin, true)}
                               placeholder="0000:00"
                               warningMessage={warnMap.get('ku3ReadingMin')}
                               readOnly={!isRowEditable}
@@ -1505,7 +1507,7 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                             onClick={() =>
                               setSelectedRowId((prev) => (prev === d.id ? null : d.id))
                             }
-                            className={`h-[32px] bg-[#FDE68A]/75 dark:bg-[#3E3114] text-[#78350F] dark:text-[#FEF3C7] font-bold border-b-2 border-[#F59E0B]/45 dark:border-[#6B5014] cursor-pointer transition-colors ${rowInteractiveClass(
+                            className={`h-[32px] bg-[#FDE68A]/75 dark:bg-[#3E3114] text-[#020617] dark:text-[#F8FAFC] font-bold border-b-2 border-[#F59E0B]/45 dark:border-[#6B5014] cursor-pointer transition-colors ${rowInteractiveClass(
                               d.id,
                               true
                             )}`}
@@ -1540,32 +1542,32 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                           onMouseEnter={() => setHoveredRowId(s.id)}
                           onMouseLeave={() => setHoveredRowId(null)}
                           onClick={() => setSelectedRowId(s.id)}
-                          className={`h-[30px] border-b border-[#FEF3C7] dark:border-[#332912] text-[#451A03] dark:text-[#FEF3C7]/90 transition-colors ${rowInteractiveClass(
+                          className={`h-[30px] border-b border-[#FEF3C7] dark:border-[#332912] text-[#020617] dark:text-[#F8FAFC] transition-colors ${rowInteractiveClass(
                             s.id,
                             false
                           )}`}
                         >
                           <td
                             title={s.formulas.ku1DeltaMin}
-                            className="px-1.5 text-right font-mono tabular-nums text-[12px] border-r border-[#FEF3C7] dark:border-[#332912]"
+                            className="px-1.5 text-right font-mono tabular-nums text-[12px] font-medium border-r border-[#FEF3C7] dark:border-[#332912]"
                           >
                             {formatShortHM(s.ku1DeltaMin)}
                           </td>
                           <td
                             title={s.formulas.ku2DeltaMin}
-                            className="px-1.5 text-right font-mono tabular-nums text-[12px] border-r border-[#FEF3C7] dark:border-[#332912]"
+                            className="px-1.5 text-right font-mono tabular-nums text-[12px] font-medium border-r border-[#FEF3C7] dark:border-[#332912]"
                           >
                             {formatShortHM(s.ku2DeltaMin)}
                           </td>
                           <td
                             title={s.formulas.ku3DeltaMin}
-                            className="px-1.5 text-right font-mono tabular-nums text-[12px] border-r border-[#FEF3C7] dark:border-[#332912]"
+                            className="px-1.5 text-right font-mono tabular-nums text-[12px] font-medium border-r border-[#FEF3C7] dark:border-[#332912]"
                           >
                             {formatShortHM(s.ku3DeltaMin)}
                           </td>
                           <td
                             title={s.formulas.kuTotalShiftMin}
-                            className="px-2 text-right font-mono tabular-nums text-[12.5px] font-bold text-[#78350F] dark:text-[#FCD34D]"
+                            className="px-2 text-right font-mono tabular-nums text-[12.5px] font-bold text-[#020617] dark:text-[#FCD34D]"
                           >
                             {dailyMetricMode === 'month_cum'
                               ? formatShortHM(runningSku)
@@ -1630,7 +1632,7 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                             onClick={() =>
                               setSelectedRowId((prev) => (prev === d.id ? null : d.id))
                             }
-                            className={`h-[32px] bg-[#BBF7D0]/75 dark:bg-[#1B4329] text-[#14532D] dark:text-[#DCFCE7] font-bold border-b-2 border-[#4ADE80]/55 dark:border-[#245C38] cursor-pointer transition-colors ${rowInteractiveClass(
+                            className={`h-[32px] bg-[#BBF7D0]/75 dark:bg-[#1B4329] text-[#020617] dark:text-[#F8FAFC] font-bold border-b-2 border-[#4ADE80]/55 dark:border-[#245C38] cursor-pointer transition-colors ${rowInteractiveClass(
                               d.id,
                               true
                             )}`}
@@ -1673,7 +1675,7 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                           onMouseEnter={() => setHoveredRowId(s.id)}
                           onMouseLeave={() => setHoveredRowId(null)}
                           onClick={() => setSelectedRowId(s.id)}
-                          className={`h-[30px] border-b border-[#DCFCE7] dark:border-[#1A3B26] text-[#14532D] dark:text-[#DCFCE7]/90 transition-colors ${rowInteractiveClass(
+                          className={`h-[30px] border-b border-[#DCFCE7] dark:border-[#1A3B26] text-[#020617] dark:text-[#F8FAFC] transition-colors ${rowInteractiveClass(
                             s.id,
                             false
                           )}`}
@@ -1702,7 +1704,7 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                           >
                             {s.elecConsumedKwh > 0 ? formatRuNum(s.elecConsumedKwh, 1) : '—'}
                           </td>
-                          <td className="px-2 text-right font-mono tabular-nums text-[12.5px] font-bold text-[#14532D] dark:text-[#86EFAC]">
+                          <td className="px-2 text-right font-mono tabular-nums text-[12.5px] font-bold text-[#020617] dark:text-[#86EFAC]">
                             {runningElec > 0 ? formatRuNum(runningElec, 1) : '—'}
                           </td>
                         </tr>
@@ -1786,13 +1788,13 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                             onClick={() =>
                               setSelectedRowId((prev) => (prev === d.id ? null : d.id))
                             }
-                            className={`h-[32px] bg-[#DDD6FE]/80 dark:bg-[#362959] text-[#4C1D95] dark:text-[#EDE9FE] font-bold border-b-2 border-[#A78BFA]/60 dark:border-[#533E85] cursor-pointer transition-colors ${rowInteractiveClass(
+                            className={`h-[32px] bg-[#DDD6FE]/80 dark:bg-[#362959] text-[#020617] dark:text-[#F8FAFC] font-bold border-b-2 border-[#A78BFA]/60 dark:border-[#533E85] cursor-pointer transition-colors ${rowInteractiveClass(
                               d.id,
                               true
                             )}`}
                           >
                             <td className="px-1.5 text-right font-mono tabular-nums text-[12px] font-bold border-r border-[#C4B5FD]/60 dark:border-[#4A3875]">
-                              {isCum ? d.vehiclesMonth : d.vehiclesDaily}
+                              {formatRuInt(isCum ? d.vehiclesMonth : d.vehiclesDaily)}
                             </td>
                             <td className="px-1.5 text-right font-mono tabular-nums text-[12px] font-bold border-r border-[#C4B5FD]/60 dark:border-[#4A3875]">
                               {formatRuNum(isCum ? d.soldCashMonthM3 : dayPay.cash, 1, true)}
@@ -1856,7 +1858,9 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                               entryId={s.id}
                               field="vehiclesCount"
                               displayValue={
-                                s.entry.vehiclesCount !== null ? String(s.entry.vehiclesCount) : ''
+                                s.entry.vehiclesCount !== null
+                                  ? formatRuInt(s.entry.vehiclesCount)
+                                  : ''
                               }
                               placeholder="0"
                               isShelfFilled={isShelf}
@@ -1943,7 +1947,7 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                           </td>
                           <td
                             title={s.formulas.soldTotalM3}
-                            className="px-2 text-right font-mono tabular-nums text-[12.5px] font-bold text-[#4C1D95] dark:text-[#EDE9FE]"
+                            className="px-2 text-right font-mono tabular-nums text-[12.5px] font-bold text-[#020617] dark:text-[#EDE9FE]"
                           >
                             {s.soldTotalM3 > 0 ? formatRuNum(s.soldTotalM3, 1, true) : '—'}
                           </td>
@@ -1964,9 +1968,9 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                   lastVisibleRightBlock === 'uzg' ? 'rounded-r-xl' : ''
                 } border-y border-r border-[#A5F3FC] dark:border-[#1B4954] bg-[#F4FCFC] dark:bg-[#122024] overflow-clip`}
               >
-                <table className="border-collapse table-fixed w-[412px]">
+                <table className="border-collapse table-fixed w-[420px]">
                   <colgroup>
-                    <col className="w-[86px]" />
+                    <col className="w-[94px]" />
                     <col className="w-[76px]" />
                     <col className="w-[62px]" />
                     <col className="w-[54px]" />
@@ -2031,19 +2035,19 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                             onClick={() =>
                               setSelectedRowId((prev) => (prev === d.id ? null : d.id))
                             }
-                            className={`h-[32px] bg-[#A5F3FC]/70 dark:bg-[#194450] text-[#155E75] dark:text-[#ECFEFF] font-bold border-b-2 border-[#22D3EE]/50 dark:border-[#246375] cursor-pointer transition-colors ${rowInteractiveClass(
+                            className={`h-[32px] bg-[#A5F3FC]/70 dark:bg-[#194450] text-[#020617] dark:text-[#F8FAFC] font-bold border-b-2 border-[#22D3EE]/50 dark:border-[#246375] cursor-pointer transition-colors ${rowInteractiveClass(
                               d.id,
                               true
                             )}`}
                           >
-                            <td className="px-1.5 text-right font-mono tabular-nums text-[11.5px] font-bold text-[#0E7490] dark:text-[#A5F3FC] border-r border-[#67E8F9]/60 dark:border-[#225866]">
+                            <td className="px-1.5 text-right font-mono tabular-nums text-[11.5px] font-bold text-[#0F172A] dark:text-[#A5F3FC] border-r border-[#67E8F9]/60 dark:border-[#225866]">
                               Итог
                             </td>
                             <td
                               title={d.formulas.gasInMonthM3}
                               className="px-1.5 text-right font-mono tabular-nums text-[12px] font-bold border-r border-[#67E8F9]/60 dark:border-[#225866]"
                             >
-                              {Math.round(shownGasIn)}
+                              {formatRuInt(shownGasIn)}
                             </td>
                             <td
                               title={d.formulas.ureKwhPerM3}
@@ -2055,17 +2059,17 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                               title={d.formulas.productivityM3PerH}
                               className="px-1.5 text-right font-mono tabular-nums text-[12px] font-bold border-r border-[#67E8F9]/60 dark:border-[#225866]"
                             >
-                              {d.productivityM3PerH}
+                              {formatRuInt(d.productivityM3PerH)}
                             </td>
                             <td
                               title={d.formulas.imbalanceM3}
                               className={`px-1.5 text-right font-mono tabular-nums text-[12.5px] font-bold border-r border-[#67E8F9]/60 dark:border-[#225866] ${
                                 shownSignal === 'green'
-                                  ? 'text-[#15803D] dark:text-[#4ADE80]'
-                                  : 'text-[#DC2626] dark:text-[#FCA5A5]'
+                                  ? 'text-[#14532D] dark:text-[#4ADE80]'
+                                  : 'text-[#991B1B] dark:text-[#FCA5A5]'
                               }`}
                             >
-                              {shownImb > 0 ? `+${Math.round(shownImb)}` : Math.round(shownImb)}
+                              {formatRuInt(shownImb, true)}
                             </td>
                             <td
                               title={d.formulas.imbalancePct}
@@ -2093,7 +2097,7 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                           onMouseEnter={() => setHoveredRowId(s.id)}
                           onMouseLeave={() => setHoveredRowId(null)}
                           onClick={() => setSelectedRowId(s.id)}
-                          className={`h-[30px] border-b border-[#CFFAFE] dark:border-[#193E48] text-[#155E75] dark:text-[#CFFAFE]/90 transition-colors ${rowInteractiveClass(
+                          className={`h-[30px] border-b border-[#CFFAFE] dark:border-[#193E48] text-[#020617] dark:text-[#F8FAFC] transition-colors ${rowInteractiveClass(
                             s.id,
                             false
                           )}`}
@@ -2120,32 +2124,30 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                             title={s.formulas.gasInShiftM3}
                             className="px-1.5 text-right font-mono tabular-nums text-[12px] font-bold border-r border-[#CFFAFE] dark:border-[#193E48]"
                           >
-                            {s.gasInShiftM3 > 0 ? Math.round(s.gasInShiftM3) : '—'}
+                            {s.gasInShiftM3 > 0 ? formatRuInt(s.gasInShiftM3) : '—'}
                           </td>
                           <td
                             title={s.formulas.ureKwhPerM3}
-                            className="px-1.5 text-right font-mono tabular-nums text-[12px] border-r border-[#CFFAFE] dark:border-[#193E48]"
+                            className="px-1.5 text-right font-mono tabular-nums text-[12px] font-medium border-r border-[#CFFAFE] dark:border-[#193E48]"
                           >
                             {s.ureKwhPerM3 > 0 ? formatRuNum(s.ureKwhPerM3, 3) : '—'}
                           </td>
                           <td
                             title={s.formulas.productivityM3PerH}
-                            className="px-1.5 text-right font-mono tabular-nums text-[12px] border-r border-[#CFFAFE] dark:border-[#193E48]"
+                            className="px-1.5 text-right font-mono tabular-nums text-[12px] font-medium border-r border-[#CFFAFE] dark:border-[#193E48]"
                           >
-                            {s.productivityM3PerH > 0 ? s.productivityM3PerH : '—'}
+                            {s.productivityM3PerH > 0 ? formatRuInt(s.productivityM3PerH) : '—'}
                           </td>
                           <td
                             title={s.formulas.imbalanceM3}
                             className={`px-1.5 text-right font-mono tabular-nums text-[12px] font-bold border-r border-[#CFFAFE] dark:border-[#193E48] ${
                               s.imbalanceSignal === 'green'
-                                ? 'text-[#15803D] dark:text-[#4ADE80]'
-                                : 'text-[#DC2626] dark:text-[#FCA5A5]'
+                                ? 'text-[#14532D] dark:text-[#4ADE80]'
+                                : 'text-[#991B1B] dark:text-[#FCA5A5]'
                             }`}
                           >
                             {s.gasInShiftM3 > 0 || s.soldTotalM3 > 0
-                              ? s.imbalanceM3 > 0
-                                ? `+${Math.round(s.imbalanceM3)}`
-                                : Math.round(s.imbalanceM3)
+                              ? formatRuInt(s.imbalanceM3, true)
                               : '—'}
                           </td>
                           <td
@@ -2169,7 +2171,7 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
       {selectedRow && (
         <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[#5B6470] dark:text-[#A7B0BA]">
-            <span className="font-bold text-[#121417] dark:text-[#F3F5F7]">
+            <span className="font-bold text-[#020617] dark:text-[#F8FAFC]">
               {selectedRow.rowType === 'daily'
                 ? `Итог за сутки ${selectedRow.dateRu}`
                 : `Смена ${selectedRow.dateRu} (${selectedRow.shiftLabel})`}
@@ -2177,37 +2179,37 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
             <span aria-hidden="true">·</span>
             {selectedRow.rowType === 'shift' ? (
               <>
-                <span className="font-mono tabular-nums font-bold text-[#121417] dark:text-[#F3F5F7]">
-                  СКУ: {formatDurationHMS(selectedRow.kuTotalShiftMin) || '—'}
+                <span className="font-mono tabular-nums font-bold text-[#020617] dark:text-[#F8FAFC]">
+                  СКУ: {formatDurationHMS(selectedRow.kuTotalShiftMin, true) || '—'}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">
+                <span className="font-mono tabular-nums text-[#020617] dark:text-[#F8FAFC]">
                   Эл.эн: {selectedRow.formulas.elecConsumedKwh}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums font-bold text-[#121417] dark:text-[#F3F5F7]">
+                <span className="font-mono tabular-nums font-bold text-[#020617] dark:text-[#F8FAFC]">
                   Сбыт: {formatRuNum(selectedRow.soldTotalM3, 2)} м³
                 </span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">
+                <span className="font-mono tabular-nums text-[#020617] dark:text-[#F8FAFC]">
                   Баланс: {selectedRow.formulas.imbalanceM3} (
                   {formatRuPercent(selectedRow.imbalancePct)})
                 </span>
               </>
             ) : (
               <>
-                <span className="font-mono tabular-nums font-bold text-[#121417] dark:text-[#F3F5F7]">
-                  СКУ сут.: {formatDurationHMS(selectedRow.dailyKuSumMin)} (мес.:{' '}
-                  {formatDurationHMS(selectedRow.kuMonthCumMin)})
+                <span className="font-mono tabular-nums font-bold text-[#020617] dark:text-[#F8FAFC]">
+                  СКУ сут.: {formatDurationHMS(selectedRow.dailyKuSumMin, true)} (мес.:{' '}
+                  {formatDurationHMS(selectedRow.kuMonthCumMin, true)})
                 </span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums font-bold text-[#121417] dark:text-[#F3F5F7]">
+                <span className="font-mono tabular-nums font-bold text-[#020617] dark:text-[#F8FAFC]">
                   Эл.эн сут.: {formatRuNum(selectedRow.elecDailyKwh, 1)} кВт·ч
                 </span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums font-bold text-[#121417] dark:text-[#F3F5F7]">
-                  Газ сут.: {formatRuNum(selectedRow.soldDailyM3, 1)} м³ ({selectedRow.vehiclesDaily}{' '}
-                  авто)
+                <span className="font-mono tabular-nums font-bold text-[#020617] dark:text-[#F8FAFC]">
+                  Газ сут.: {formatRuNum(selectedRow.soldDailyM3, 1)} м³ (
+                  {formatRuInt(selectedRow.vehiclesDaily)} авто)
                 </span>
               </>
             )}

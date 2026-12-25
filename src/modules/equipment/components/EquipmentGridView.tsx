@@ -27,6 +27,7 @@ import {
   formatDurationHMS,
   formatMeterHM,
   formatMonthLabelRu,
+  formatRuInt,
   formatRuNum,
   formatRuPercent,
   isoToRuDate,
@@ -189,8 +190,8 @@ const EditableCell: React.FC<EditableCellProps> = ({
       <td
         className={`border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 relative ${widthClass} ${
           warningMessage
-            ? 'bg-[#FEF2F2] dark:bg-[#2A1519] text-[#DC2626] dark:text-[#FCA5A5] font-semibold'
-            : 'bg-[#F8F9FA] dark:bg-[#1E2228] text-[#5B6470] dark:text-[#A7B0BA]'
+            ? 'bg-[#FEF2F2] dark:bg-[#2A1519] text-[#991B1B] dark:text-[#FCA5A5] font-semibold'
+            : 'bg-[#F8F9FA] dark:bg-[#1E2228] text-[#020617] dark:text-[#F8FAFC] font-medium'
         } ${alignClass} ${align === 'right' ? 'font-mono tabular-nums' : 'font-sans'} text-[11px]`}
         title={warningMessage || readOnlyHint || 'Только чтение'}
       >
@@ -245,8 +246,8 @@ const EditableCell: React.FC<EditableCellProps> = ({
           align === 'right' ? 'font-mono tabular-nums' : 'font-sans'
         } ${
           warningMessage
-            ? 'text-[#DC2626] dark:text-[#FCA5A5] font-semibold'
-            : 'text-[#121417] dark:text-[#F3F5F7]'
+            ? 'text-[#991B1B] dark:text-[#FCA5A5] font-semibold'
+            : 'text-[#020617] dark:text-[#F8FAFC] font-medium'
         }`}
       />
     </td>
@@ -704,19 +705,19 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                   if (row.rowType === 'daily') {
                     const d: ComputedDailyRow = row;
                     const dateClass = d.isFirstOfMonth
-                      ? 'text-[#DC2626] dark:text-[#F87171] font-bold italic'
-                      : 'text-[#121417] dark:text-[#F3F5F7] font-semibold italic';
+                      ? 'text-[#991B1B] dark:text-[#F87171] font-bold italic'
+                      : 'text-[#020617] dark:text-[#F8FAFC] font-semibold italic';
                     return (
                       <tr
                         key={d.id}
-                        className={`bg-[#EDF7EF] dark:bg-[#16291A] text-[#121417] dark:text-[#F3F5F7] font-semibold italic ${cellTextClass}`}
+                        className={`bg-[#EDF7EF] dark:bg-[#16291A] text-[#020617] dark:text-[#F8FAFC] font-semibold italic ${cellTextClass}`}
                       >
                         <td
                           className={`sticky left-0 z-10 bg-[#EDF7EF] dark:bg-[#16291A] border-r border-b-2 border-[#BFC7D1] dark:border-[#3A414B] px-2 py-1 text-center font-mono tabular-nums ${dateClass}`}
                         >
                           {d.dateRu}
                         </td>
-                        <td className="sticky left-[84px] z-10 bg-[#EDF7EF] dark:bg-[#16291A] border-r border-b-2 border-[#BFC7D1] dark:border-[#3A414B] px-2 py-1 text-left font-bold not-italic text-[#2E8B3C] dark:text-[#46B958]">
+                        <td className="sticky left-[84px] z-10 bg-[#EDF7EF] dark:bg-[#16291A] border-r border-b-2 border-[#BFC7D1] dark:border-[#3A414B] px-2 py-1 text-left font-bold not-italic text-[#14532D] dark:text-[#46B958]">
                           сутки
                         </td>
                         <td className="sticky left-[176px] z-10 bg-[#EDF7EF] dark:bg-[#16291A] border-r border-b-2 border-[#BFC7D1] dark:border-[#3A414B] px-2 py-1" />
@@ -732,7 +733,7 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                           title={d.formulas.kuMonthCumMin}
                           className="border-r border-b-2 border-[#BFC7D1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
                         >
-                          {formatDurationHMS(d.kuMonthCumMin)}
+                          {formatDurationHMS(d.kuMonthCumMin, true)}
                         </td>
                         <td className="border-r border-b-2 border-[#BFC7D1] dark:border-[#3A414B] px-1.5 py-1" />
                         <td className="border-r border-b-2 border-[#BFC7D1] dark:border-[#3A414B] px-1.5 py-1" />
@@ -742,7 +743,7 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                           title={d.formulas.colNMin}
                           className="border-r border-b-2 border-[#BFC7D1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
                         >
-                          {formatDurationHMS(d.colNMin)}
+                          {formatDurationHMS(d.colNMin, true)}
                         </td>
 
                         {/* Col O: Last elec meter */}
@@ -763,7 +764,7 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
 
                         {/* Col R..V: Monthly realization cumulatives */}
                         <td className="border-r border-b-2 border-[#BFC7D1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums">
-                          {d.vehiclesMonth}
+                          {formatRuInt(d.vehiclesMonth)}
                         </td>
                         <td className="border-r border-b-2 border-[#BFC7D1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums">
                           {formatRuNum(d.soldCashMonthM3, 2, true)}
@@ -792,10 +793,10 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                           title={d.formulas.gasInMonthM3}
                           className="border-r border-b-2 border-[#BFC7D1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
                         >
-                          {Math.round(d.gasInMonthM3)}
+                          {formatRuInt(d.gasInMonthM3)}
                         </td>
                         <td className="border-r border-b-2 border-[#BFC7D1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums">
-                          {Math.round(d.gasInMonthM3)}
+                          {formatRuInt(d.gasInMonthM3)}
                         </td>
 
                         {/* Col AC: URE */}
@@ -811,7 +812,7 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                           title={d.formulas.productivityM3PerH}
                           className="border-r border-b-2 border-[#BFC7D1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
                         >
-                          {d.productivityM3PerH}
+                          {formatRuInt(d.productivityM3PerH)}
                         </td>
 
                         {/* Col AE: Imbalance m3 + Traffic Light */}
@@ -822,7 +823,7 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                           {renderTrafficSignal(
                             d.imbalanceSignal,
                             d.imbalanceM3,
-                            String(Math.round(d.imbalanceM3))
+                            formatRuInt(d.imbalanceM3)
                           )}
                         </td>
 
@@ -982,7 +983,7 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                       <EditableCell
                         entryId={s.id}
                         field="ku1ReadingMin"
-                        displayValue={formatMeterHM(s.entry.ku1ReadingMin)}
+                        displayValue={formatMeterHM(s.entry.ku1ReadingMin, true)}
                         placeholder="ЧЧЧЧЧ:ММ"
                         widthClass="w-[78px]"
                         readOnly={!isRowEditable}
@@ -994,7 +995,7 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                       <EditableCell
                         entryId={s.id}
                         field="ku2ReadingMin"
-                        displayValue={formatMeterHM(s.entry.ku2ReadingMin)}
+                        displayValue={formatMeterHM(s.entry.ku2ReadingMin, true)}
                         placeholder="ЧЧЧЧЧ:ММ"
                         widthClass="w-[78px]"
                         readOnly={!isRowEditable}
@@ -1006,7 +1007,7 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                       <EditableCell
                         entryId={s.id}
                         field="ku3ReadingMin"
-                        displayValue={formatMeterHM(s.entry.ku3ReadingMin)}
+                        displayValue={formatMeterHM(s.entry.ku3ReadingMin, true)}
                         placeholder="ЧЧЧЧЧ:ММ"
                         widthClass="w-[78px]"
                         readOnly={!isRowEditable}
@@ -1019,27 +1020,27 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                       {/* Calculated KU deltas */}
                       <td
                         title={s.formulas.ku1DeltaMin || undefined}
-                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
+                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#020617] dark:text-[#F8FAFC] font-medium border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
                       >
-                        {s.ku1DeltaMin !== null ? formatDurationHMS(s.ku1DeltaMin) : '—'}
+                        {s.ku1DeltaMin !== null ? formatDurationHMS(s.ku1DeltaMin, true) : '—'}
                       </td>
                       <td
                         title={s.formulas.ku2DeltaMin || undefined}
-                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
+                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#020617] dark:text-[#F8FAFC] font-medium border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
                       >
-                        {s.ku2DeltaMin !== null ? formatDurationHMS(s.ku2DeltaMin) : '—'}
+                        {s.ku2DeltaMin !== null ? formatDurationHMS(s.ku2DeltaMin, true) : '—'}
                       </td>
                       <td
                         title={s.formulas.ku3DeltaMin || undefined}
-                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
+                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#020617] dark:text-[#F8FAFC] font-medium border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
                       >
-                        {s.ku3DeltaMin !== null ? formatDurationHMS(s.ku3DeltaMin) : '—'}
+                        {s.ku3DeltaMin !== null ? formatDurationHMS(s.ku3DeltaMin, true) : '—'}
                       </td>
                       <td
                         title={s.formulas.kuTotalShiftMin || undefined}
-                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
+                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#020617] dark:text-[#F8FAFC] font-medium border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
                       >
-                        {s.kuTotalShiftMin !== null ? formatDurationHMS(s.kuTotalShiftMin) : '—'}
+                        {s.kuTotalShiftMin !== null ? formatDurationHMS(s.kuTotalShiftMin, true) : '—'}
                       </td>
 
                       {/* Electricity Input + Calculated */}
@@ -1060,7 +1061,7 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                       />
                       <td
                         title={s.formulas.elecConsumedKwh}
-                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
+                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#020617] dark:text-[#F8FAFC] font-medium border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
                       >
                         {formatRuNum(s.elecConsumedKwh, 2)}
                       </td>
@@ -1071,7 +1072,7 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                         entryId={s.id}
                         field="vehiclesCount"
                         displayValue={
-                          s.entry.vehiclesCount !== null ? String(s.entry.vehiclesCount) : ''
+                          s.entry.vehiclesCount !== null ? formatRuInt(s.entry.vehiclesCount) : ''
                         }
                         widthClass="w-[76px]"
                         readOnly={!isRowEditable}
@@ -1150,7 +1151,7 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                       {/* Total Realized (Col W) */}
                       <td
                         title={s.formulas.soldTotalM3}
-                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums font-medium"
+                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#020617] dark:text-[#F8FAFC] border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums font-semibold"
                       >
                         {formatRuNum(s.soldTotalM3, 2, true)}
                       </td>
@@ -1175,13 +1176,13 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                       {/* Gas In Shift & Month */}
                       <td
                         title={s.formulas.gasInShiftM3}
-                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
+                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#020617] dark:text-[#F8FAFC] font-medium border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
                       >
                         {formatRuNum(s.gasInShiftM3, 1)}
                       </td>
                       <td
                         title={s.formulas.gasInMonthM3}
-                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
+                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#020617] dark:text-[#F8FAFC] font-medium border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
                       >
                         {formatRuNum(s.gasInMonthM3, 1)}
                       </td>
@@ -1189,7 +1190,7 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                       {/* URE */}
                       <td
                         title={s.formulas.ureKwhPerM3}
-                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
+                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#020617] dark:text-[#F8FAFC] font-medium border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
                       >
                         {formatRuNum(s.ureKwhPerM3, 3)}
                       </td>
@@ -1197,27 +1198,27 @@ export const EquipmentGridView: React.FC<EquipmentGridViewProps> = ({
                       {/* Productivity */}
                       <td
                         title={s.formulas.productivityM3PerH}
-                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
+                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#020617] dark:text-[#F8FAFC] font-medium border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
                       >
-                        {s.productivityM3PerH}
+                        {formatRuInt(s.productivityM3PerH)}
                       </td>
 
                       {/* Imbalance m3 + Traffic Light */}
                       <td
                         title={s.formulas.imbalanceM3}
-                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right"
+                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#020617] dark:text-[#F8FAFC] font-medium border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right"
                       >
                         {renderTrafficSignal(
                           s.imbalanceSignal,
                           s.imbalanceM3,
-                          String(Math.round(s.imbalanceM3))
+                          formatRuInt(s.imbalanceM3)
                         )}
                       </td>
 
                       {/* Imbalance % */}
                       <td
                         title={s.formulas.imbalancePct}
-                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
+                        className="bg-[#F4F5F7] dark:bg-[#1B1F24] text-[#020617] dark:text-[#F8FAFC] font-medium border-r border-b border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1 text-right font-mono tabular-nums"
                       >
                         {formatRuPercent(s.imbalancePct)}
                       </td>

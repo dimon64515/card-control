@@ -54,8 +54,14 @@ export function formatMonthLabelRu(monthKey: string): string {
   return monthKey;
 }
 
+export const THOUSANDS_SEP = '\u202F';
+
+export function groupIntegerDigits(intStr: string): string {
+  return intStr.replace(/\B(?=(\d{3})+(?!\d))/g, THOUSANDS_SEP);
+}
+
 /**
- * Parses compressor operating hours strings like "13472:11", "14524:7", "13472:11:00",
+ * Parses compressor operating hours strings like "13472:11", "13 472:11", "14524:7", "13472:11:00",
  * or Excel numeric day-fractions into integer total minutes.
  */
 export function parseHoursMinutes(raw: unknown): number | null {
@@ -65,7 +71,7 @@ export function parseHoursMinutes(raw: unknown): number | null {
     // In Excel, duration in days (e.g. 561.341 days = 13472h 11m)
     return Math.round(raw * 24 * 60);
   }
-  const str = String(raw).trim();
+  const str = String(raw).replace(/[\s\u00A0\u202F\u2009]+/g, '').trim();
   if (!str) return null;
 
   // Match HHHHH:MM or HHHHH:MM:SS (allow 1-digit minutes like "14524:7" and ":60" rollover like "13366:60" from Excel)
@@ -86,30 +92,32 @@ export function parseHoursMinutes(raw: unknown): number | null {
   return null;
 }
 
-/** Formats integer minutes as HHHHH:MM (input display, like 13472:11) */
-export function formatMeterHM(totalMin: number | null): string {
+/** Formats integer minutes as HHHHH:MM (input display, like 13472:11 or 13 472:11) */
+export function formatMeterHM(totalMin: number | null, groupHours = false): string {
   if (totalMin === null || !Number.isFinite(totalMin)) return '';
   const sign = totalMin < 0 ? '-' : '';
   const abs = Math.round(Math.abs(totalMin));
   const h = Math.floor(abs / 60);
   const m = abs % 60;
-  return `${sign}${h}:${m < 10 ? `0${m}` : m}`;
+  const hStr = groupHours ? groupIntegerDigits(String(h)) : String(h);
+  return `${sign}${hStr}:${m < 10 ? `0${m}` : m}`;
 }
 
-/** Formats integer minutes as H:MM:00 (calculated duration display, like 8:25:00 or 724:51:00) */
-export function formatDurationHMS(totalMin: number | null): string {
+/** Formats integer minutes as H:MM:00 (calculated duration display, like 8:25:00 or 1 245:51:00) */
+export function formatDurationHMS(totalMin: number | null, groupHours = false): string {
   if (totalMin === null || !Number.isFinite(totalMin)) return '';
   const sign = totalMin < 0 ? '-' : '';
   const abs = Math.round(Math.abs(totalMin));
   const h = Math.floor(abs / 60);
   const m = abs % 60;
-  return `${sign}${h}:${m < 10 ? `0${m}` : m}:00`;
+  const hStr = groupHours ? groupIntegerDigits(String(h)) : String(h);
+  return `${sign}${hStr}:${m < 10 ? `0${m}` : m}:00`;
 }
 
 export function parseLocalizedNumber(raw: unknown): number | null {
   if (raw === null || raw === undefined) return null;
   if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
-  const cleaned = String(raw).replace(/\s+/g, '').replace(',', '.').trim();
+  const cleaned = String(raw).replace(/[\s\u00A0\u202F\u2009]+/g, '').replace(',', '.').trim();
   if (!cleaned) return null;
   const val = Number(cleaned);
   return Number.isFinite(val) ? val : null;
@@ -117,12 +125,25 @@ export function parseLocalizedNumber(raw: unknown): number | null {
 
 export function formatRuNum(val: number | null | undefined, decimals = 2, trimZero = false): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '';
-  const fixed = val.toFixed(decimals);
-  if (trimZero && decimals > 0) {
-    const trimmed = fixed.replace(/\.?0+$/, '');
-    return trimmed.replace('.', ',');
+  const safeVal = Object.is(val, -0) ? 0 : val;
+  const isNeg = safeVal < 0;
+  const fixed = Math.abs(safeVal).toFixed(decimals);
+  const [intPart, fracPart] = fixed.split('.');
+  const groupedInt = groupIntegerDigits(intPart);
+  let outFrac = fracPart ?? '';
+  if (trimZero && outFrac) {
+    outFrac = outFrac.replace(/0+$/, '');
   }
-  return fixed.replace('.', ',');
+  const sign = isNeg && (groupedInt !== '0' || outFrac.length > 0) ? '-' : '';
+  return outFrac ? `${sign}${groupedInt},${outFrac}` : `${sign}${groupedInt}`;
+}
+
+export function formatRuInt(val: number | null | undefined, signed = false): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '';
+  const rounded = Math.round(val);
+  const normalized = Object.is(rounded, -0) ? 0 : rounded;
+  const prefix = normalized < 0 ? '-' : signed && normalized > 0 ? '+' : '';
+  return `${prefix}${groupIntegerDigits(String(Math.abs(normalized)))}`;
 }
 
 export function formatRuPercent(ratio: number): string {
