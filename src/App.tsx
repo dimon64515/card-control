@@ -13,6 +13,7 @@ import {
   KeyRound,
   Layers,
   LayoutDashboard,
+  LayoutGrid,
   ListChecks,
   Lock,
   LogIn,
@@ -126,6 +127,7 @@ const SIDEBAR_HOVER_EXPAND_DELAY_MS = 1050;
 
 const EQUIPMENT_VIEW_TITLES: Record<EquipmentSubView, string> = {
   journal: 'Журнал показателей (Excel)',
+  journal_test: 'Журнал показателей (Тест)',
   moto: 'Сводная «Моточасы»',
   balance: 'Сводная «Баланс газа»',
   kso: 'Сводная «КСО»',
@@ -170,7 +172,7 @@ export default function App() {
     [headerSlotEl, registerHeaderPortal]
   );
   const [adminSubView, setAdminSubView] = useState<'activity' | 'users'>('activity');
-  const [equipmentSubView, setEquipmentSubView] = useState<EquipmentSubView>('journal');
+  const [equipmentSubView, setEquipmentSubView] = useState<EquipmentSubView>('journal_test');
   const [scheduleSubView, setScheduleSubView] = useState<ScheduleSubView>('editor');
   const [scheduleMeta, setScheduleMeta] = useState<{
     monthTitle: string;
@@ -1078,6 +1080,12 @@ export default function App() {
     icon: typeof Table2;
     count?: number;
   }[] = [
+    {
+      id: 'journal_test',
+      label: 'Журнал (Новый тест)',
+      icon: LayoutGrid,
+      count: equipmentMeta.shiftCount || undefined,
+    },
     {
       id: 'journal',
       label: 'Журнал (Excel)',

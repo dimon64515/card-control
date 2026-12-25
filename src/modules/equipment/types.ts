@@ -2,6 +2,7 @@ export type EquipmentShiftKind = '00:00 - 08:00' | 'day' | 'night';
 
 export type EquipmentSubView =
   | 'journal'
+  | 'journal_test'
   | 'moto'
   | 'kso'
   | 'balance'

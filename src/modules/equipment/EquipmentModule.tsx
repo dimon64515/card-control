@@ -33,6 +33,7 @@ import {
   persistEquipmentJournal,
 } from './storageClient';
 import { EquipmentGridView } from './components/EquipmentGridView';
+import { EquipmentJournalCardsTestView } from './components/EquipmentJournalCardsTestView';
 import { EquipmentAnalyticsView } from './components/EquipmentAnalyticsView';
 import { EquipmentSettingsView } from './components/EquipmentSettingsView';
 import { ShelfRealizationModal } from './components/ShelfRealizationModal';
@@ -58,6 +59,7 @@ export interface EquipmentModuleProps {
 }
 
 const EXCEL_SHEET_TABS: { id: EquipmentSubView; label: string; managerOnly?: boolean }[] = [
+  { id: 'journal_test', label: 'Журнал (Новый тест)' },
   { id: 'journal', label: 'Журнал показателей' },
   { id: 'moto', label: 'Моточасы' },
   { id: 'balance', label: 'Баланс газа' },
@@ -692,7 +694,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
           </div>
         )}
 
-        {activeSubView === 'journal' && handoffOpen && (
+        {(activeSubView === 'journal' || activeSubView === 'journal_test') && handoffOpen && (
           <ShiftHandoffPanel
             doc={doc}
             operatorWindow={operatorWindow}
@@ -704,6 +706,32 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
               setShelfModalOpen(true);
             }}
             onClose={() => setHandoffOpen(false)}
+          />
+        )}
+
+        {activeSubView === 'journal_test' && (
+          <EquipmentJournalCardsTestView
+            doc={doc}
+            computedRows={computedRows}
+            selectedMonth={selectedMonth}
+            availableMonths={availableMonths}
+            shelfConfigured={shelfConfigured}
+            userRole={userRole}
+            todayIso={todayIso}
+            operatorWindow={operatorWindow}
+            hasTodayEntries={hasTodayEntries}
+            handoffOpen={handoffOpen}
+            onToggleHandoff={() => setHandoffOpen((v) => !v)}
+            onSelectMonth={setSelectedMonth}
+            onUpdateEntry={handleUpdateEntry}
+            onDeleteDay={handleDeleteDay}
+            onAddNextDay={handleAddNextDay}
+            onAddToday={handleAddToday}
+            onExportExcel={handleExportExcel}
+            onOpenShelfModal={(preset) => {
+              setShelfModalPreset(preset || null);
+              setShelfModalOpen(true);
+            }}
           />
         )}
 
