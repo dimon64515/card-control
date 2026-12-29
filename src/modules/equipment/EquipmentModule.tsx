@@ -144,9 +144,15 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
       if (serverUpdatedAt || loaded.updatedAt) {
         serverUpdatedAtRef.current = serverUpdatedAt || loaded.updatedAt;
       }
-      setDoc(loaded);
-      if (loaded.entries.length > 90) {
-        const months = Array.from(new Set(loaded.entries.map((e) => getMonthKey(e.isoDate)))).sort();
+      const ensured = ensureTrailingEmptyDayIfLastFilled(loaded.entries);
+      const readyDoc = ensured.addedIsoDate
+        ? { ...loaded, entries: ensured.entries }
+        : loaded;
+      setDoc(readyDoc);
+      if (readyDoc.entries.length > 90) {
+        const months = Array.from(
+          new Set(readyDoc.entries.map((e) => getMonthKey(e.isoDate)))
+        ).sort();
         if (months.length > 0) {
           setSelectedMonth(months[months.length - 1]);
         }
@@ -473,7 +479,11 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
           ? parseEquipmentJournalJson(await file.text(), doc.settings, file.name)
           : importEquipmentFromWorkbook(await file.arrayBuffer(), doc.settings, file.name);
 
-        const { nextDoc, stats } = mergeEquipmentJournals(doc, imported, mode, file.name);
+        const { nextDoc: mergedDoc, stats } = mergeEquipmentJournals(doc, imported, mode, file.name);
+        const ensuredImport = ensureTrailingEmptyDayIfLastFilled(mergedDoc.entries);
+        const nextDoc = ensuredImport.addedIsoDate
+          ? { ...mergedDoc, entries: ensuredImport.entries }
+          : mergedDoc;
         setDoc(nextDoc);
 
         setSaveState('saving');
@@ -777,65 +787,84 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
     );
   }
 
+  const isEdgeToEdgeJournal = activeSubView === 'journal';
+  const hasTopPanels = Boolean(conflictDoc || notice || (isEdgeToEdgeJournal && handoffOpen));
+
   return (
     <div className="flex-1 flex flex-col min-h-0">
-      <div className="flex-1 p-3 sm:p-4 space-y-3">
-        {conflictDoc && (
-          <div className="bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-2 text-[#121417] dark:text-[#F3F5F7]">
-              <AlertTriangle className="w-4 h-4 text-[#9A7B00] dark:text-[#E6C800] shrink-0" />
-              <span>
-                <strong>Конфликт версий:</strong> журнал был изменён с другого компьютера. Чтобы не
-                потерять чужие правки, загрузите свежую версию с сервера.
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void reloadFromServer()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md whitespace-nowrap"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Загрузить свежую версию
-              </button>
-              {canEditAllDays && (
-                <button
-                  type="button"
-                  onClick={() => void handleForceOverwriteConflict()}
-                  className="px-3 py-1.5 text-xs font-medium text-[#DC2626] dark:text-[#FCA5A5] bg-white dark:bg-[#1B1F24] border border-[#DC2626]/40 rounded-md hover:bg-[#FEF2F2] dark:hover:bg-[#2A1519] whitespace-nowrap"
-                >
-                  Перезаписать моими
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {notice && (
+      <div
+        className={
+          isEdgeToEdgeJournal
+            ? 'flex-1 flex flex-col min-h-0'
+            : 'flex-1 p-3 sm:p-4 space-y-3'
+        }
+      >
+        {hasTopPanels && (
           <div
-            className={`border rounded-lg px-4 py-2.5 text-xs font-medium ${
-              notice.type === 'err'
-                ? 'bg-[#FEF2F2] dark:bg-[#2A1519] border-[#DC2626] dark:border-[#F87171]/60 text-[#DC2626] dark:text-[#FCA5A5]'
-                : 'bg-[#EDF7EF] dark:bg-[#16291A] border-[#2E8B3C] dark:border-[#46B958]/60 text-[#2E8B3C] dark:text-[#46B958]'
-            }`}
+            className={
+              isEdgeToEdgeJournal
+                ? 'p-3 sm:p-4 space-y-3 border-b border-[#D4DAE1] dark:border-[#3A414B] shrink-0'
+                : 'space-y-3'
+            }
           >
-            {notice.text}
-          </div>
-        )}
+            {conflictDoc && (
+              <div className="bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2 text-[#121417] dark:text-[#F3F5F7]">
+                  <AlertTriangle className="w-4 h-4 text-[#9A7B00] dark:text-[#E6C800] shrink-0" />
+                  <span>
+                    <strong>Конфликт версий:</strong> журнал был изменён с другого компьютера. Чтобы не
+                    потерять чужие правки, загрузите свежую версию с сервера.
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void reloadFromServer()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Загрузить свежую версию
+                  </button>
+                  {canEditAllDays && (
+                    <button
+                      type="button"
+                      onClick={() => void handleForceOverwriteConflict()}
+                      className="px-3 py-1.5 text-xs font-medium text-[#DC2626] dark:text-[#FCA5A5] bg-white dark:bg-[#1B1F24] border border-[#DC2626]/40 rounded-md hover:bg-[#FEF2F2] dark:hover:bg-[#2A1519] whitespace-nowrap"
+                    >
+                      Перезаписать моими
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
-        {activeSubView === 'journal' && handoffOpen && (
-          <ShiftHandoffPanel
-            doc={doc}
-            operatorWindow={operatorWindow}
-            userRole={userRole}
-            shelfConfigured={shelfConfigured}
-            onSaveShift={handleSaveHandoffShift}
-            onOpenFullShelfModal={(preset) => {
-              setShelfModalPreset(preset);
-              setShelfModalOpen(true);
-            }}
-            onClose={() => setHandoffOpen(false)}
-          />
+            {notice && (
+              <div
+                className={`border rounded-lg px-4 py-2.5 text-xs font-medium ${
+                  notice.type === 'err'
+                    ? 'bg-[#FEF2F2] dark:bg-[#2A1519] border-[#DC2626] dark:border-[#F87171]/60 text-[#DC2626] dark:text-[#FCA5A5]'
+                    : 'bg-[#EDF7EF] dark:bg-[#16291A] border-[#2E8B3C] dark:border-[#46B958]/60 text-[#2E8B3C] dark:text-[#46B958]'
+                }`}
+              >
+                {notice.text}
+              </div>
+            )}
+
+            {activeSubView === 'journal' && handoffOpen && (
+              <ShiftHandoffPanel
+                doc={doc}
+                operatorWindow={operatorWindow}
+                userRole={userRole}
+                shelfConfigured={shelfConfigured}
+                onSaveShift={handleSaveHandoffShift}
+                onOpenFullShelfModal={(preset) => {
+                  setShelfModalPreset(preset);
+                  setShelfModalOpen(true);
+                }}
+                onClose={() => setHandoffOpen(false)}
+              />
+            )}
+          </div>
         )}
 
         {activeSubView === 'journal' && (

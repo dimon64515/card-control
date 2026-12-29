@@ -515,38 +515,45 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
     [visibleRows]
   );
 
-  // Auto-scroll to today's row on initial open / month switch
+  const prevLastVisibleIsoRef = useRef<string | null>(null);
+  const lastVisibleIso =
+    visibleRows.length > 0 ? visibleRows[visibleRows.length - 1].isoDate : null;
+
+  // Auto-scroll to the very bottom on initial open, month switch, or when a new day is appended
   useEffect(() => {
     if (visibleRows.length === 0) return;
-    if (lastScrolledMonthRef.current === selectedMonth) return;
     const container = scrollContainerRef.current;
     if (!container) return;
 
-    const targetIso =
-      operatorWindow.allowPrevNight &&
-      visibleRows.some((r) => r.isoDate === operatorWindow.yesterdayIso)
-        ? operatorWindow.yesterdayIso
-        : todayIso;
+    const monthChanged = lastScrolledMonthRef.current !== selectedMonth;
+    const newDayAppended =
+      lastScrolledMonthRef.current === selectedMonth &&
+      prevLastVisibleIsoRef.current !== null &&
+      lastVisibleIso !== null &&
+      lastVisibleIso > prevLastVisibleIsoRef.current;
 
-    const rowEl =
-      container.querySelector<HTMLTableRowElement>(`tr[data-card-row-iso="${targetIso}"]`) ||
-      container.querySelector<HTMLTableRowElement>(`tr[data-card-row-iso="${todayIso}"]`);
+    prevLastVisibleIsoRef.current = lastVisibleIso;
 
-    if (rowEl) {
-      lastScrolledMonthRef.current = selectedMonth;
-      window.requestAnimationFrame(() => {
-        rowEl.scrollIntoView({ block: 'center', behavior: 'auto' });
-      });
-    } else if (selectedMonth !== 'ALL') {
-      lastScrolledMonthRef.current = selectedMonth;
-    }
-  }, [
-    operatorWindow.allowPrevNight,
-    operatorWindow.yesterdayIso,
-    selectedMonth,
-    todayIso,
-    visibleRows,
-  ]);
+    if (!monthChanged && !newDayAppended) return;
+
+    lastScrolledMonthRef.current = selectedMonth;
+    const scrollToBottom = () => {
+      const el = scrollContainerRef.current;
+      if (!el) return;
+      el.scrollTop = el.scrollHeight;
+    };
+
+    scrollToBottom();
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      scrollToBottom();
+      raf2 = window.requestAnimationFrame(scrollToBottom);
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [lastVisibleIso, selectedMonth, visibleRows.length]);
 
   const monthIdx = availableMonths.indexOf(selectedMonth);
   const handlePrevMonth = () => {
@@ -736,17 +743,8 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
     setVisibleBlocks(DEFAULT_VISIBLE_BLOCKS);
   };
 
-  const lastVisibleRightBlock = useMemo<BlockKey | null>(() => {
-    const order: BlockKey[] = ['ku', 'sku', 'elec', 'sales', 'uzg'];
-    let last: BlockKey | null = null;
-    for (const k of order) {
-      if (visibleBlocks[k]) last = k;
-    }
-    return last;
-  }, [visibleBlocks]);
-
   return (
-    <div className="space-y-2.5">
+    <div className="flex-1 flex flex-col min-h-0">
       {/* Clean Prioritized Header Toolbar */}
       <HeaderPortal>
         {/* Left: Month selector + Filters Dropdown + Live search */}
@@ -1076,7 +1074,7 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
 
       {/* Main Isolated Pastel Functional Block Cards (Full-Height Synchronized Row Track) */}
       {visibleRows.length === 0 ? (
-        <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-xl p-12 text-center space-y-3">
+        <div className="m-3 sm:m-4 bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-xl p-12 text-center space-y-3">
           <p className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
             Нет записей по текущему фильтру
           </p>
@@ -1108,17 +1106,15 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
       ) : (
         <div
           ref={scrollContainerRef}
-          className="overflow-auto max-h-[calc(100vh-124px)] min-h-[420px] pb-2 pr-1"
+          className={`flex-1 overflow-auto min-h-[420px] ${
+            selectedRow ? 'max-h-[calc(100vh-128px)]' : 'max-h-[calc(100vh-91px)]'
+          }`}
         >
           <div className="flex items-start gap-0 w-max min-w-full">
             {/* =================================================================
                 BLOCK 1: СМЕНА И ПЕРСОНАЛ (Sticky Left Card — Slimmer Personnel Columns)
                 ================================================================= */}
-            <div
-              className={`sticky left-0 z-20 shrink-0 ${
-                lastVisibleRightBlock === null ? 'rounded-xl' : 'rounded-l-xl'
-              } border border-[#CBD5E1] dark:border-[#3A414B] bg-white dark:bg-[#181C21] overflow-clip shadow-[6px_0_16px_-10px_rgba(15,23,42,0.18)] dark:shadow-[6px_0_18px_-8px_rgba(0,0,0,0.6)]`}
-            >
+            <div className="sticky left-0 z-20 shrink-0 border-r border-b border-[#CBD5E1] dark:border-[#3A414B] bg-white dark:bg-[#181C21] overflow-clip shadow-[6px_0_16px_-10px_rgba(15,23,42,0.18)] dark:shadow-[6px_0_18px_-8px_rgba(0,0,0,0.6)]">
               <table className="border-collapse table-fixed w-[304px]">
                 <colgroup>
                   <col className="w-[116px]" />
@@ -1305,11 +1301,7 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                 BLOCK 2: ПОКАЗАНИЯ КУ (ч) — Soft Sky Blue Pastel Card
                 ================================================================= */}
             {visibleBlocks.ku && (
-              <div
-                className={`shrink-0 ${
-                  lastVisibleRightBlock === 'ku' ? 'rounded-r-xl' : ''
-                } border-y border-r border-[#BFDBFE] dark:border-[#1E3A5F] bg-[#F8FBFF] dark:bg-[#141D26] overflow-clip`}
-              >
+              <div className="shrink-0 border-b border-r border-[#BFDBFE] dark:border-[#1E3A5F] bg-[#F8FBFF] dark:bg-[#141D26] overflow-clip">
                 <table className="border-collapse table-fixed w-[252px]">
                   <colgroup>
                     <col className="w-[84px]" />
@@ -1454,11 +1446,7 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                 BLOCK 3: НАРАБОТКА СКУ (ч) — Warm Sand / Amber Pastel Card
                 ================================================================= */}
             {visibleBlocks.sku && (
-              <div
-                className={`shrink-0 ${
-                  lastVisibleRightBlock === 'sku' ? 'rounded-r-xl' : ''
-                } border-y border-r border-[#FDE68A] dark:border-[#4D3D19] bg-[#FFFDF5] dark:bg-[#1F1C14] overflow-clip`}
-              >
+              <div className="shrink-0 border-b border-r border-[#FDE68A] dark:border-[#4D3D19] bg-[#FFFDF5] dark:bg-[#1F1C14] overflow-clip">
                 <table className="border-collapse table-fixed w-[290px]">
                   <colgroup>
                     <col className="w-[66px]" />
@@ -1585,11 +1573,7 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                 BLOCK 4: ЭЛЕКТРОЭНЕРГИЯ (кВт·ч) — Soft Mint / Green Pastel Card
                 ================================================================= */}
             {visibleBlocks.elec && (
-              <div
-                className={`shrink-0 ${
-                  lastVisibleRightBlock === 'elec' ? 'rounded-r-xl' : ''
-                } border-y border-r border-[#BBF7D0] dark:border-[#1E462C] bg-[#F5FCF7] dark:bg-[#131F18] overflow-clip`}
-              >
+              <div className="shrink-0 border-b border-r border-[#BBF7D0] dark:border-[#1E462C] bg-[#F5FCF7] dark:bg-[#131F18] overflow-clip">
                 <table className="border-collapse table-fixed w-[262px]">
                   <colgroup>
                     <col className="w-[86px]" />
@@ -1719,11 +1703,7 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                 BLOCK 5: РЕАЛИЗАЦИЯ И СБЫТ (м³) — Soft Lavender / Violet Card
                 ================================================================= */}
             {visibleBlocks.sales && (
-              <div
-                className={`shrink-0 ${
-                  lastVisibleRightBlock === 'sales' ? 'rounded-r-xl' : ''
-                } border-y border-r border-[#DDD6FE] dark:border-[#3B2E5E] bg-[#FAF7FF] dark:bg-[#1B1726] overflow-clip`}
-              >
+              <div className="shrink-0 border-b border-r border-[#DDD6FE] dark:border-[#3B2E5E] bg-[#FAF7FF] dark:bg-[#1B1726] overflow-clip">
                 <table className="border-collapse table-fixed w-[456px]">
                   <colgroup>
                     <col className="w-[66px]" />
@@ -1963,11 +1943,7 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
                 BLOCK 6: УЗГ И ЭФФЕКТИВНОСТЬ — Soft Cyan / Teal Pastel Card
                 ================================================================= */}
             {visibleBlocks.uzg && (
-              <div
-                className={`shrink-0 ${
-                  lastVisibleRightBlock === 'uzg' ? 'rounded-r-xl' : ''
-                } border-y border-r border-[#A5F3FC] dark:border-[#1B4954] bg-[#F4FCFC] dark:bg-[#122024] overflow-clip`}
-              >
+              <div className="shrink-0 border-b border-r border-[#A5F3FC] dark:border-[#1B4954] bg-[#F4FCFC] dark:bg-[#122024] overflow-clip">
                 <table className="border-collapse table-fixed w-[420px]">
                   <colgroup>
                     <col className="w-[94px]" />
@@ -2169,7 +2145,7 @@ export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestVi
 
       {/* Selected Row Formula Inspector Bar */}
       {selectedRow && (
-        <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="shrink-0 bg-white dark:bg-[#1B1F24] border-t border-[#D4DAE1] dark:border-[#3A414B] px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[#5B6470] dark:text-[#A7B0BA]">
             <span className="font-bold text-[#020617] dark:text-[#F8FAFC]">
               {selectedRow.rowType === 'daily'

@@ -668,8 +668,8 @@ export function fillMissingDaysUpTo(
 }
 
 /**
- * If the chronologically latest existing day in `entries` has at least one filled
- * shift (and was among `modifiedIsoDates` when specified), automatically appends
+ * If all shifts on the chronologically latest existing day in `entries` are filled
+ * (at least day + night, and every shift on that date has data), automatically appends
  * the next empty calendar day so the journal always has a ready next day.
  */
 export function ensureTrailingEmptyDayIfLastFilled(
@@ -690,8 +690,16 @@ export function ensureTrailingEmptyDayIfLastFilled(
     return { entries, addedIsoDate: null };
   }
 
-  const lastDayHasData = entries.some((e) => e.isoDate === maxIso && hasShiftEntryData(e));
-  if (!lastDayHasData) {
+  const lastDayEntries = entries.filter((e) => e.isoDate === maxIso);
+  const hasFilledDay = lastDayEntries.some((e) => e.shiftKind === 'day' && hasShiftEntryData(e));
+  const hasFilledNight = lastDayEntries.some((e) => e.shiftKind === 'night' && hasShiftEntryData(e));
+  const allLastDayFilled =
+    lastDayEntries.length > 0 &&
+    hasFilledDay &&
+    hasFilledNight &&
+    lastDayEntries.every((e) => hasShiftEntryData(e));
+
+  if (!allLastDayFilled) {
     return { entries, addedIsoDate: null };
   }
 

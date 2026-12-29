@@ -592,6 +592,138 @@ function backupStationDataBeforeUpdate() {
   return backupRoot;
 }
 
+function hasShiftEntryDataCli(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  return (
+    (typeof entry.machinist === 'string' && entry.machinist.trim().length > 0) ||
+    (typeof entry.filler === 'string' && entry.filler.trim().length > 0) ||
+    (entry.ku1ReadingMin !== null && entry.ku1ReadingMin !== undefined) ||
+    (entry.ku2ReadingMin !== null && entry.ku2ReadingMin !== undefined) ||
+    (entry.ku3ReadingMin !== null && entry.ku3ReadingMin !== undefined) ||
+    (entry.elecReading !== null && entry.elecReading !== undefined) ||
+    (entry.vehiclesCount !== null && entry.vehiclesCount !== undefined) ||
+    (entry.soldCashM3 !== null && entry.soldCashM3 !== undefined) ||
+    (entry.soldBankM3 !== null && entry.soldBankM3 !== undefined) ||
+    (entry.soldFuelCardM3 !== null && entry.soldFuelCardM3 !== undefined) ||
+    (entry.soldStatementM3 !== null && entry.soldStatementM3 !== undefined) ||
+    (entry.uzgDirectM3 !== null && entry.uzgDirectM3 !== undefined)
+  );
+}
+
+function addDaysIsoCli(isoDate, deltaDays) {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+function mergeEquipmentJournalFromUpdate(sourceRoot, targetRoot) {
+  const remotePath = path.join(sourceRoot, 'data', 'equipment-journal.json');
+  if (!fs.existsSync(remotePath)) return null;
+
+  const localDataDir = path.join(targetRoot, 'data');
+  const localPath = path.join(localDataDir, 'equipment-journal.json');
+  fs.mkdirSync(localDataDir, { recursive: true });
+
+  if (!fs.existsSync(localPath)) {
+    fs.copyFileSync(remotePath, localPath);
+    return { mode: 'copied', added: 0, filled: 0 };
+  }
+
+  let remoteDoc;
+  let localDoc;
+  try {
+    remoteDoc = JSON.parse(fs.readFileSync(remotePath, 'utf8'));
+    localDoc = JSON.parse(fs.readFileSync(localPath, 'utf8'));
+  } catch {
+    return null;
+  }
+
+  if (!Array.isArray(remoteDoc?.entries) || !Array.isArray(localDoc?.entries)) {
+    return null;
+  }
+
+  const shiftOrder = { '00:00 - 08:00': 0, day: 1, night: 2 };
+  const byKey = new Map();
+  for (const e of localDoc.entries) {
+    if (e && typeof e.isoDate === 'string' && typeof e.shiftKind === 'string') {
+      byKey.set(`${e.isoDate}__${e.shiftKind}`, e);
+    }
+  }
+
+  let added = 0;
+  let filled = 0;
+  for (const r of remoteDoc.entries) {
+    if (!r || typeof r.isoDate !== 'string' || typeof r.shiftKind !== 'string') continue;
+    if (!hasShiftEntryDataCli(r)) continue;
+    const key = `${r.isoDate}__${r.shiftKind}`;
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, r);
+      added += 1;
+    } else if (!hasShiftEntryDataCli(existing)) {
+      byKey.set(key, r);
+      filled += 1;
+    }
+  }
+
+  if (added === 0 && filled === 0) {
+    return { mode: 'unchanged', added: 0, filled: 0 };
+  }
+
+  const mergedEntries = Array.from(byKey.values()).sort((a, b) => {
+    if (a.isoDate !== b.isoDate) return a.isoDate.localeCompare(b.isoDate);
+    return (shiftOrder[a.shiftKind] ?? 9) - (shiftOrder[b.shiftKind] ?? 9);
+  });
+
+  // Ensure a trailing empty next day is prepared if all shifts on the latest day are filled
+  const maxIso = mergedEntries.length > 0 ? mergedEntries[mergedEntries.length - 1].isoDate : '';
+  if (maxIso) {
+    const lastDay = mergedEntries.filter((e) => e.isoDate === maxIso);
+    const hasDay = lastDay.some((e) => e.shiftKind === 'day' && hasShiftEntryDataCli(e));
+    const hasNight = lastDay.some((e) => e.shiftKind === 'night' && hasShiftEntryDataCli(e));
+    if (lastDay.length > 0 && hasDay && hasNight && lastDay.every(hasShiftEntryDataCli)) {
+      const nextIso = addDaysIsoCli(maxIso, 1);
+      if (!mergedEntries.some((e) => e.isoDate === nextIso)) {
+        const kinds = nextIso.endsWith('-01') ? ['00:00 - 08:00', 'day', 'night'] : ['day', 'night'];
+        for (const k of kinds) {
+          mergedEntries.push({
+            id: `${nextIso}_${k === '00:00 - 08:00' ? '00-08' : k}`,
+            isoDate: nextIso,
+            shiftKind: k,
+            machinist: '',
+            filler: '',
+            ku1ReadingMin: null,
+            ku2ReadingMin: null,
+            ku3ReadingMin: null,
+            elecReading: null,
+            vehiclesCount: null,
+            soldCashM3: null,
+            soldBankM3: null,
+            soldFuelCardM3: null,
+            soldStatementM3: null,
+            uzgDirectM3: null,
+            realizationSource: 'manual',
+          });
+        }
+      }
+    }
+  }
+
+  const nextDoc = {
+    ...localDoc,
+    entries: mergedEntries,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const tmpPath = `${localPath}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(nextDoc), 'utf8');
+  fs.renameSync(tmpPath, localPath);
+  return { mode: 'merged', added, filled };
+}
+
 function hasTarBinary() {
   const probe = spawnSync('tar', ['--version'], {
     encoding: 'utf8',
@@ -748,6 +880,16 @@ async function performGithubUpdate({ restartAfter = false } = {}) {
       skipTopLevel: PRESERVED_TOP_LEVEL_ENTRIES,
       confineRoot: ROOT_DIR,
     });
+
+    const mergeRes = mergeEquipmentJournalFromUpdate(sourceRoot, ROOT_DIR);
+    if (mergeRes?.mode === 'copied') {
+      appendLog('OK', 'Журнал показателей скопирован из обновления (data/equipment-journal.json).');
+    } else if (mergeRes?.mode === 'merged') {
+      appendLog(
+        'OK',
+        `Журнал показателей дополнен из обновления: новых смен ${mergeRes.added}, заполнено пустых ${mergeRes.filled} (локальные данные сохранены).`
+      );
+    }
 
     const versionRecord = {
       repo: cfg.repo,

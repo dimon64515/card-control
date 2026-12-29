@@ -20,6 +20,7 @@ import {
   createAuthMiddleware,
   getClientIp,
 } from './authRouter.ts';
+import { applyPendingJournalMigrations } from './journalMigrations.ts';
 import {
   computeDensityMetrics,
   computeShiftDensityRows,
@@ -243,6 +244,42 @@ function fillMissingDaysBeforeServer(entries: RawShiftEntry[], targetIso: string
   }
 }
 
+function ensureTrailingEmptyDayIfLastFilledServer(entries: RawShiftEntry[]): {
+  entries: RawShiftEntry[];
+  addedIsoDate: string | null;
+} {
+  if (entries.length === 0) return { entries, addedIsoDate: null };
+  const maxIso = getMaxIsoDateServer(entries);
+  if (!maxIso) return { entries, addedIsoDate: null };
+
+  const lastDayEntries = entries.filter((e) => e.isoDate === maxIso);
+  const hasFilledDay = lastDayEntries.some(
+    (e) => e.shiftKind === 'day' && hasShiftEntryDataServer(e)
+  );
+  const hasFilledNight = lastDayEntries.some(
+    (e) => e.shiftKind === 'night' && hasShiftEntryDataServer(e)
+  );
+  const allLastDayFilled =
+    lastDayEntries.length > 0 &&
+    hasFilledDay &&
+    hasFilledNight &&
+    lastDayEntries.every((e) => hasShiftEntryDataServer(e));
+
+  if (!allLastDayFilled) {
+    return { entries, addedIsoDate: null };
+  }
+
+  const nextEmptyIso = addDaysIsoServer(maxIso, 1);
+  if (entries.some((e) => e.isoDate === nextEmptyIso)) {
+    return { entries, addedIsoDate: null };
+  }
+
+  return {
+    entries: sortRawEntriesServer([...entries, ...createEmptyDayShiftsServer(nextEmptyIso)]),
+    addedIsoDate: nextEmptyIso,
+  };
+}
+
 function getExternalBackupDir(): string | null {
   const raw = (process.env.EXTERNAL_BACKUP_DIR || '').trim();
   if (!raw) return null;
@@ -417,7 +454,9 @@ function validateOperatorJournalMutation(
         newEntry.isoDate > prevMaxIso &&
         newEntry.isoDate <= win.todayIso;
       const isAutoTrailingTomorrow =
-        isEmptyPlaceholder && newEntry.isoDate === win.tomorrowIso;
+        isEmptyPlaceholder &&
+        (newEntry.isoDate === win.tomorrowIso ||
+          (prevMaxIso !== '' && newEntry.isoDate === addDaysIsoServer(prevMaxIso, 1)));
       if (!isGapFillUpToToday && !isAutoTrailingTomorrow) {
         return `Оператор может добавлять или редактировать только смены за ${formatOperatorWindowRu(win)}.`;
       }
@@ -1004,7 +1043,42 @@ export function createEquipmentRouter(
         return;
       }
       const raw = fs.readFileSync(journalFilePath, 'utf-8');
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      let parsed = JSON.parse(raw) as Record<string, unknown>;
+      let mutated = false;
+      if (Array.isArray(parsed.entries) && parsed.entries.length > 0) {
+        const migrated = applyPendingJournalMigrations<RawShiftEntry>(
+          parsed,
+          hasShiftEntryDataServer,
+          sortRawEntriesServer
+        );
+        if (migrated.changed) {
+          if (migrated.mergedCount > 0) {
+            const backupCfg = extractBackupConfig(parsed);
+            createBackupFromDiskFile(journalFilePath, backupsDir, 'pre-import', backupCfg.maxBackups);
+          }
+          parsed = migrated.doc;
+          mutated = true;
+        }
+        const ensured = ensureTrailingEmptyDayIfLastFilledServer(
+          parsed.entries as RawShiftEntry[]
+        );
+        if (ensured.addedIsoDate) {
+          parsed = {
+            ...parsed,
+            entries: ensured.entries,
+            updatedAt: new Date().toISOString(),
+          };
+          mutated = true;
+        }
+        if (mutated) {
+          const serialized = JSON.stringify(parsed);
+          if (Buffer.byteLength(serialized, 'utf-8') <= MAX_JOURNAL_JSON_BYTES) {
+            const tmpPath = `${journalFilePath}.tmp`;
+            fs.writeFileSync(tmpPath, serialized, 'utf-8');
+            fs.renameSync(tmpPath, journalFilePath);
+          }
+        }
+      }
       const safeData = prepareJournalDocForActor(parsed, actor.role);
       res.status(200).json({
         exists: true,
@@ -1143,16 +1217,9 @@ export function createEquipmentRouter(
         }
       }
 
-      // Auto-append an empty next day when the chronologically latest existing day is filled
-      const maxIsoAfterUpsert = getMaxIsoDateServer(nextEntries);
-      if (isoDate === maxIsoAfterUpsert && hasShiftEntryDataServer(cleanEntry)) {
-        const nextEmptyIso = addDaysIsoServer(isoDate, 1);
-        if (!nextEntries.some((e) => e.isoDate === nextEmptyIso)) {
-          nextEntries.push(...createEmptyDayShiftsServer(nextEmptyIso));
-        }
-      }
-
-      const sortedNextEntries = sortRawEntriesServer(nextEntries);
+      // Auto-append an empty next day when all shifts on the chronologically latest day are filled
+      const ensuredNext = ensureTrailingEmptyDayIfLastFilledServer(nextEntries);
+      const sortedNextEntries = sortRawEntriesServer(ensuredNext.entries);
 
       // Auto-register a newly typed surname ONLY if it actually changed on this shift
       // and is NOT in the dismissed archive (so editing old shifts never resurrects fired staff).

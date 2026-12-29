@@ -1184,9 +1184,7 @@ export default function App() {
       >
         <button
           type="button"
-          onClick={() =>
-            canAccessCards ? handleNavClick('overview') : handleEquipmentNavClick('journal')
-          }
+          onClick={() => handleEquipmentNavClick('journal')}
           title="АГНКС «Лимон»"
           className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0"
         >
@@ -2506,9 +2504,8 @@ export default function App() {
             setCurrentUser(user);
             setNeedsBootstrap(false);
             setLoginModalOpen(false);
-            if (user.role === 'admin' || user.role === 'manager') {
-              setActiveModule('digest');
-            }
+            setActiveModule('equipment');
+            setEquipmentSubView('journal');
           }}
         />
       )}
