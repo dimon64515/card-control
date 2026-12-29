@@ -31,6 +31,7 @@ import {
   parseShelfShiftBundles,
   summarizeShelfBundleDiagnostics,
 } from '../shelfRealization';
+import { getOperatorEditRangeClient } from '../storageClient';
 import { UserRole } from '../../../lib/authClient';
 import { PersonnelCombobox } from './PersonnelCombobox';
 
@@ -101,17 +102,20 @@ export const ShiftHandoffPanel: React.FC<ShiftHandoffPanelProps> = ({
   const [shelfMsg, setShelfMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
+  const operatorRange = useMemo(
+    () => getOperatorEditRangeClient(operatorWindow),
+    [operatorWindow]
+  );
+
   const presetOptions = useMemo<ShiftPresetOption[]>(() => {
     const opts: ShiftPresetOption[] = [];
-    if (operatorWindow.allowPrevNight || canEditAllDays) {
-      opts.push({
-        id: `${operatorWindow.yesterdayIso}_night`,
-        isoDate: operatorWindow.yesterdayIso,
-        shiftKind: 'night',
-        label: `Ночь ${isoToRuDate(operatorWindow.yesterdayIso)}`,
-        sublabel: '20:00 – 08:00',
-      });
-    }
+    opts.push({
+      id: `${operatorWindow.yesterdayIso}_night`,
+      isoDate: operatorWindow.yesterdayIso,
+      shiftKind: 'night',
+      label: `Ночь ${isoToRuDate(operatorWindow.yesterdayIso)}`,
+      sublabel: '20:00 – 08:00',
+    });
     if (operatorWindow.todayIso.endsWith('-01')) {
       opts.push({
         id: `${operatorWindow.todayIso}_00-08`,
@@ -486,27 +490,27 @@ export const ShiftHandoffPanel: React.FC<ShiftHandoffPanelProps> = ({
             })}
           </div>
 
-          {canEditAllDays && (
-            <div className="flex items-center gap-2">
-              <input
-                type="date"
-                aria-label="Произвольная дата смены"
-                value={isoDate}
-                onChange={(e) => setIsoDate(e.target.value)}
-                className="px-2.5 py-1.5 text-xs font-mono bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md"
-              />
-              <select
-                aria-label="Тип смены"
-                value={shiftKind}
-                onChange={(e) => setShiftKind(e.target.value as EquipmentShiftKind)}
-                className="px-2.5 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md"
-              >
-                <option value="day">день</option>
-                <option value="night">ночь</option>
-                <option value="00:00 - 08:00">00:00 - 08:00</option>
-              </select>
-            </div>
-          )}
+          <div className="flex items-center gap-2">
+            <input
+              type="date"
+              aria-label="Дата смены"
+              value={isoDate}
+              min={canEditAllDays ? undefined : operatorRange.minIso}
+              max={canEditAllDays ? undefined : operatorRange.maxIso}
+              onChange={(e) => setIsoDate(e.target.value)}
+              className="px-2.5 py-1.5 text-xs font-mono bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md"
+            />
+            <select
+              aria-label="Тип смены"
+              value={shiftKind}
+              onChange={(e) => setShiftKind(e.target.value as EquipmentShiftKind)}
+              className="px-2.5 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md"
+            >
+              <option value="day">день</option>
+              <option value="night">ночь</option>
+              <option value="00:00 - 08:00">00:00 - 08:00</option>
+            </select>
+          </div>
         </div>
 
         {/* Personnel + Meters Grid */}

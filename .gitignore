@@ -7,6 +7,7 @@ coverage/
 .env*
 !.env.example
 .limon-version.json
+.limon-cli.lock
 data/users.json
 data/activity-log.jsonl
 data/pre-update-backup_*/

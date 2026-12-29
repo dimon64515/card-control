@@ -290,6 +290,9 @@ export interface OperatorEditWindow {
   todayIso: string;
   yesterdayIso: string;
   tomorrowIso: string;
+  minEditableIso?: string;
+  maxEditableIso?: string;
+  windowDays?: number;
   allowPrevNight: boolean;
   prevNightUntilHour: number;
   serverHour: number;

@@ -107,7 +107,7 @@ export function RulesWhitelistView({
               <span className="font-mono text-[#121417] dark:text-[#F3F5F7]">08:00</span> —{' '}
               <span className="font-mono text-[#121417] dark:text-[#F3F5F7]">19:59:59</span> считается дневной сменой, а с{' '}
               <span className="font-mono text-[#121417] dark:text-[#F3F5F7]">20:00</span> до{' '}
-              <span className="font-mono text-[#121417] dark:text-[#F3F5F7]">07:59:59</span> следующего дня — ночной. Строки вида «00:00 - 08:00» в XLSM всегда имеют приоритет.
+              <span className="font-mono text-[#121417] dark:text-[#F3F5F7]">07:59:59</span> следующего дня — ночной. Строки вида «00:00 - 08:00» в «Журнале показателей» всегда имеют приоритет.
             </p>
           </div>
 

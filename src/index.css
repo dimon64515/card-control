@@ -88,6 +88,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+.journal-arial-cyr,
+.journal-arial-cyr input,
+.journal-arial-cyr button,
+.journal-arial-cyr select {
+  font-family: "Arial Cyr", Arial, "Helvetica Neue", Helvetica, sans-serif;
+}
+
 /* Subtle custom scrollbars for dense data tables */
 ::-webkit-scrollbar {
   width: 8px;

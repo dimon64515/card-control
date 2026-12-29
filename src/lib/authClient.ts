@@ -50,7 +50,7 @@ export const ROLE_LABELS_RU: Record<UserRole, string> = {
 export const ROLE_DESCRIPTIONS_RU: Record<UserRole, string> = {
   admin: 'Полный доступ: управление пользователями и ролями, контроль карт, все дни журнала, бэкапы, журнал действий',
   manager: 'Контроль карт, редактирование всех дней в журнале показателей, импорт Excel, бэкапы, журнал действий',
-  operator: 'Активен по умолчанию без входа: редактирование сегодняшних смен и вчерашней ночной смены до 10:00 (без доступа к разделу «Карты»)',
+  operator: 'Активен по умолчанию без входа: редактирование смен в журнале показателей в пределах ±3 дней от текущей даты (без доступа к разделу «Карты»)',
 };
 
 // Keep session Bearer token strictly in JS memory; server also sets HttpOnly cookie for F5 persistence

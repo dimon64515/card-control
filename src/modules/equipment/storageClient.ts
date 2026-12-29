@@ -22,6 +22,16 @@ import { authFetch } from '../../lib/authClient';
 
 const LOCAL_STORAGE_KEY = 'limon_equipment_journal_v1';
 
+const OPERATOR_EDIT_WINDOW_DAYS = 3;
+
+function shiftIsoDateDays(isoDate: string, deltaDays: number): string {
+  const parts = isoDate.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return isoDate;
+  const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + deltaDays));
+  const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+}
+
 export function buildLocalOperatorWindow(now = new Date()): OperatorEditWindow {
   const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
   const fmt = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -29,25 +39,43 @@ export function buildLocalOperatorWindow(now = new Date()): OperatorEditWindow {
   yest.setDate(yest.getDate() - 1);
   const tom = new Date(now);
   tom.setDate(tom.getDate() + 1);
+  const minDate = new Date(now);
+  minDate.setDate(minDate.getDate() - OPERATOR_EDIT_WINDOW_DAYS);
+  const maxDate = new Date(now);
+  maxDate.setDate(maxDate.getDate() + OPERATOR_EDIT_WINDOW_DAYS);
   const serverHour = now.getHours();
   return {
     todayIso: fmt(now),
     yesterdayIso: fmt(yest),
     tomorrowIso: fmt(tom),
+    minEditableIso: fmt(minDate),
+    maxEditableIso: fmt(maxDate),
+    windowDays: OPERATOR_EDIT_WINDOW_DAYS,
     allowPrevNight: serverHour < 10,
     prevNightUntilHour: 10,
     serverHour,
   };
 }
 
+export function getOperatorEditRangeClient(win: OperatorEditWindow): {
+  minIso: string;
+  maxIso: string;
+  windowDays: number;
+} {
+  const windowDays = win.windowDays ?? OPERATOR_EDIT_WINDOW_DAYS;
+  const minIso = win.minEditableIso || shiftIsoDateDays(win.todayIso, -windowDays);
+  const maxIso = win.maxEditableIso || shiftIsoDateDays(win.todayIso, windowDays);
+  return { minIso, maxIso, windowDays };
+}
+
 export function isShiftEditableByOperatorClient(
   isoDate: string,
-  shiftKind: string,
+  _shiftKind: string,
   win: OperatorEditWindow
 ): boolean {
-  if (isoDate === win.todayIso) return true;
-  if (win.allowPrevNight && isoDate === win.yesterdayIso && shiftKind === 'night') return true;
-  return false;
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return false;
+  const { minIso, maxIso } = getOperatorEditRangeClient(win);
+  return isoDate >= minIso && isoDate <= maxIso;
 }
 
 export function mergeWithEquipmentDefaults(

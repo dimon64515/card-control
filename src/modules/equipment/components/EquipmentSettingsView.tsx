@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ArrowRightLeft,
   Archive,
   Download,
   History,
@@ -37,7 +36,6 @@ interface EquipmentSettingsViewProps {
   onRestoreBackupDoc: (restored: EquipmentJournalDocument, fileName: string) => void;
   onImportExcelFile: (file: File, mode: EquipmentImportMode) => void;
   onClearAllEntries: () => void;
-  onSyncShiftsToAuditTimesheet?: () => void;
 }
 
 const BUCKET_META: { key: PaymentBucketKey; label: string; hint: string }[] = [
@@ -81,7 +79,6 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
   onRestoreBackupDoc,
   onImportExcelFile,
   onClearAllEntries,
-  onSyncShiftsToAuditTimesheet,
 }) => {
   const { settings } = doc;
   const canManage = userRole === 'admin' || userRole === 'manager';
@@ -997,17 +994,6 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
             <Upload className="w-3.5 h-3.5" />
             Импорт JSON / Excel / CSV
           </button>
-
-          {onSyncShiftsToAuditTimesheet && (
-            <button
-              type="button"
-              onClick={onSyncShiftsToAuditTimesheet}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#2E8B3C] dark:text-[#46B958] bg-[#EDF7EF] dark:bg-[#16291A] border border-[#2E8B3C]/40 dark:border-[#46B958]/40 rounded-md hover:bg-[#2E8B3C] hover:text-white dark:hover:bg-[#2E8B3C] dark:hover:text-white transition-colors whitespace-nowrap"
-            >
-              <ArrowRightLeft className="w-3.5 h-3.5" />
-              Передать смены в табель карт
-            </button>
-          )}
 
           {!confirmClear ? (
             <button

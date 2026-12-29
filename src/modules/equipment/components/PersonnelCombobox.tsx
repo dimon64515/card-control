@@ -271,8 +271,8 @@ export const PersonnelCombobox: React.FC<PersonnelComboboxProps> = ({
     return (
       <div
         className={`h-full w-full px-1.5 flex items-center justify-start ${
-          variant === 'excel' ? 'text-[11px]' : 'text-[12px]'
-        } leading-none font-sans ${
+          variant === 'excel' ? 'text-[11px] font-sans' : 'text-[12px] italic font-normal'
+        } leading-none ${
           value
             ? 'text-[#1E293B] dark:text-[#E2E8F0]'
             : 'text-[#94A3B8] dark:text-[#64748B]'
@@ -291,7 +291,7 @@ export const PersonnelCombobox: React.FC<PersonnelComboboxProps> = ({
       ? 'w-full pl-3 pr-7 py-2 text-xs bg-[#FDF8D6]/60 dark:bg-[#2E2B14]/70 text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md outline-none focus:border-[#E6C800]'
       : variant === 'excel'
         ? 'w-full h-[30px] pl-1.5 pr-5 text-[11px] leading-none bg-transparent outline-none focus:bg-[#F7E87A] dark:focus:bg-[#464018] focus:ring-2 focus:ring-inset focus:ring-[#E6C800] text-[#121417] dark:text-[#F3F5F7] placeholder:text-[#7A8491] dark:placeholder:text-[#7B8591]'
-        : `w-full h-full pl-1.5 pr-5 text-[12px] leading-none bg-transparent outline-none transition-colors rounded-[3px] hover:bg-black/[0.03] dark:hover:bg-white/[0.04] focus:bg-white dark:focus:bg-[#121417] focus:ring-2 focus:ring-inset ${focusRingClass} placeholder:text-[#94A3B8] dark:placeholder:text-[#556070] text-left font-sans text-[#0F172A] dark:text-[#F3F5F7]`;
+        : `w-full h-full pl-1.5 pr-5 text-[12px] leading-none italic font-normal bg-transparent outline-none transition-colors rounded-[3px] hover:bg-black/[0.03] dark:hover:bg-white/[0.04] focus:bg-white dark:focus:bg-[#121417] focus:ring-2 focus:ring-inset ${focusRingClass} placeholder:text-[#94A3B8] dark:placeholder:text-[#556070] text-left text-[#0F172A] dark:text-[#F3F5F7]`;
 
   return (
     <div

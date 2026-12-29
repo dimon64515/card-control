@@ -30,6 +30,7 @@ import {
 } from './excelAdapter';
 import {
   buildLocalOperatorWindow,
+  getOperatorEditRangeClient,
   isShiftEditableByOperatorClient,
   loadEquipmentJournal,
   patchEquipmentShift,
@@ -53,7 +54,6 @@ export interface EquipmentModuleProps {
   shelfConfigured: boolean;
   userRole: UserRole;
   onEntriesSync?: (entries: EquipmentShiftEntry[]) => void;
-  onExportShiftsToAuditTimesheet?: (entries: EquipmentShiftEntry[]) => void;
   onMetaChange?: (meta: {
     shiftCount: number;
     elecMultiplier: number;
@@ -77,7 +77,6 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
   shelfConfigured,
   userRole,
   onEntriesSync,
-  onExportShiftsToAuditTimesheet,
   onMetaChange,
 }) => {
   const [doc, setDoc] = useState<EquipmentJournalDocument | null>(null);
@@ -339,11 +338,10 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
       const target = doc.entries.find((e) => e.id === entryId);
       if (!target) return;
       if (!canEditAllDays && !isShiftEditableByOperatorClient(target.isoDate, target.shiftKind, operatorWindow)) {
+        const range = getOperatorEditRangeClient(operatorWindow);
         showNotice(
           'err',
-          operatorWindow.allowPrevNight
-            ? `Оператор может редактировать только ${isoToRuDate(todayIso)} и вчерашнюю ночь (${isoToRuDate(operatorWindow.yesterdayIso)}) до ${operatorWindow.prevNightUntilHour}:00.`
-            : `Оператор может редактировать только сегодняшний день (${isoToRuDate(todayIso)}).`
+          `Оператор может редактировать смены только с ${isoToRuDate(range.minIso)} по ${isoToRuDate(range.maxIso)} (±${range.windowDays} дня от текущей даты).`
         );
         return;
       }
@@ -617,11 +615,10 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
             isShiftEditableByOperatorClient(u.isoDate, u.shiftKind, operatorWindow)
           );
       if (allowed.length === 0) {
+        const range = getOperatorEditRangeClient(operatorWindow);
         showNotice(
           'err',
-          operatorWindow.allowPrevNight
-            ? `Оператор может применять данные Shelf только за ${isoToRuDate(todayIso)} и вчерашнюю ночь (${isoToRuDate(operatorWindow.yesterdayIso)}).`
-            : `Оператор может применять данные Shelf только за сегодняшний день (${isoToRuDate(todayIso)}).`
+          `Оператор может применять данные Shelf только за смены с ${isoToRuDate(range.minIso)} по ${isoToRuDate(range.maxIso)} (±${range.windowDays} дня).`
         );
         return;
       }
@@ -943,17 +940,6 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
             onRestoreBackupDoc={handleRestoreBackupDoc}
             onImportExcelFile={(f, mode) => void handleImportExcelFile(f, mode)}
             onClearAllEntries={handleClearAllEntries}
-            onSyncShiftsToAuditTimesheet={
-              onExportShiftsToAuditTimesheet
-                ? () => {
-                    onExportShiftsToAuditTimesheet(doc.entries);
-                    showNotice(
-                      'ok',
-                      'Фамилии из журнала показателей синхронизируются с разделом проверки карт автоматически.'
-                    );
-                  }
-                : undefined
-            }
           />
         )}
       </div>

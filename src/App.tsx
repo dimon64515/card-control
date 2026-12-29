@@ -49,10 +49,9 @@ import {
   TimesheetState,
 } from './types/audit';
 import { parseShelfCsvArrayBuffer } from './lib/csvParser';
-import { buildShiftIntervalMs, parseTimesheetFile } from './lib/xlsmParser';
+import { buildShiftIntervalMs } from './lib/xlsmParser';
 import { runAuditAnalysis } from './lib/auditEngine';
 import {
-  fetchLocalTimesheetFromServer,
   fetchShelfReportFromServer,
   fetchShelfStatus,
   resolveShelfDateRange,
@@ -118,12 +117,13 @@ const VIEW_TITLES: Record<ActiveView, string> = {
   fillers: 'Наполнители и смены',
   cards: 'Карты и повторы',
   receipts: 'Журнал чеков',
-  files: 'Файлы и табель',
+  files: 'Файлы и смены',
   rules: 'Правила и белый список',
 };
 
 const SIDEBAR_COLLAPSED_KEY = 'limon_sidebar_collapsed_v1';
 const SIDEBAR_HOVER_EXPAND_DELAY_MS = 1050;
+const ADMIN_MANAGER_IDLE_LOGOUT_MS = 5 * 60 * 1000;
 
 const EQUIPMENT_VIEW_TITLES: Record<EquipmentSubView, string> = {
   journal: 'Журнал показателей',
@@ -139,7 +139,34 @@ export default function App() {
   const { theme, isDark, setTheme, toggleTheme } = useTheme();
   const [reports, setReports] = useState<ReportDataset[]>(() => loadStoredReports());
   const [activeReportId, setActiveReportId] = useState<string | null>(() => loadActiveReportId());
-  const [timesheet, setTimesheet] = useState<TimesheetState | null>(() => loadStoredTimesheet());
+  const [timesheet, setTimesheet] = useState<TimesheetState | null>(() => {
+    const stored = loadStoredTimesheet();
+    if (!stored) return null;
+    const manualOnly = stored.shifts.filter(
+      (s) => s.source === 'manual' && !s.id.startsWith('eq_')
+    );
+    if (manualOnly.length === 0) {
+      saveStoredTimesheet(null);
+      return null;
+    }
+    if (manualOnly.length !== stored.shifts.length) {
+      const cleaned: TimesheetState = {
+        ...stored,
+        fileName: 'Ручные правки смен',
+        sheetName: 'Ручной ввод',
+        availableSheets: ['Ручной ввод'],
+        dayShiftsCount: manualOnly.filter((s) => s.shiftType === 'day').length,
+        nightShiftsCount: manualOnly.filter((s) => s.shiftType === 'night').length,
+        customShiftsCount: manualOnly.filter((s) => s.shiftType === 'custom').length,
+        dateRangeStart: manualOnly[0]?.dateStr ?? null,
+        dateRangeEnd: manualOnly[manualOnly.length - 1]?.dateStr ?? null,
+        shifts: manualOnly,
+      };
+      saveStoredTimesheet(cleaned);
+      return cleaned;
+    }
+    return stored;
+  });
   const [cardProfiles, setCardProfiles] = useState<Record<string, CardProfile>>(() =>
     loadCardProfiles()
   );
@@ -212,11 +239,9 @@ export default function App() {
   const [shelfSync, setShelfSync] = useState<ShelfSyncSettings>(() => loadShelfSyncSettings());
   const [telegramDigestEnabled, setTelegramDigestEnabled] = useState(false);
   const [isSyncingShelf, setIsSyncingShelf] = useState(false);
-  const [isSyncingTimesheet, setIsSyncingTimesheet] = useState(false);
+  const [isRefreshingEquipmentShifts, setIsRefreshingEquipmentShifts] = useState(false);
 
-  const rawXlsmBufferRef = useRef<{ buffer: ArrayBuffer; fileName: string } | null>(null);
   const quickCsvInputRef = useRef<HTMLInputElement>(null);
-  const quickXlsmInputRef = useRef<HTMLInputElement>(null);
   const syncInFlightRef = useRef(false);
   const serverCardsHydratedRef = useRef(false);
   const skipNextServerCardsSaveRef = useRef(false);
@@ -346,32 +371,133 @@ export default function App() {
     telegramDigestEnabled,
   ]);
 
-  // Automatically load Equipment Journal shifts so Cards Audit pulls surnames immediately
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
+  const refreshEquipmentEntries = useCallback(
+    async (silent = true) => {
+      setIsRefreshingEquipmentShifts(true);
       try {
         const loaded = await loadEquipmentJournal();
-        if (cancelled) return;
         setEquipmentEntries(loaded.doc.entries);
         setEquipmentMeta({
           shiftCount: loaded.doc.entries.length,
           elecMultiplier: loaded.doc.settings.elecMultiplier,
           saveState: loaded.storageMode === 'server' ? 'saved_server' : 'saved_browser',
         });
-      } catch {
-        // Non-blocking: equipment module can still retry when opened
+        if (!silent) {
+          const filledCount = loaded.doc.entries.filter((e) => e.filler.trim().length > 0).length;
+          notifySuccess(
+            `Смены из «Журнала показателей» обновлены: ${formatInt(filledCount)} смен с наполнителем.`
+          );
+        }
+      } catch (err) {
+        if (!silent) {
+          setUploadError(
+            err instanceof Error
+              ? err.message
+              : 'Не удалось обновить смены из «Журнала показателей».'
+          );
+        }
+      } finally {
+        setIsRefreshingEquipmentShifts(false);
       }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [currentUser.id]);
+    },
+    [notifySuccess]
+  );
+
+  // Automatically load Equipment Journal shifts so Cards Audit pulls surnames immediately
+  useEffect(() => {
+    void refreshEquipmentEntries(true);
+  }, [currentUser.id, refreshEquipmentEntries]);
+
+  // Refresh Equipment Journal shifts whenever entering Cards Control so latest edits are always reflected
+  useEffect(() => {
+    if (activeModule === 'audit' && canAccessCards) {
+      void refreshEquipmentEntries(true);
+    }
+  }, [activeModule, canAccessCards, refreshEquipmentEntries]);
 
   const handleLogout = useCallback(async () => {
     await logoutSession();
     resetToOperatorMode();
   }, [resetToOperatorMode]);
+
+  // Auto-logout Admin & Manager back to Operator mode after 5 minutes of inactivity
+  useEffect(() => {
+    const shouldAutoLogout =
+      !currentUser.isDefaultOperator &&
+      (currentUser.role === 'admin' || currentUser.role === 'manager');
+    if (!shouldAutoLogout) return;
+
+    let lastActivityAt = Date.now();
+    let idleTimerId: number | null = null;
+    let triggered = false;
+
+    const triggerLogoutIfIdle = () => {
+      if (triggered) return;
+      if (Date.now() - lastActivityAt >= ADMIN_MANAGER_IDLE_LOGOUT_MS) {
+        triggered = true;
+        if (idleTimerId !== null) {
+          window.clearTimeout(idleTimerId);
+          idleTimerId = null;
+        }
+        void handleLogout();
+      }
+    };
+
+    const scheduleTimer = () => {
+      if (idleTimerId !== null) {
+        window.clearTimeout(idleTimerId);
+      }
+      const remaining = Math.max(0, ADMIN_MANAGER_IDLE_LOGOUT_MS - (Date.now() - lastActivityAt));
+      idleTimerId = window.setTimeout(triggerLogoutIfIdle, remaining);
+    };
+
+    const recordUserActivity = () => {
+      if (triggered) return;
+      if (Date.now() - lastActivityAt >= ADMIN_MANAGER_IDLE_LOGOUT_MS) {
+        triggerLogoutIfIdle();
+        return;
+      }
+      lastActivityAt = Date.now();
+      scheduleTimer();
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        triggerLogoutIfIdle();
+      }
+    };
+
+    const activityEvents: (keyof WindowEventMap)[] = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'scroll',
+      'touchstart',
+      'pointerdown',
+      'click',
+      'wheel',
+    ];
+
+    scheduleTimer();
+    const checkIntervalId = window.setInterval(triggerLogoutIfIdle, 15_000);
+    for (const evt of activityEvents) {
+      window.addEventListener(evt, recordUserActivity, { passive: true });
+    }
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    return () => {
+      if (idleTimerId !== null) {
+        window.clearTimeout(idleTimerId);
+      }
+      window.clearInterval(checkIntervalId);
+      for (const evt of activityEvents) {
+        window.removeEventListener(evt, recordUserActivity);
+      }
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [currentUser.isDefaultOperator, currentUser.role, handleLogout]);
 
   const handleChangeOwnPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -418,34 +544,6 @@ export default function App() {
     await saveCardsStateToServer({ telegramDigestEnabled: enabled });
   }, []);
 
-  const handleSyncLocalTimesheet = useCallback(
-    async (silent = false) => {
-      setIsSyncingTimesheet(true);
-      if (!silent) setUploadError(null);
-      try {
-        const { buffer, fileName } = await fetchLocalTimesheetFromServer();
-        rawXlsmBufferRef.current = { buffer, fileName };
-        const parsed = parseTimesheetFile(buffer, fileName, rulesRef.current);
-        setTimesheet(parsed);
-        saveStoredTimesheet(parsed);
-        if (!silent) {
-          notifySuccess(
-            `Табель «${fileName}» обновлён с диска: ${formatInt(parsed.shifts.length)} смен.`
-          );
-        }
-      } catch (err) {
-        if (!silent) {
-          setUploadError(
-            err instanceof Error ? err.message : 'Не удалось загрузить табель с диска.'
-          );
-        }
-      } finally {
-        setIsSyncingTimesheet(false);
-      }
-    },
-    [notifySuccess]
-  );
-
   const handleSyncShelf = useCallback(
     async (options?: { silent?: boolean; switchToOverview?: boolean; rethrow?: boolean }) => {
       if (syncInFlightRef.current) return;
@@ -467,12 +565,7 @@ export default function App() {
             }
             const latestStatus = await fetchShelfStatus();
             if (latestStatus) setShelfStatus(latestStatus);
-            if (
-              currentSync.autoReloadTimesheet &&
-              (latestStatus?.timesheetExists || shelfStatusRef.current?.timesheetExists)
-            ) {
-              await handleSyncLocalTimesheet(true);
-            }
+            await refreshEquipmentEntries(true);
             if (!options?.silent) {
               notifySuccess(
                 `Обновлено из Shelf («${synced.fileName || 'отчёт'}»): ${formatInt(synced.receiptsCount ?? 0)} чеков.`
@@ -528,12 +621,7 @@ export default function App() {
 
         const latestStatus = await fetchShelfStatus();
         if (latestStatus) setShelfStatus(latestStatus);
-        if (
-          nextSyncState.autoReloadTimesheet &&
-          (latestStatus?.timesheetExists || shelfStatusRef.current?.timesheetExists)
-        ) {
-          await handleSyncLocalTimesheet(true);
-        }
+        await refreshEquipmentEntries(true);
 
         if (!options?.silent) {
           notifySuccess(
@@ -552,7 +640,7 @@ export default function App() {
         setIsSyncingShelf(false);
       }
     },
-    [applyServerCardsState, canAccessCards, handleSyncLocalTimesheet, notifySuccess]
+    [applyServerCardsState, canAccessCards, notifySuccess, refreshEquipmentEntries]
   );
 
   // Check Shelf server status + (for Manager/Admin) hydrate shared Cards state from server disk
@@ -563,9 +651,6 @@ export default function App() {
       if (!cancelled && status) {
         setShelfStatus(status);
         shelfStatusRef.current = status;
-        if (canAccessCards && status.timesheetExists && !loadStoredTimesheet()) {
-          void handleSyncLocalTimesheet(true);
-        }
       }
 
       if (!canAccessCards) {
@@ -661,7 +746,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [applyServerCardsState, canAccessCards, handleSyncLocalTimesheet, handleSyncShelf]);
+  }, [applyServerCardsState, canAccessCards, handleSyncShelf]);
 
   // Lightweight background refresh from server store so open browser tabs receive server-scheduled Shelf syncs
   useEffect(() => {
@@ -694,7 +779,7 @@ export default function App() {
     const list: ShiftRecord[] = [];
 
     for (const e of equipmentEntries) {
-      const fillerName = e.filler.trim();
+      const fillerName = e.filler.trim().replace(/\s+/g, ' ');
       if (!fillerName) continue;
       const parts = e.isoDate.split('-').map(Number);
       if (parts.length !== 3) continue;
@@ -719,7 +804,7 @@ export default function App() {
         endMs: interval.endMs,
         priority: interval.priority,
         fillerName,
-        machinistName: e.machinist.trim(),
+        machinistName: e.machinist.trim().replace(/\s+/g, ' '),
         source: 'equipment',
       });
     }
@@ -728,50 +813,49 @@ export default function App() {
     return list;
   }, [equipmentEntries, rules.dayStartTime, rules.nightStartTime]);
 
-  // Merge shifts with priority: manual > equipment (auto-synced) > xlsm
-  const effectiveTimesheet = useMemo<TimesheetState | null>(() => {
+  const manualOverrideShifts = useMemo<ShiftRecord[]>(() => {
     const baseShifts = timesheet?.shifts ?? [];
-    if (baseShifts.length === 0 && equipmentDerivedShifts.length === 0) {
+    return baseShifts.filter((s) => s.source === 'manual' && !s.id.startsWith('eq_'));
+  }, [timesheet]);
+
+  // Merge shifts with priority: manual overrides > Equipment Journal (auto-synced)
+  const effectiveTimesheet = useMemo<TimesheetState | null>(() => {
+    if (manualOverrideShifts.length === 0 && equipmentDerivedShifts.length === 0) {
       return null;
     }
 
-    const manualShifts = baseShifts.filter((s) => s.source === 'manual');
-    const xlsmShifts = baseShifts.filter((s) => s.source === 'xlsm');
-
     const slotKey = (s: ShiftRecord) => `${s.isoDate}|${s.shiftType}`;
-    const manualKeys = new Set(manualShifts.map(slotKey));
+    const manualKeys = new Set(manualOverrideShifts.map(slotKey));
     const equipmentFiltered = equipmentDerivedShifts.filter((s) => !manualKeys.has(slotKey(s)));
-    const coveredKeys = new Set([...manualKeys, ...equipmentFiltered.map(slotKey)]);
-    const xlsmFiltered = xlsmShifts.filter((s) => !coveredKeys.has(slotKey(s)));
 
-    const merged = [...manualShifts, ...equipmentFiltered, ...xlsmFiltered].sort(
+    const merged = [...manualOverrideShifts, ...equipmentFiltered].sort(
       (a, b) => a.startMs - b.startMs || b.priority - a.priority
     );
 
     if (merged.length === 0) return null;
 
     const fileName =
-      timesheet && equipmentDerivedShifts.length > 0
-        ? `${timesheet.fileName} + Журнал показателей`
+      manualOverrideShifts.length > 0 && equipmentDerivedShifts.length > 0
+        ? 'Журнал показателей + ручные правки'
         : equipmentDerivedShifts.length > 0
-          ? 'Автосинхронизация из «Журнала показателей»'
-          : timesheet?.fileName ?? 'Табель смен';
+          ? 'Журнал показателей'
+          : 'Ручные правки смен';
 
     return {
       fileName,
-      importedAt: timesheet?.importedAt ?? new Date().toISOString(),
-      sheetName: timesheet?.sheetName ?? 'Журнал показателей',
-      availableSheets: timesheet?.availableSheets ?? ['Журнал показателей'],
-      totalRowsScanned: (timesheet?.totalRowsScanned ?? 0) + equipmentEntries.length,
+      importedAt: new Date().toISOString(),
+      sheetName: 'Журнал показателей',
+      availableSheets: ['Журнал показателей'],
+      totalRowsScanned: equipmentEntries.length + manualOverrideShifts.length,
       dayShiftsCount: merged.filter((s) => s.shiftType === 'day').length,
       nightShiftsCount: merged.filter((s) => s.shiftType === 'night').length,
       customShiftsCount: merged.filter((s) => s.shiftType === 'custom').length,
-      skippedRowsCount: timesheet?.skippedRowsCount ?? 0,
+      skippedRowsCount: Math.max(0, equipmentEntries.length - equipmentDerivedShifts.length),
       dateRangeStart: merged[0]?.dateStr ?? null,
       dateRangeEnd: merged[merged.length - 1]?.dateStr ?? null,
       shifts: merged,
     };
-  }, [timesheet, equipmentDerivedShifts, equipmentEntries.length]);
+  }, [manualOverrideShifts, equipmentDerivedShifts, equipmentEntries.length]);
 
   const analysis = useMemo(() => {
     if (!activeReport) return null;
@@ -807,45 +891,6 @@ export default function App() {
     }
   };
 
-  const handleUploadXlsm = async (file: File) => {
-    setUploadError(null);
-    try {
-      const buffer = await file.arrayBuffer();
-      rawXlsmBufferRef.current = { buffer, fileName: file.name };
-      const parsed = parseTimesheetFile(buffer, file.name, rules);
-      setTimesheet(parsed);
-      saveStoredTimesheet(parsed);
-      notifySuccess(
-        `Загружен табель «${file.name}» (лист «${parsed.sheetName}»): ${formatInt(parsed.shifts.length)} смен (день: ${parsed.dayShiftsCount}, ночь: ${parsed.nightShiftsCount}, 00:00–08:00: ${parsed.customShiftsCount}).`
-      );
-      recordActivityEvent({
-        module: 'cards',
-        action: 'upload_timesheet',
-        summary: `Загружен файл табеля «${file.name}» (${parsed.shifts.length} смен)`,
-      });
-    } catch (err) {
-      setUploadError(
-        err instanceof Error ? err.message : 'Ошибка при чтении файла табеля XLSM/XLSX.'
-      );
-    }
-  };
-
-  const handleChangeXlsmSheet = (sheetName: string) => {
-    const raw = rawXlsmBufferRef.current;
-    if (!raw) return;
-    setUploadError(null);
-    try {
-      const parsed = parseTimesheetFile(raw.buffer, raw.fileName, rules, sheetName);
-      setTimesheet(parsed);
-      saveStoredTimesheet(parsed);
-      notifySuccess(
-        `Переключено на лист «${parsed.sheetName}»: распознано ${formatInt(parsed.shifts.length)} смен.`
-      );
-    } catch (err) {
-      setUploadError(err instanceof Error ? err.message : 'Не удалось прочитать выбранный лист.');
-    }
-  };
-
   const handleSelectReport = (id: string) => {
     setActiveReportId(id);
     saveActiveReportId(id);
@@ -863,28 +908,33 @@ export default function App() {
     }
   };
 
-  const handleClearTimesheet = () => {
-    rawXlsmBufferRef.current = null;
+  const handleClearManualShifts = () => {
     setTimesheet(null);
     saveStoredTimesheet(null);
-    notifySuccess('Табель смен очищен.');
+    notifySuccess('Ручные правки смен сброшены — используются данные из «Журнала показателей».');
   };
 
   const handleAddManualShift = (shift: ShiftRecord) => {
-    const existingShifts = timesheet?.shifts ?? [];
+    const slotKey = `${shift.isoDate}|${shift.shiftType}`;
+    const existingShifts = (timesheet?.shifts ?? []).filter(
+      (s) =>
+        s.source === 'manual' &&
+        !s.id.startsWith('eq_') &&
+        `${s.isoDate}|${s.shiftType}` !== slotKey
+    );
     const nextShifts = [...existingShifts, shift].sort(
       (a, b) => a.startMs - b.startMs || b.priority - a.priority
     );
     const nextState: TimesheetState = {
-      fileName: timesheet?.fileName ?? 'Ручной табель',
+      fileName: 'Ручные правки смен',
       importedAt: new Date().toISOString(),
-      sheetName: timesheet?.sheetName ?? 'Ручной ввод',
-      availableSheets: timesheet?.availableSheets ?? ['Ручной ввод'],
-      totalRowsScanned: (timesheet?.totalRowsScanned ?? 0) + 1,
+      sheetName: 'Ручной ввод',
+      availableSheets: ['Ручной ввод'],
+      totalRowsScanned: nextShifts.length,
       dayShiftsCount: nextShifts.filter((s) => s.shiftType === 'day').length,
       nightShiftsCount: nextShifts.filter((s) => s.shiftType === 'night').length,
       customShiftsCount: nextShifts.filter((s) => s.shiftType === 'custom').length,
-      skippedRowsCount: timesheet?.skippedRowsCount ?? 0,
+      skippedRowsCount: 0,
       dateRangeStart: nextShifts[0]?.dateStr ?? null,
       dateRangeEnd: nextShifts[nextShifts.length - 1]?.dateStr ?? null,
       shifts: nextShifts,
@@ -902,9 +952,11 @@ export default function App() {
   const handleDeleteShift = (shiftId: string) => {
     if (!timesheet) return;
     const removed = timesheet.shifts.find((s) => s.id === shiftId);
-    const nextShifts = timesheet.shifts.filter((s) => s.id !== shiftId);
+    const nextShifts = timesheet.shifts.filter(
+      (s) => s.id !== shiftId && s.source === 'manual' && !s.id.startsWith('eq_')
+    );
     if (nextShifts.length === 0) {
-      handleClearTimesheet();
+      handleClearManualShifts();
       return;
     }
     const nextState: TimesheetState = {
@@ -922,7 +974,7 @@ export default function App() {
       recordActivityEvent({
         module: 'cards',
         action: 'delete_shift',
-        summary: `Удалена смена ${removed.dateStr} (${removed.shiftRaw}): ${removed.fillerName}`,
+        summary: `Удалена ручная смена ${removed.dateStr} (${removed.shiftRaw}): ${removed.fillerName}`,
       });
     }
   };
@@ -976,10 +1028,6 @@ export default function App() {
     });
   };
 
-  const triggerQuickXlsmPicker = () => {
-    quickXlsmInputRef.current?.click();
-  };
-
   const navItems: {
     id: ActiveView;
     label: string;
@@ -1005,74 +1053,9 @@ export default function App() {
       icon: ListChecks,
       count: analysis ? analysis.kpis.totalReceipts : undefined,
     },
-    { id: 'files', label: 'Файлы и табель', icon: FileSpreadsheet },
+    { id: 'files', label: 'Файлы и смены', icon: FileSpreadsheet },
     { id: 'rules', label: 'Правила и белый список', icon: SlidersHorizontal },
   ];
-
-  const handleExportEquipmentShiftsToTimesheet = useCallback(
-    (entries: EquipmentShiftEntry[]) => {
-      const dayStartMin = parseTimeToMinutes(rules.dayStartTime, 8 * 60);
-      const nightStartMin = parseTimeToMinutes(rules.nightStartTime, 20 * 60);
-      const converted: ShiftRecord[] = [];
-      let dayCount = 0;
-      let nightCount = 0;
-      let customCount = 0;
-
-      for (const e of entries) {
-        if (!e.filler.trim()) continue;
-        const parts = e.isoDate.split('-').map(Number);
-        if (parts.length !== 3) continue;
-        const shiftRaw = shiftKindLabel(e.shiftKind);
-        const interval = buildShiftIntervalMs(
-          parts[0],
-          parts[1],
-          parts[2],
-          shiftRaw,
-          dayStartMin,
-          nightStartMin
-        );
-        if (!interval) continue;
-        if (interval.shiftType === 'day') dayCount++;
-        else if (interval.shiftType === 'night') nightCount++;
-        else customCount++;
-
-        converted.push({
-          id: `eq_${e.id}`,
-          dateStr: isoToRuDate(e.isoDate),
-          isoDate: e.isoDate,
-          shiftRaw,
-          shiftType: interval.shiftType,
-          startMs: interval.startMs,
-          endMs: interval.endMs,
-          priority: interval.priority,
-          fillerName: e.filler.trim(),
-          machinistName: e.machinist.trim(),
-          source: 'manual',
-        });
-      }
-
-      if (converted.length === 0) return;
-      converted.sort((a, b) => a.startMs - b.startMs || b.priority - a.priority);
-
-      const nextTimesheet: TimesheetState = {
-        fileName: 'Журнал показателей (модуль оборудования)',
-        importedAt: new Date().toISOString(),
-        sheetName: 'Журнал показателей',
-        availableSheets: ['Журнал показателей'],
-        totalRowsScanned: entries.length,
-        dayShiftsCount: dayCount,
-        nightShiftsCount: nightCount,
-        customShiftsCount: customCount,
-        skippedRowsCount: entries.length - converted.length,
-        dateRangeStart: converted[0].dateStr,
-        dateRangeEnd: converted[converted.length - 1].dateStr,
-        shifts: converted,
-      };
-      setTimesheet(nextTimesheet);
-      saveStoredTimesheet(nextTimesheet);
-    },
-    [rules.dayStartTime, rules.nightStartTime]
-  );
 
   const allEquipmentNavItems: {
     id: EquipmentSubView;
@@ -1274,22 +1257,24 @@ export default function App() {
         {canAccessCards ? (
           isCompact ? (
             <div className="flex flex-col items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveModule('digest');
-                  setMobileNavOpen(false);
-                }}
-                title="Сводка за смену"
-                aria-label="Сводка за смену"
-                className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
-                  activeModule === 'digest'
-                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-                }`}
-              >
-                <ClipboardList className="w-4 h-4" />
-              </button>
+              {currentUser.role !== 'manager' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveModule('digest');
+                    setMobileNavOpen(false);
+                  }}
+                  title="Сводка за смену"
+                  aria-label="Сводка за смену"
+                  className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
+                    activeModule === 'digest'
+                      ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                  }`}
+                >
+                  <ClipboardList className="w-4 h-4" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1312,10 +1297,11 @@ export default function App() {
                   setActiveModule('equipment');
                   setMobileNavOpen(false);
                 }}
-                title="Журнал показателей"
-                aria-label="Журнал показателей"
+                title="Оборудование"
+                aria-label="Оборудование"
                 className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
-                  activeModule === 'equipment'
+                  activeModule === 'equipment' ||
+                  (currentUser.role === 'manager' && activeModule === 'digest')
                     ? 'bg-[#E6C800] text-[#121417] shadow-xs'
                     : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                 }`}
@@ -1337,6 +1323,54 @@ export default function App() {
                 }`}
               >
                 <CalendarDays className="w-4 h-4" />
+              </button>
+            </div>
+          ) : currentUser.role === 'manager' ? (
+            <div className="flex flex-col gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveModule('audit');
+                  setMobileNavOpen(false);
+                }}
+                className={`w-full inline-flex items-center justify-start gap-2 px-2.5 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  activeModule === 'audit'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                }`}
+              >
+                <CreditCard className="w-3.5 h-3.5 shrink-0" />
+                Карты
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveModule('equipment');
+                  setMobileNavOpen(false);
+                }}
+                className={`w-full inline-flex items-center justify-start gap-2 px-2.5 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  activeModule === 'equipment' || activeModule === 'digest'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                }`}
+              >
+                <Gauge className="w-3.5 h-3.5 shrink-0" />
+                Оборудование
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveModule('schedule');
+                  setMobileNavOpen(false);
+                }}
+                className={`w-full inline-flex items-center justify-start gap-2 px-2.5 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  activeModule === 'schedule'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                }`}
+              >
+                <CalendarDays className="w-3.5 h-3.5 shrink-0" />
+                График сменности
               </button>
             </div>
           ) : (
@@ -1496,63 +1530,116 @@ export default function App() {
                 </button>
               );
             })
-          : !canAccessCards || (activeModule !== 'audit' && activeModule !== 'digest')
-          ? equipmentNavItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeModule === 'equipment' && equipmentSubView === item.id;
-              if (isCompact) {
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleEquipmentNavClick(item.id)}
-                    title={item.label}
-                    aria-label={item.label}
-                    className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors shrink-0 ${
-                      isActive
-                        ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-                    }`}
-                  >
-                    <Icon
-                      className={`w-4 h-4 shrink-0 ${
-                        isActive ? 'text-[#E6C800]' : 'text-[#5B6470] dark:text-[#A7B0BA]'
-                      }`}
-                    />
-                  </button>
-                );
-              }
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleEquipmentNavClick(item.id)}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                    isActive
-                      ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
-                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-2.5 truncate">
-                    <Icon
-                      className={`w-4 h-4 shrink-0 ${
-                        isActive ? 'text-[#E6C800]' : 'text-[#5B6470] dark:text-[#A7B0BA]'
-                      }`}
-                    />
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  {item.count !== undefined && (
-                    <span
-                      className={`font-mono tabular-nums text-[11px] shrink-0 ${
-                        isActive ? 'text-[#E6C800]' : 'text-[#7A8491] dark:text-[#7B8591]'
+          : !canAccessCards ||
+              (activeModule !== 'audit' &&
+                (currentUser.role === 'manager' || activeModule !== 'digest'))
+          ? (
+              <>
+                {equipmentNavItems.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeModule === 'equipment' && equipmentSubView === item.id;
+                  if (isCompact) {
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => handleEquipmentNavClick(item.id)}
+                        title={item.label}
+                        aria-label={item.label}
+                        className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors shrink-0 ${
+                          isActive
+                            ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
+                            : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                        }`}
+                      >
+                        <Icon
+                          className={`w-4 h-4 shrink-0 ${
+                            isActive ? 'text-[#E6C800]' : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                          }`}
+                        />
+                      </button>
+                    );
+                  }
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleEquipmentNavClick(item.id)}
+                      className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                        isActive
+                          ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
+                          : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                       }`}
                     >
-                      {formatInt(item.count)}
-                    </span>
-                  )}
-                </button>
-              );
-            })
+                      <span className="inline-flex items-center gap-2.5 truncate">
+                        <Icon
+                          className={`w-4 h-4 shrink-0 ${
+                            isActive ? 'text-[#E6C800]' : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                          }`}
+                        />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {item.count !== undefined && (
+                        <span
+                          className={`font-mono tabular-nums text-[11px] shrink-0 ${
+                            isActive ? 'text-[#E6C800]' : 'text-[#7A8491] dark:text-[#7B8591]'
+                          }`}
+                        >
+                          {formatInt(item.count)}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+                {currentUser.role === 'manager' &&
+                  (isCompact ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveModule('digest');
+                        setMobileNavOpen(false);
+                      }}
+                      title="Сводка за смену"
+                      aria-label="Сводка за смену"
+                      className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors shrink-0 ${
+                        activeModule === 'digest'
+                          ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
+                          : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                      }`}
+                    >
+                      <ClipboardList
+                        className={`w-4 h-4 shrink-0 ${
+                          activeModule === 'digest'
+                            ? 'text-[#E6C800]'
+                            : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                        }`}
+                      />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveModule('digest');
+                        setMobileNavOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                        activeModule === 'digest'
+                          ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
+                          : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                      }`}
+                    >
+                      <ClipboardList
+                        className={`w-4 h-4 shrink-0 ${
+                          activeModule === 'digest'
+                            ? 'text-[#E6C800]'
+                            : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                        }`}
+                      />
+                      <span className="truncate">Сводка за смену</span>
+                    </button>
+                  ))}
+              </>
+            )
           : navItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeModule === 'audit' && activeView === item.id;
@@ -1899,7 +1986,7 @@ export default function App() {
                     Оператор
                   </div>
                   <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] truncate">
-                    Сегодня + ночь до 10:00
+                    Редактирование: ±3 дня
                   </div>
                 </div>
               </div>
@@ -1998,17 +2085,6 @@ export default function App() {
         onChange={(e) => {
           const file = e.target.files?.[0];
           if (file) void handleUploadCsv(file);
-          e.target.value = '';
-        }}
-      />
-      <input
-        ref={quickXlsmInputRef}
-        type="file"
-        accept=".xlsm,.xlsx,.xls,.csv"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) void handleUploadXlsm(file);
           e.target.value = '';
         }}
       />
@@ -2281,9 +2357,6 @@ export default function App() {
               shelfConfigured={Boolean(shelfStatus?.configured)}
               userRole={currentUser.role}
               onEntriesSync={setEquipmentEntries}
-              onExportShiftsToAuditTimesheet={
-                canAccessCards ? handleExportEquipmentShiftsToTimesheet : undefined
-              }
               onMetaChange={setEquipmentMeta}
             />
           ) : isInitializing ? (
@@ -2302,23 +2375,25 @@ export default function App() {
               analysis={analysis}
               timesheet={effectiveTimesheet}
               equipmentSyncedShiftsCount={equipmentDerivedShifts.length}
+              manualOverridesCount={manualOverrideShifts.length}
               rules={rules}
-              xlsmHasRawBuffer={rawXlsmBufferRef.current !== null}
               uploadError={uploadError}
               uploadSuccess={uploadSuccess}
               shelfStatus={shelfStatus}
               shelfSync={shelfSync}
               isSyncingShelf={isSyncingShelf}
-              isSyncingTimesheet={isSyncingTimesheet}
+              isRefreshingEquipmentShifts={isRefreshingEquipmentShifts}
               onUpdateShelfSync={handleUpdateShelfSync}
               onSyncShelf={() => handleSyncShelf()}
-              onSyncLocalTimesheet={() => handleSyncLocalTimesheet(false)}
+              onRefreshEquipmentShifts={() => refreshEquipmentEntries(false)}
+              onOpenEquipmentJournal={() => {
+                setActiveModule('equipment');
+                setEquipmentSubView('journal');
+              }}
               onUploadCsv={handleUploadCsv}
-              onUploadXlsm={handleUploadXlsm}
-              onChangeXlsmSheet={handleChangeXlsmSheet}
               onSelectReport={handleSelectReport}
               onDeleteReport={handleDeleteReport}
-              onClearTimesheet={handleClearTimesheet}
+              onClearManualShifts={handleClearManualShifts}
               onAddManualShift={handleAddManualShift}
               onDeleteShift={handleDeleteShift}
             />
@@ -2337,7 +2412,7 @@ export default function App() {
                 Загрузите отчёт Shelf GasStation для начала анализа
               </h2>
               <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA] leading-relaxed">
-                Выберите выгрузку «Документы по дисконтным картам» (.csv). Фамилии наполнителей и машинистов автоматически подтягиваются из модуля «Показатели оборудования».
+                Выберите выгрузку «Документы по дисконтным картам» (.csv). Фамилии наполнителей и машинистов автоматически подтягиваются из «Журнала показателей».
               </p>
               <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
                 <button
@@ -2347,14 +2422,6 @@ export default function App() {
                 >
                   <Upload className="w-3.5 h-3.5" />
                   Загрузить CSV-отчёт
-                </button>
-                <button
-                  type="button"
-                  onClick={() => quickXlsmInputRef.current?.click()}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#121417] dark:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg hover:bg-[#ECEFF2] dark:hover:bg-[#2C333C] transition-colors"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  Загрузить табель XLSM
                 </button>
               </div>
             </div>
@@ -2366,7 +2433,6 @@ export default function App() {
                   timesheet={effectiveTimesheet}
                   onNavigate={setActiveView}
                   onInspect={setInspectorTarget}
-                  onQuickUploadXlsm={triggerQuickXlsmPicker}
                 />
               )}
 
@@ -2375,7 +2441,6 @@ export default function App() {
                   analysis={analysis}
                   timesheet={effectiveTimesheet}
                   onInspect={setInspectorTarget}
-                  onQuickUploadXlsm={triggerQuickXlsmPicker}
                 />
               )}
 

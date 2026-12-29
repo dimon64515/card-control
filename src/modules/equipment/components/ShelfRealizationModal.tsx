@@ -22,6 +22,7 @@ import {
   summarizeShelfBundleDiagnostics,
 } from '../shelfRealization';
 import { addDaysIso, formatRuNum, isoToRuDate, shiftKindLabel } from '../formulaEngine';
+import { getOperatorEditRangeClient, isShiftEditableByOperatorClient } from '../storageClient';
 import { UserRole } from '../../../lib/authClient';
 
 interface ShelfRealizationModalProps {
@@ -65,15 +66,23 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
   const nightBegin = addOneMinute(nightStart, '20:11');
   const nightEnd = subtractOneMinute(dayStart, '08:09');
 
-  const operatorAllowsPresetPrevNight =
+  const operatorRange = useMemo(
+    () => getOperatorEditRangeClient(operatorWindow),
+    [operatorWindow]
+  );
+  const operatorMaxEndIso = useMemo(
+    () => addDaysIso(operatorRange.maxIso, 1),
+    [operatorRange.maxIso]
+  );
+
+  const operatorAllowsPreset =
     isOperator &&
-    operatorWindow.allowPrevNight &&
-    preset?.isoDate === operatorWindow.yesterdayIso &&
-    preset?.shiftKind === 'night';
+    Boolean(preset?.isoDate) &&
+    isShiftEditableByOperatorClient(preset!.isoDate, preset?.shiftKind || 'day', operatorWindow);
 
   const defaultDate = isOperator
-    ? operatorAllowsPresetPrevNight
-      ? operatorWindow.yesterdayIso
+    ? operatorAllowsPreset
+      ? preset!.isoDate
       : todayIso
     : preset?.isoDate || entries[entries.length - 1]?.isoDate || todayIso;
 
@@ -312,24 +321,22 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="text-[#5B6470] dark:text-[#A7B0BA] font-medium">Быстрый выбор смены:</span>
-              {(!isOperator || operatorWindow.allowPrevNight) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDateBegin(operatorWindow.yesterdayIso);
-                    setTimeBegin(nightBegin);
-                    setDateEnd(todayIso);
-                    setTimeEnd(nightEnd);
-                  }}
-                  className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
-                    dateBegin === operatorWindow.yesterdayIso && timeBegin === nightBegin
-                      ? 'bg-[#E6C800] text-[#121417] border-[#E6C800] font-semibold'
-                      : 'bg-white dark:bg-[#1B1F24] text-[#5B6470] dark:text-[#A7B0BA] border-[#BFC7D1] dark:border-[#3A414B]'
-                  }`}
-                >
-                  Вчерашняя ночь ({isoToRuDate(operatorWindow.yesterdayIso)} {nightStart} – {isoToRuDate(todayIso)} {nightEnd})
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setDateBegin(operatorWindow.yesterdayIso);
+                  setTimeBegin(nightBegin);
+                  setDateEnd(todayIso);
+                  setTimeEnd(nightEnd);
+                }}
+                className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
+                  dateBegin === operatorWindow.yesterdayIso && timeBegin === nightBegin
+                    ? 'bg-[#E6C800] text-[#121417] border-[#E6C800] font-semibold'
+                    : 'bg-white dark:bg-[#1B1F24] text-[#5B6470] dark:text-[#A7B0BA] border-[#BFC7D1] dark:border-[#3A414B]'
+                }`}
+              >
+                Вчерашняя ночь ({isoToRuDate(operatorWindow.yesterdayIso)} {nightStart} – {isoToRuDate(todayIso)} {nightEnd})
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -362,27 +369,25 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
               >
                 Сегодня ночь ({isoToRuDate(todayIso)} {nightStart} – завтра {nightEnd})
               </button>
-              {!isOperator && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDateBegin(operatorWindow.yesterdayIso);
-                    setTimeBegin('00:00');
-                    setDateEnd(operatorWindow.yesterdayIso);
-                    setTimeEnd('23:59');
-                  }}
-                  className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
-                    dateBegin === operatorWindow.yesterdayIso &&
-                    dateEnd === operatorWindow.yesterdayIso &&
-                    timeBegin === '00:00' &&
-                    timeEnd === '23:59'
-                      ? 'bg-[#E6C800] text-[#121417] border-[#E6C800] font-semibold'
-                      : 'bg-white dark:bg-[#1B1F24] text-[#5B6470] dark:text-[#A7B0BA] border-[#BFC7D1] dark:border-[#3A414B]'
-                  }`}
-                >
-                  Вчера полностью (день + ночь)
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setDateBegin(operatorWindow.yesterdayIso);
+                  setTimeBegin('00:00');
+                  setDateEnd(operatorWindow.yesterdayIso);
+                  setTimeEnd('23:59');
+                }}
+                className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
+                  dateBegin === operatorWindow.yesterdayIso &&
+                  dateEnd === operatorWindow.yesterdayIso &&
+                  timeBegin === '00:00' &&
+                  timeEnd === '23:59'
+                    ? 'bg-[#E6C800] text-[#121417] border-[#E6C800] font-semibold'
+                    : 'bg-white dark:bg-[#1B1F24] text-[#5B6470] dark:text-[#A7B0BA] border-[#BFC7D1] dark:border-[#3A414B]'
+                }`}
+              >
+                Вчера полностью (день + ночь)
+              </button>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -391,7 +396,8 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
                 <input
                   type="date"
                   value={dateBegin}
-                  disabled={isOperator}
+                  min={isOperator ? operatorRange.minIso : undefined}
+                  max={isOperator ? operatorRange.maxIso : undefined}
                   onChange={(e) => setDateBegin(e.target.value)}
                   className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-xs disabled:opacity-60"
                 />
@@ -410,7 +416,8 @@ export const ShelfRealizationModal: React.FC<ShelfRealizationModalProps> = ({
                 <input
                   type="date"
                   value={dateEnd}
-                  disabled={isOperator}
+                  min={isOperator ? operatorRange.minIso : undefined}
+                  max={isOperator ? operatorMaxEndIso : undefined}
                   onChange={(e) => setDateEnd(e.target.value)}
                   className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-xs disabled:opacity-60"
                 />

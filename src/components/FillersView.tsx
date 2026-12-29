@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Search, Upload } from 'lucide-react';
+import { Search } from 'lucide-react';
 import { AuditAnalysis, InspectorTarget, ShiftType, TimesheetState } from '../types/audit';
 import {
   formatDecimal,
@@ -14,14 +14,12 @@ interface FillersViewProps {
   analysis: AuditAnalysis;
   timesheet: TimesheetState | null;
   onInspect: (target: InspectorTarget) => void;
-  onQuickUploadXlsm: () => void;
 }
 
 export function FillersView({
   analysis,
   timesheet,
   onInspect,
-  onQuickUploadXlsm,
 }: FillersViewProps) {
   const [mode, setMode] = useState<'fillers' | 'shifts'>('fillers');
   const [shiftFilter, setShiftFilter] = useState<'all' | ShiftType>('all');
@@ -55,23 +53,11 @@ export function FillersView({
   return (
     <div className="space-y-3">
       {!timesheet && (
-        <div className="bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800]/60 dark:border-[#E6C800]/40 rounded-lg px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
-              Табель XLSM не загружен — смены сгруппированы автоматически по времени
-            </h2>
-            <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA] mt-0.5">
-              Загрузите «Журнал показателей» (.xlsm), чтобы вместо отметки «Не привязано» отобразились фамилии наполнителей и машинистов.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onQuickUploadXlsm}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            Загрузить XLSM
-          </button>
+        <div className="bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800]/60 dark:border-[#E6C800]/40 rounded-lg px-4 py-3 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+          <strong className="text-[#121417] dark:text-[#F3F5F7]">
+            Смены сгруппированы автоматически по времени.
+          </strong>{' '}
+          Заполните фамилии наполнителей и машинистов в «Журнале показателей» — они подтянутся сюда автоматически.
         </div>
       )}
 

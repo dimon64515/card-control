@@ -108,12 +108,16 @@ export interface OperatorEditWindow {
   todayIso: string;
   yesterdayIso: string;
   tomorrowIso: string;
+  minEditableIso: string;
+  maxEditableIso: string;
+  windowDays: number;
   allowPrevNight: boolean;
   prevNightUntilHour: number;
   serverHour: number;
 }
 
 const PREV_NIGHT_UNTIL_HOUR = 10;
+const OPERATOR_EDIT_WINDOW_DAYS = 3;
 
 function formatLocalIsoDate(d: Date): string {
   const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
@@ -132,11 +136,20 @@ export function getOperatorEditWindow(now = new Date()): OperatorEditWindow {
   const tom = new Date(now);
   tom.setDate(tom.getDate() + 1);
   const tomorrowIso = formatLocalIsoDate(tom);
+  const minDate = new Date(now);
+  minDate.setDate(minDate.getDate() - OPERATOR_EDIT_WINDOW_DAYS);
+  const minEditableIso = formatLocalIsoDate(minDate);
+  const maxDate = new Date(now);
+  maxDate.setDate(maxDate.getDate() + OPERATOR_EDIT_WINDOW_DAYS);
+  const maxEditableIso = formatLocalIsoDate(maxDate);
   const serverHour = now.getHours();
   return {
     todayIso,
     yesterdayIso,
     tomorrowIso,
+    minEditableIso,
+    maxEditableIso,
+    windowDays: OPERATOR_EDIT_WINDOW_DAYS,
     allowPrevNight: serverHour < PREV_NIGHT_UNTIL_HOUR,
     prevNightUntilHour: PREV_NIGHT_UNTIL_HOUR,
     serverHour,
@@ -145,12 +158,13 @@ export function getOperatorEditWindow(now = new Date()): OperatorEditWindow {
 
 export function isShiftEditableByOperator(
   isoDate: string,
-  shiftKind: string,
+  _shiftKind: string,
   win: OperatorEditWindow
 ): boolean {
-  if (isoDate === win.todayIso) return true;
-  if (win.allowPrevNight && isoDate === win.yesterdayIso && shiftKind === 'night') return true;
-  return false;
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return false;
+  const minIso = win.minEditableIso || addDaysIsoServer(win.todayIso, -OPERATOR_EDIT_WINDOW_DAYS);
+  const maxIso = win.maxEditableIso || addDaysIsoServer(win.todayIso, OPERATOR_EDIT_WINDOW_DAYS);
+  return isoDate >= minIso && isoDate <= maxIso;
 }
 
 const MAX_AUTO_GAP_DAYS = 366;
@@ -387,10 +401,10 @@ function coreSettingsComparable(settings: unknown): string {
 }
 
 function formatOperatorWindowRu(win: OperatorEditWindow): string {
-  if (win.allowPrevNight) {
-    return `${isoToRu(win.todayIso)} и ночную смену ${isoToRu(win.yesterdayIso)} (до ${win.prevNightUntilHour}:00)`;
-  }
-  return isoToRu(win.todayIso);
+  const minIso = win.minEditableIso || addDaysIsoServer(win.todayIso, -OPERATOR_EDIT_WINDOW_DAYS);
+  const maxIso = win.maxEditableIso || addDaysIsoServer(win.todayIso, OPERATOR_EDIT_WINDOW_DAYS);
+  const days = win.windowDays || OPERATOR_EDIT_WINDOW_DAYS;
+  return `смены с ${isoToRu(minIso)} по ${isoToRu(maxIso)} (±${days} дня от текущей даты)`;
 }
 
 function validateOperatorJournalMutation(
@@ -967,10 +981,7 @@ function prepareJournalDocForActor(
 }
 
 function isDensityDateAllowedForOperator(isoDate: string, win: OperatorEditWindow): boolean {
-  if (isoDate === win.todayIso) return true;
-  if (isoDate === win.yesterdayIso) return true;
-  if (isoDate === win.tomorrowIso) return true;
-  return false;
+  return isShiftEditableByOperator(isoDate, 'day', win);
 }
 
 export function createEquipmentRouter(
@@ -1887,15 +1898,17 @@ export function createEquipmentRouter(
     }
 
     if (actor.role === 'operator') {
-      const isToday = params.dateBegin === win.todayIso && params.dateEnd === win.todayIso;
-      const isTodayNight =
-        params.dateBegin === win.todayIso && params.dateEnd === win.tomorrowIso;
-      const isPrevNight =
-        win.allowPrevNight &&
-        params.dateBegin === win.yesterdayIso &&
-        (params.dateEnd === win.todayIso || params.dateEnd === win.yesterdayIso);
+      const minIso = win.minEditableIso || addDaysIsoServer(win.todayIso, -OPERATOR_EDIT_WINDOW_DAYS);
+      const maxIso = win.maxEditableIso || addDaysIsoServer(win.todayIso, OPERATOR_EDIT_WINDOW_DAYS);
+      const maxEndIso = addDaysIsoServer(maxIso, 1);
+      const isAllowedRange =
+        params.dateBegin >= minIso &&
+        params.dateBegin <= maxIso &&
+        params.dateEnd >= minIso &&
+        params.dateEnd <= maxEndIso &&
+        params.dateBegin <= params.dateEnd;
 
-      if (!isToday && !isTodayNight && !isPrevNight) {
+      if (!isAllowedRange) {
         res.status(403).json({
           error: `Оператор может выгружать реализацию из Shelf только за ${formatOperatorWindowRu(win)}.`,
         });
@@ -1953,15 +1966,17 @@ export function createEquipmentRouter(
     }
 
     if (actor.role === 'operator') {
-      const isToday = params.dateBegin === win.todayIso && params.dateEnd === win.todayIso;
-      const isTodayNight =
-        params.dateBegin === win.todayIso && params.dateEnd === win.tomorrowIso;
-      const isPrevNight =
-        win.allowPrevNight &&
-        params.dateBegin === win.yesterdayIso &&
-        (params.dateEnd === win.todayIso || params.dateEnd === win.yesterdayIso);
+      const minIso = win.minEditableIso || addDaysIsoServer(win.todayIso, -OPERATOR_EDIT_WINDOW_DAYS);
+      const maxIso = win.maxEditableIso || addDaysIsoServer(win.todayIso, OPERATOR_EDIT_WINDOW_DAYS);
+      const maxEndIso = addDaysIsoServer(maxIso, 1);
+      const isAllowedRange =
+        params.dateBegin >= minIso &&
+        params.dateBegin <= maxIso &&
+        params.dateEnd >= minIso &&
+        params.dateEnd <= maxEndIso &&
+        params.dateBegin <= params.dateEnd;
 
-      if (!isToday && !isTodayNight && !isPrevNight) {
+      if (!isAllowedRange) {
         res.status(403).json({
           error: `Оператор может выгружать реализацию из Shelf только за ${formatOperatorWindowRu(win)}.`,
         });

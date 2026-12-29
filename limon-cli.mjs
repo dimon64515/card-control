@@ -33,8 +33,19 @@ const LOG_FILE = path.join(ROOT_DIR, 'limon-launcher.log');
 const ENV_FILE = path.join(ROOT_DIR, '.env');
 const ENV_EXAMPLE_FILE = path.join(ROOT_DIR, '.env.example');
 const VERSION_FILE = path.join(ROOT_DIR, '.limon-version.json');
+const LOCK_FILE = path.join(ROOT_DIR, '.limon-cli.lock');
 const IS_WIN = process.platform === 'win32';
 const NPM_CMD = IS_WIN ? 'npm.cmd' : 'npm';
+const INSTANCE_HASH = crypto
+  .createHash('sha256')
+  .update(path.resolve(ROOT_DIR).toLowerCase())
+  .digest('hex')
+  .slice(0, 12);
+const IPC_PATH = IS_WIN
+  ? `\\\\.\\pipe\\agnks-limon-cli-${INSTANCE_HASH}`
+  : path.join(os.tmpdir(), `agnks-limon-cli-${INSTANCE_HASH}.sock`);
+
+let instanceIpcServer = null;
 
 // Strictly allowed HTTPS hosts for GitHub API & archive downloads (SSRF guard)
 const ALLOWED_GITHUB_HOSTS = new Set([
@@ -54,6 +65,7 @@ const PRESERVED_TOP_LEVEL_ENTRIES = new Set([
   'node_modules',
   'limon-launcher.log',
   '.limon-version.json',
+  '.limon-cli.lock',
 ]);
 
 const MAX_ARCHIVE_BYTES = 150 * 1024 * 1024; // 150 MB safety cap
@@ -214,6 +226,256 @@ function probeHttp(port) {
       req.destroy();
       resolve({ ok: false, ms: null });
     });
+  });
+}
+
+function probeLimonServer(port) {
+  return new Promise((resolve) => {
+    const req = http.get(
+      { host: '127.0.0.1', port, path: '/api/shelf/status', timeout: 1200 },
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          resolve(false);
+          return;
+        }
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+          if (body.length > 8192) req.destroy();
+        });
+        res.on('end', () => {
+          try {
+            const json = JSON.parse(body);
+            const isLimon =
+              Boolean(json) &&
+              typeof json === 'object' &&
+              typeof json.configured === 'boolean' &&
+              typeof json.hasActiveSession === 'boolean' &&
+              typeof json.timesheetConfigured === 'boolean';
+            resolve(isLimon);
+          } catch {
+            resolve(false);
+          }
+        });
+      }
+    );
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function readLockFile() {
+  if (!fs.existsSync(LOCK_FILE)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(LOCK_FILE, 'utf8'));
+    if (parsed && typeof parsed === 'object' && Number.isInteger(parsed.pid)) {
+      return parsed;
+    }
+  } catch {
+    // ignore corrupt lock file
+  }
+  return null;
+}
+
+function writeLockFile(port) {
+  try {
+    const payload = {
+      pid: process.pid,
+      port: Number(port) || targetPort,
+      startedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(LOCK_FILE, JSON.stringify(payload, null, 2), 'utf8');
+  } catch {
+    // ignore lock write failures
+  }
+}
+
+function cleanupInstanceLock() {
+  if (instanceIpcServer) {
+    try {
+      instanceIpcServer.close();
+    } catch {
+      // ignore
+    }
+    instanceIpcServer = null;
+  }
+  if (!IS_WIN) {
+    try {
+      if (fs.existsSync(IPC_PATH)) fs.unlinkSync(IPC_PATH);
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    const lock = readLockFile();
+    if (lock && lock.pid === process.pid) {
+      fs.unlinkSync(LOCK_FILE);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function queryRunningInstanceIpc(timeoutMs = 500) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
+
+    const socket = net.createConnection(IPC_PATH);
+    let buffer = '';
+
+    const timer = setTimeout(() => {
+      socket.destroy();
+      finish(null);
+    }, timeoutMs);
+
+    socket.on('connect', () => {
+      try {
+        socket.write(JSON.stringify({ cmd: 'focus', openBrowser: autoOpenBrowser }) + '\n');
+      } catch {
+        // ignore write errors
+      }
+    });
+
+    socket.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      const nlIdx = buffer.indexOf('\n');
+      if (nlIdx >= 0) {
+        const line = buffer.slice(0, nlIdx).trim();
+        socket.end();
+        try {
+          finish(JSON.parse(line));
+        } catch {
+          finish(null);
+        }
+      }
+    });
+
+    socket.on('end', () => {
+      if (!settled && buffer.trim()) {
+        try {
+          finish(JSON.parse(buffer.trim()));
+          return;
+        } catch {
+          // fall through
+        }
+      }
+      finish(null);
+    });
+
+    socket.on('error', () => {
+      finish(null);
+    });
+  });
+}
+
+function startInstanceIpcServer() {
+  return new Promise((resolve) => {
+    if (!IS_WIN) {
+      try {
+        if (fs.existsSync(IPC_PATH)) fs.unlinkSync(IPC_PATH);
+      } catch {
+        // ignore stale socket removal error
+      }
+    }
+
+    const server = net.createServer((socket) => {
+      let incoming = '';
+      let handled = false;
+      const respond = () => {
+        if (handled) return;
+        handled = true;
+
+        let reqOpenBrowser = true;
+        try {
+          const line = incoming.split('\n')[0]?.trim();
+          if (line) {
+            const msg = JSON.parse(line);
+            if (typeof msg?.openBrowser === 'boolean') {
+              reqOpenBrowser = msg.openBrowser;
+            }
+          }
+        } catch {
+          // ignore malformed payload
+        }
+
+        const ready = state.status === 'РАБОТАЕТ' && state.lastHealthOk === true;
+        const url = `http://localhost:${targetPort}`;
+        if (!ready && reqOpenBrowser) {
+          state.openedOnce = false;
+          appendLog(
+            'INFO',
+            'Повторный запуск start-limon.bat — сервер уже запускается, браузер откроется автоматически.'
+          );
+          renderDashboard();
+        } else if (ready && reqOpenBrowser) {
+          appendLog('INFO', `Повторный запуск start-limon.bat — открыта вкладка CRM (${url}).`);
+          renderDashboard();
+        }
+
+        try {
+          socket.end(
+            JSON.stringify({
+              ok: true,
+              pid: process.pid,
+              port: targetPort,
+              status: state.status,
+              ready,
+            }) + '\n'
+          );
+        } catch {
+          socket.destroy();
+        }
+      };
+
+      const fallbackTimer = setTimeout(respond, 120);
+      socket.on('data', (chunk) => {
+        incoming += chunk.toString('utf8');
+        if (incoming.includes('\n')) {
+          clearTimeout(fallbackTimer);
+          respond();
+        }
+      });
+      socket.on('error', () => {
+        clearTimeout(fallbackTimer);
+      });
+    });
+
+    server.once('error', () => {
+      resolve(false);
+    });
+
+    server.once('listening', () => {
+      instanceIpcServer = server;
+      server.unref();
+      resolve(true);
+    });
+
+    try {
+      server.listen(IPC_PATH);
+    } catch {
+      resolve(false);
+    }
   });
 }
 
@@ -991,7 +1253,11 @@ function openEnvEditor() {
 function openBrowser(url) {
   try {
     if (IS_WIN) {
-      spawn('cmd', ['/c', 'start', '', url], { stdio: 'ignore', detached: true }).unref();
+      spawn('cmd', ['/c', 'start', '', url], {
+        stdio: 'ignore',
+        detached: true,
+        windowsHide: true,
+      }).unref();
     } else if (process.platform === 'darwin') {
       spawn('open', [url], { stdio: 'ignore', detached: true }).unref();
     } else {
@@ -1000,6 +1266,24 @@ function openBrowser(url) {
     appendLog('INFO', `Открыт браузер: ${url}`);
   } catch (err) {
     appendLog('WARN', `Не удалось автоматически открыть браузер: ${err.message}`);
+  }
+}
+
+function openBrowserSync(url) {
+  try {
+    if (IS_WIN) {
+      spawnSync('cmd', ['/c', 'start', '', url], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 5000,
+      });
+    } else if (process.platform === 'darwin') {
+      spawnSync('open', [url], { stdio: 'ignore', timeout: 5000 });
+    } else {
+      spawnSync('xdg-open', [url], { stdio: 'ignore', timeout: 5000 });
+    }
+  } catch {
+    openBrowser(url);
   }
 }
 
@@ -1236,6 +1520,7 @@ async function startServer() {
       const altPort = await findAvailablePort(targetPort + 1);
       appendLog('WARN', `Порт ${targetPort} занят. Переключаюсь на свободный порт ${altPort}.`);
       targetPort = altPort;
+      writeLockFile(targetPort);
     }
 
     state.status = 'ЗАПУСК';
@@ -1335,6 +1620,7 @@ async function shutdownAndExit() {
   clearInterval(uiTimer);
   clearInterval(healthTimer);
   await stopServer();
+  cleanupInstanceLock();
   if (process.stdin.isTTY) {
     try {
       process.stdin.setRawMode(false);
@@ -1393,6 +1679,64 @@ if (updateOnly) {
   const ok = await performGithubUpdate({ restartAfter: false });
   process.exit(ok ? 0 : 1);
 }
+
+async function ensureSingleInstance() {
+  // 1) Check if another limon-cli.mjs instance is already active via IPC pipe
+  const ipcReply = await queryRunningInstanceIpc(500);
+  if (ipcReply && ipcReply.ok) {
+    const existingPort = Number(ipcReply.port) || targetPort;
+    const url = `http://localhost:${existingPort}`;
+    const isLive = ipcReply.ready || (await probeLimonServer(existingPort));
+    if (isLive) {
+      console.log(`АГНКС «Лимон» уже запущен (${url}). Открываю CRM в браузере...`);
+      if (autoOpenBrowser) openBrowserSync(url);
+    } else {
+      console.log(`АГНКС «Лимон» уже запускается (${url}). Окно CRM откроется автоматически.`);
+    }
+    process.exit(0);
+  }
+
+  // 2) Fallback check against lock file PID (in case IPC pipe was temporarily unreachable)
+  const lockInfo = readLockFile();
+  if (lockInfo && lockInfo.pid !== process.pid && isPidAlive(lockInfo.pid)) {
+    const existingPort = Number(lockInfo.port) || targetPort;
+    const url = `http://localhost:${existingPort}`;
+    const isLive = await probeLimonServer(existingPort);
+    if (isLive) {
+      console.log(`АГНКС «Лимон» уже запущен (${url}). Открываю CRM в браузере...`);
+      if (autoOpenBrowser) openBrowserSync(url);
+    } else {
+      console.log(`АГНКС «Лимон» уже запускается (${url}). Окно CRM откроется автоматически.`);
+    }
+    process.exit(0);
+  }
+
+  // 3) Check if Limon CRM server is already responding on targetPort (even if started outside CLI)
+  if (await probeLimonServer(targetPort)) {
+    const url = `http://localhost:${targetPort}`;
+    console.log(`Сервер АГНКС «Лимон» уже работает (${url}). Открываю CRM в браузере...`);
+    if (autoOpenBrowser) openBrowserSync(url);
+    process.exit(0);
+  }
+
+  // 4) Acquire exclusive IPC server lock for this installation directory
+  const acquired = await startInstanceIpcServer();
+  if (!acquired) {
+    // Lost simultaneous launch race — wait briefly, ask the winner for its port, and exit cleanly
+    await new Promise((r) => setTimeout(r, 200));
+    const raceReply = await queryRunningInstanceIpc(600);
+    const existingPort = Number(raceReply?.port) || targetPort;
+    const url = `http://localhost:${existingPort}`;
+    if (raceReply?.ready || (await probeLimonServer(existingPort))) {
+      if (autoOpenBrowser) openBrowserSync(url);
+    }
+    process.exit(0);
+  }
+
+  writeLockFile(targetPort);
+}
+
+await ensureSingleInstance();
 
 // Periodic health monitor (polls HTTP every 2.5 seconds)
 const healthTimer = setInterval(async () => {
@@ -1502,6 +1846,8 @@ if (process.stdin.isTTY) {
 
 process.on('SIGINT', () => void shutdownAndExit());
 process.on('SIGTERM', () => void shutdownAndExit());
+process.on('SIGHUP', () => void shutdownAndExit());
+process.on('exit', () => cleanupInstanceLock());
 
 // Start immediately
 appendLog('INFO', `Инициализация CLI-монитора АГНКС «Лимон» (${os.platform()} ${os.arch()}, Node ${process.version})`);

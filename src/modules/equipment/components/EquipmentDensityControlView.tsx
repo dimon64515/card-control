@@ -16,12 +16,12 @@ import {
 import {
   AlertTriangle,
   ArrowRight,
+  Calendar,
   Check,
   Clock,
   Download,
   Edit3,
   History,
-  Info,
   Plus,
   RefreshCw,
   SlidersHorizontal,
@@ -64,6 +64,7 @@ import {
   DensityShelfTotalResult,
   fetchDensityPreviewFromServer,
   fetchDensityShelfTotalFromServer,
+  isShiftEditableByOperatorClient,
   recordDispenserDensityChangeOnServer,
   updateDensityMeasurementOnServer,
   updateDensitySettingsOnServer,
@@ -71,6 +72,7 @@ import {
 import { UserRole } from '../../../lib/authClient';
 import { useTheme } from '../../../lib/theme';
 import { HeaderPortal } from '../../../lib/headerPortal';
+import { InfoTip } from './InfoTip';
 
 export interface EquipmentDensityControlViewProps {
   doc: EquipmentJournalDocument;
@@ -107,9 +109,6 @@ function formatInputNum(val: number | null | undefined, decimals = 2): string {
   return val.toFixed(decimals);
 }
 
-/**
- * Full-cell conditional formatting colors for "% потерь" (refined Excel traffic light).
- */
 function getTrafficLightTdClasses(light: DensityTrafficLight): string {
   if (light === 'green') {
     return 'bg-[#E5F6E8] dark:bg-[#16301B] text-[#186024] dark:text-[#5BD46E]';
@@ -120,7 +119,7 @@ function getTrafficLightTdClasses(light: DensityTrafficLight): string {
   if (light === 'red') {
     return 'bg-[#FDE8E8] dark:bg-[#38161A] text-[#B41C1C] dark:text-[#FA7E7E]';
   }
-  return 'bg-[#FFFDF0] dark:bg-[#232012] text-[#8A94A0] dark:text-[#6E7782]';
+  return 'text-[#8A94A0] dark:text-[#6E7782]';
 }
 
 function getTrafficLightTextClasses(light: DensityTrafficLight): string {
@@ -162,6 +161,8 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [dispenserModalOpen, setDispenserModalOpen] = useState(false);
   const [historyExpanded, setHistoryExpanded] = useState(false);
+  const [periodEditorOpen, setPeriodEditorOpen] = useState(false);
+  const [manualPeriodTouched, setManualPeriodTouched] = useState(false);
 
   // Computed measurement rows & shift rows
   const measurementRows = useMemo(
@@ -205,27 +206,27 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
   const lastShiftRow =
     allShiftDensityRows.length > 0 ? allShiftDensityRows[allShiftDensityRows.length - 1] : null;
 
-  // Latest headline metrics
+  // Latest saved headline metrics (fallback when active input row is empty)
   const latestReference = useMemo(() => {
     if (lastMeasurement && lastShiftRow) {
       const mKey = `${lastMeasurement.entry.endIsoDate}T${lastMeasurement.entry.endTime}`;
       const sKey = `${lastShiftRow.isoDate}T${lastShiftRow.shiftStartTime}`;
       if (mKey >= sKey) {
         return {
-          label: `замер ${isoToRuDate(lastMeasurement.entry.endIsoDate)} ${lastMeasurement.entry.endTime}`,
+          label: `Замер ${isoToRuDate(lastMeasurement.entry.endIsoDate)} ${lastMeasurement.entry.endTime}`,
           metrics: lastMeasurement.metrics,
         };
       }
     }
     if (lastMeasurement) {
       return {
-        label: `замер ${isoToRuDate(lastMeasurement.entry.endIsoDate)} ${lastMeasurement.entry.endTime}`,
+        label: `Замер ${isoToRuDate(lastMeasurement.entry.endIsoDate)} ${lastMeasurement.entry.endTime}`,
         metrics: lastMeasurement.metrics,
       };
     }
     if (lastShiftRow) {
       return {
-        label: `смена ${lastShiftRow.dateRu} (${lastShiftRow.shiftLabel})`,
+        label: `Смена ${lastShiftRow.dateRu} (${lastShiftRow.shiftLabel})`,
         metrics: lastShiftRow.metrics,
       };
     }
@@ -267,6 +268,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
   const applyIntervalPreset = useCallback(
     (mode: DensityIntervalMode) => {
       setIntervalMode(mode);
+      setManualPeriodTouched(false);
       const now = getCurrentLocalDateTime();
       setEndIsoDate(now.isoDate);
       setEndTime(now.timeHHMM);
@@ -282,6 +284,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
         setStartTime(ctx.startTime);
         setUzgStartStr(ctx.uzgStartM3 !== null ? String(ctx.uzgStartM3) : '');
         setDispenserDensityStr(formatInputNum(densityControl.currentDispenserDensity, 3));
+        setPeriodEditorOpen(false);
       } else if (mode === 'prev_measurement' && lastMeasurement) {
         const prev = lastMeasurement.entry;
         const nextStartTime = addOneMinute(prev.endTime, prev.endTime);
@@ -291,8 +294,10 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
         setUzgStartStr(String(prev.uzgEndM3));
         const nextDens = prev.appliedNewDensity ?? densityControl.currentDispenserDensity;
         setDispenserDensityStr(formatInputNum(nextDens, 3));
+        setPeriodEditorOpen(false);
       } else {
         setDispenserDensityStr(formatInputNum(densityControl.currentDispenserDensity, 3));
+        setPeriodEditorOpen(true);
       }
     },
     [
@@ -405,18 +410,37 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
     parsedDraft.dens >= 0.3 &&
     parsedDraft.dens <= 1.5;
 
+  // Live headline binds to active input immediately when computed, else latest saved measurement/shift
+  const activeHeadline = useMemo(() => {
+    if (draftReady && draftMetrics.lossPct !== null) {
+      return {
+        isLive: true,
+        label: 'Текущий расчёт (не записан)',
+        metrics: draftMetrics,
+      };
+    }
+    if (latestReference) {
+      return {
+        isLive: false,
+        label: latestReference.label,
+        metrics: latestReference.metrics,
+      };
+    }
+    return null;
+  }, [draftMetrics, draftReady, latestReference]);
+
   const uzgStartMissing = parsedDraft.uzgStart === null;
-  const uzgStartHint = useMemo(() => {
+  const uzgStartSourceNote = useMemo(() => {
     if (intervalMode === 'prev_measurement' && lastMeasurement) {
-      return `= кон. №${measurementRows.length}`;
+      return `Автоматически из конечного УЗГ замера №${measurementRows.length}.`;
     }
     if (intervalMode === 'shift_start' && activeShiftCtx.uzgSourceLabel) {
-      return activeShiftCtx.uzgSourceLabel;
+      return `Автоматически из журнала (${activeShiftCtx.uzgSourceLabel}).`;
     }
     if (uzgStartMissing) {
-      return 'внести при 1-м замере';
+      return 'Начальный УЗГ не найден в журнале — введите один раз вручную.';
     }
-    return '';
+    return 'Задано вручную.';
   }, [
     activeShiftCtx.uzgSourceLabel,
     intervalMode,
@@ -431,7 +455,16 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
       onNotify('err', 'Подключение к Shelf GasStation не настроено в файле .env.');
       return;
     }
-    if (!startIsoDate || !startTime || !endIsoDate || !endTime) {
+    let effectiveEndDate = endIsoDate;
+    let effectiveEndTime = endTime;
+    if (intervalMode !== 'manual' && !manualPeriodTouched) {
+      const now = getCurrentLocalDateTime();
+      effectiveEndDate = now.isoDate;
+      effectiveEndTime = now.timeHHMM;
+      setEndIsoDate(effectiveEndDate);
+      setEndTime(effectiveEndTime);
+    }
+    if (!startIsoDate || !startTime || !effectiveEndDate || !effectiveEndTime) {
       onNotify('err', 'Укажите даты и время начала и конца замера.');
       return;
     }
@@ -440,8 +473,8 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
       const res = await fetchDensityShelfTotalFromServer({
         dateBegin: startIsoDate,
         timeBegin: startTime,
-        dateEnd: endIsoDate,
-        timeEnd: endTime,
+        dateEnd: effectiveEndDate,
+        timeEnd: effectiveEndTime,
       });
       setShelfBreakdown(res);
       setSoldStr(res.totalSoldM3 > 0 ? String(res.totalSoldM3) : '');
@@ -449,14 +482,12 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
       if (res.totalSoldM3 <= 0) {
         onNotify(
           'err',
-          `За интервал ${isoToRuDate(startIsoDate)} ${startTime}–${isoToRuDate(endIsoDate)} ${endTime} в Shelf реализация равна 0 м³.`
+          `За период ${isoToRuDate(startIsoDate)} ${startTime}–${isoToRuDate(effectiveEndDate)} ${effectiveEndTime} в Shelf реализация равна 0 м³.`
         );
       } else {
         onNotify(
           'ok',
-          `Реализация из Shelf подтянута: ${formatRuNum(res.totalSoldM3, 2)} м³ (все виды оплаты${
-            res.returnsM3 > 0 ? `, за вычетом возвратов ${formatRuNum(res.returnsM3, 2)} м³` : ''
-          }).`
+          `Реализация из Shelf подтянута: ${formatRuNum(res.totalSoldM3, 2)} м³.`
         );
       }
     } catch (err) {
@@ -467,18 +498,27 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
     } finally {
       setShelfLoading(false);
     }
-  }, [endIsoDate, endTime, onNotify, shelfConfigured, startIsoDate, startTime]);
+  }, [
+    endIsoDate,
+    endTime,
+    intervalMode,
+    manualPeriodTouched,
+    onNotify,
+    shelfConfigured,
+    startIsoDate,
+    startTime,
+  ]);
 
   const handleSaveMeasurement = useCallback(
     async (e?: React.FormEvent) => {
       if (e) e.preventDefault();
       const { uzgStart, uzgEnd, sold, dens } = parsedDraft;
       if (uzgStart === null || uzgEnd === null || uzgEnd <= uzgStart) {
-        onNotify('err', 'Конечное показание УЗГ должно быть больше начального.');
+        onNotify('err', 'Текущее показание УЗГ должно быть больше начального.');
         return;
       }
       if (sold === null || sold <= 0) {
-        onNotify('err', 'Введите реализацию по кассе или нажмите «Shelf».');
+        onNotify('err', 'Введите реализацию или нажмите «Shelf».');
         return;
       }
       if (dens === null || dens < 0.3 || dens > 1.5) {
@@ -489,7 +529,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
       if (applyNewDensityChecked) {
         const parsedNew = parseLocalizedNumber(appliedNewDensityStr);
         if (parsedNew === null || parsedNew < 0.3 || parsedNew > 1.5) {
-          onNotify('err', 'Укажите корректную новую плотность на колонке (0,300–1,500 кг/м³).');
+          onNotify('err', 'Укажите корректную новую плотность (0,300–1,500 кг/м³).');
           return;
         }
         appliedNew = parsedNew;
@@ -519,8 +559,8 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
           onNotify(
             'ok',
             appliedNew !== null
-              ? `Замер записан. Новая плотность на колонке (${formatDensityRu(appliedNew)}) сохранена.`
-              : 'Замер плотности записан в таблицу.'
+              ? `Замер записан. Плотность на колонке обновлена (${formatDensityRu(appliedNew)}).`
+              : 'Замер записан.'
           );
           setUzgEndStr('');
           setSoldStr('');
@@ -529,6 +569,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
           setAppliedNewDensityStr('');
           setNoteStr('');
           setRealizationSource('manual');
+          setManualPeriodTouched(false);
           if (intervalMode === 'prev_measurement') {
             const nextStart = addOneMinute(endTime, endTime);
             setStartIsoDate(endTime === '23:59' ? addDaysIso(endIsoDate, 1) : endIsoDate);
@@ -564,7 +605,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
   );
 
   // ============================================================================
-  // Inline Edit Measurement Modal State
+  // Edit Measurement Modal State
   // ============================================================================
   const [editingEntry, setEditingEntry] = useState<DensityMeasurementEntry | null>(null);
   const [editStartDate, setEditStartDate] = useState('');
@@ -632,7 +673,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
       if (res.ok && res.doc) {
         onApplyServerDoc(res.doc, res.updatedAt, res.operatorWindow);
         setEditingEntry(null);
-        onNotify('ok', 'Замер плотности обновлён.');
+        onNotify('ok', 'Замер обновлён.');
       } else {
         onNotify('err', res.error || 'Не удалось обновить замер.');
       }
@@ -646,7 +687,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
     const res = await deleteDensityMeasurementOnServer(id);
     if (res.ok && res.doc) {
       onApplyServerDoc(res.doc, res.updatedAt, res.operatorWindow);
-      onNotify('ok', 'Замер плотности удалён.');
+      onNotify('ok', 'Замер удалён.');
     } else {
       onNotify('err', res.error || 'Не удалось удалить замер.');
     }
@@ -760,7 +801,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
       return;
     }
     if (gMin === null || gMax === null || gMin > gMax) {
-      onNotify('err', 'Нижняя граница зелёного коридора должна быть не больше верхней.');
+      onNotify('err', 'Нижняя граница нормы должна быть не больше верхней.');
       return;
     }
     if (yMar === null || yMar < 0.1 || yMar > 15) {
@@ -784,7 +825,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
       if (res.ok && res.doc) {
         onApplyServerDoc(res.doc, res.updatedAt, res.operatorWindow);
         setSettingsOpen(false);
-        onNotify('ok', 'Параметры контроля плотности сохранены.');
+        onNotify('ok', 'Параметры сохранены.');
       } else {
         onNotify('err', res.error || 'Не удалось сохранить параметры.');
       }
@@ -842,10 +883,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
 
   const canOperatorEditMeasurement = (entry: DensityMeasurementEntry): boolean => {
     if (canManageDensity) return true;
-    return (
-      entry.endIsoDate === operatorWindow.todayIso ||
-      entry.endIsoDate === operatorWindow.yesterdayIso
-    );
+    return isShiftEditableByOperatorClient(entry.endIsoDate, 'day', operatorWindow);
   };
 
   const latestDispenserChange =
@@ -859,11 +897,15 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
     return Math.round((tc - 1) * 1000) / 10;
   }, [cfgTargetCoeff]);
 
-  // Shared spreadsheet border/zone classes for crisp Excel-inspired aesthetic
-  const cellBorder = 'border-r border-[#DDE2E8] dark:border-[#2E343E]';
-  const calcHeaderBg = 'bg-[#FAF0BE] dark:bg-[#322C13] text-[#5C4900] dark:text-[#F0D55A]';
-  const calcCellBg = 'bg-[#FFFDF0] dark:bg-[#232012]';
-  const targetSep = 'border-l-[3px] border-l-[#C5CDD8] dark:border-l-[#454E5C]';
+  // Role-safe explanatory copy for the recommended density tooltip
+  const recommendedDensityTooltip = canManageDensity
+    ? `Плотность на компьютер реализации (колонку), чтобы выйти на целевой разбаланс (${
+        targetCoeffImpliedPct !== null ? formatLossPctRu(targetCoeffImpliedPct) : '−5%'
+      }) к концу смены.`
+    : 'Плотность, которую нужно выставить на компьютере реализации (колонке), чтобы выйти в плановый разбаланс к концу смены.';
+
+  const cellBorder = 'border-r border-[#E4E8EE] dark:border-[#2C323B]';
+  const targetSep = 'border-l-2 border-l-[#D4DAE1] dark:border-l-[#3E4754]';
 
   const handleRowKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -873,6 +915,26 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
       }
     }
   };
+
+  // Display newest saved measurements right under the active input row
+  const reversedMeasurementRows = useMemo(
+    () =>
+      filteredMeasurementRows
+        .map((row, idx) => ({ row, num: idx + 1 }))
+        .reverse(),
+    [filteredMeasurementRows]
+  );
+
+  const periodLabelShort =
+    startIsoDate === endIsoDate
+      ? `${startTime}–${endTime}`
+      : `${isoToRuDate(startIsoDate).slice(0, 5)} ${startTime} → ${isoToRuDate(endIsoDate).slice(0, 5)} ${endTime}`;
+
+  const headlineRecDiff =
+    activeHeadline?.metrics.recommendedDensity !== null &&
+    activeHeadline?.metrics.recommendedDensity !== undefined
+      ? activeHeadline.metrics.recommendedDensity - densityControl.currentDispenserDensity
+      : null;
 
   return (
     <div className="space-y-4">
@@ -889,7 +951,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
                   : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
               }`}
             >
-              Лист замеров
+              Замеры
             </button>
             <button
               type="button"
@@ -900,7 +962,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
                   : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
               }`}
             >
-              Сменный контроль
+              По сменам
             </button>
           </div>
 
@@ -920,15 +982,6 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
 
           <button
             type="button"
-            onClick={() => openDispenserChangeModal()}
-            className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] text-[#121417] dark:text-[#F3F5F7] hover:border-[#E6C800] rounded-md transition-colors whitespace-nowrap shrink-0"
-          >
-            <History className="w-3.5 h-3.5 text-[#9A7B00] dark:text-[#E6C800]" />
-            Сменить плотность
-          </button>
-
-          <button
-            type="button"
             onClick={onExportDensityExcel}
             className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] text-[#121417] dark:text-[#F3F5F7] hover:border-[#E6C800] rounded-md transition-colors whitespace-nowrap shrink-0"
           >
@@ -943,7 +996,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
               className={`inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium border rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 settingsOpen
                   ? 'bg-[#E6C800] text-[#121417] border-[#E6C800] font-semibold'
-                  : 'bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] text-[#121417] dark:text-[#F3F5F7] hover:border-[#E6C800]'
+                  : 'bg-white dark:bg-[#1B1F24] border-[#D4DAE1] dark:border-[#3A414B] text-[#121417] dark:text-[#F3F5F7] hover:border-[#E6C800]'
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -959,19 +1012,17 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
           onSubmit={(e) => void handleSaveSettings(e)}
           className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 space-y-3"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
               <h3 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                Настройки расчёта и светофора плотности
+                Параметры расчёта
               </h3>
-              <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-                Доступно только начальнику и администратору · Операторы эти настройки не видят
-              </p>
+              <InfoTip content="Настройки доступны только начальнику и администратору. Операторы видят итоговую рекомендацию без раскрытия коэффициента." />
             </div>
             <button
               type="button"
               onClick={() => setSettingsOpen(false)}
-              className="p-1.5 text-[#5B6470] hover:text-[#121417] dark:hover:text-[#F3F5F7] rounded-md"
+              className="p-1 text-[#5B6470] hover:text-[#121417] dark:hover:text-[#F3F5F7] rounded-md"
               aria-label="Закрыть параметры"
             >
               <X className="w-4 h-4" />
@@ -980,8 +1031,14 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             <div>
-              <label className="block text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
-                Целевой коэффициент
+              <label className="flex items-center gap-1 text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
+                <span>Целевой коэффициент</span>
+                <InfoTip
+                  size="xs"
+                  content={`Цель по разбалансу: ${
+                    targetCoeffImpliedPct !== null ? formatLossPctRu(targetCoeffImpliedPct) : '—'
+                  }`}
+                />
               </label>
               <input
                 type="text"
@@ -990,17 +1047,11 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
                 onChange={(e) => setCfgTargetCoeff(e.target.value)}
                 className="w-full h-9 px-2.5 text-sm font-mono tabular-nums bg-[#F8F9FA] dark:bg-[#121519] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7]"
               />
-              <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] mt-1">
-                Цель по потерям:{' '}
-                <span className="font-mono tabular-nums font-medium">
-                  {targetCoeffImpliedPct !== null ? formatLossPctRu(targetCoeffImpliedPct) : '—'}
-                </span>
-              </div>
             </div>
 
             <div>
               <label className="block text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
-                Норма (зелёный), от %
+                Норма, от %
               </label>
               <input
                 type="text"
@@ -1013,7 +1064,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
 
             <div>
               <label className="block text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
-                Норма (зелёный), до %
+                Норма, до %
               </label>
               <input
                 type="text"
@@ -1026,7 +1077,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
 
             <div>
               <label className="block text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
-                Жёлтая зона, ±% от нормы
+                Жёлтая зона, ±%
               </label>
               <input
                 type="text"
@@ -1039,7 +1090,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
 
             <div>
               <label className="block text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
-                Надёжный объём, м³
+                Мин. объём, м³
               </label>
               <input
                 type="text"
@@ -1061,7 +1112,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
               }}
               className="text-xs text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] underline underline-offset-2"
             >
-              Выровнять зелёный коридор ±1,0% вокруг цели
+              Выровнять норму ±1,0% вокруг цели
             </button>
             <div className="flex items-center gap-2">
               <button
@@ -1077,646 +1128,472 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] disabled:opacity-60 rounded-md"
               >
                 <Check className="w-3.5 h-3.5" />
-                Сохранить параметры
+                Сохранить
               </button>
             </div>
           </div>
         </form>
       )}
 
-      {/* Compact Single-Strip Operational Status Bar (zero nested cards, zero pills) */}
-      <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#E5E9EF] dark:divide-[#2C323B]">
-        <div className="px-4 py-3 flex items-center justify-between gap-2">
+      {/* ==================================================================== */}
+      {/* FOCUSED 2-RESULT LIVE SUMMARY STRIP                                  */}
+      {/* Shows ONLY the two key numbers: Real Imbalance & Density to Set      */}
+      {/* ==================================================================== */}
+      <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-[#E5E9EF] dark:divide-[#2C323B]">
+        {/* Result 1: Реальный разбаланс */}
+        <div className="px-5 py-3.5 flex items-center justify-between gap-4">
           <div className="min-w-0">
-            <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
-              Плотность на колонке
+            <div className="flex items-center gap-1 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+              <span>Реальный разбаланс</span>
+              <InfoTip
+                content={
+                  <div className="space-y-1">
+                    <div>
+                      Фактическая разница между поступившим по УЗГ газом и реализацией по кассе.
+                    </div>
+                    {activeHeadline && (
+                      <div className="pt-1 border-t border-[#2F3640] text-[#CBD3DD] space-y-0.5 font-mono tabular-nums">
+                        <div>Источник: {activeHeadline.label}</div>
+                        {activeHeadline.metrics.receivedM3 !== null && (
+                          <div>Поступило: {formatRuNum(activeHeadline.metrics.receivedM3, 1)} м³</div>
+                        )}
+                        {activeHeadline.metrics.realDensity !== null && (
+                          <div>
+                            Реальная плотность: {formatDensityRu(activeHeadline.metrics.realDensity)} кг/м³
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    <div className="pt-1 border-t border-[#2F3640] text-[#CBD3DD]">
+                      Зелёный — норма · Жёлтый — внимание · Красный — коррекция
+                    </div>
+                  </div>
+                }
+              />
             </div>
-            <div className="mt-0.5 flex items-baseline gap-1.5">
-              <span className="text-lg font-bold font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
-                {formatDensityRu(densityControl.currentDispenserDensity)}
+
+            <div className="mt-1 flex items-baseline gap-2.5 flex-wrap">
+              <span
+                className={`text-2xl font-bold font-mono tabular-nums tracking-tight ${getTrafficLightTextClasses(
+                  activeHeadline?.metrics.trafficLight ?? 'neutral'
+                )}`}
+              >
+                {formatLossPctRu(activeHeadline?.metrics.lossPct)}
               </span>
-              <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">кг/м³</span>
+              {activeHeadline && activeHeadline.metrics.trafficLight !== 'neutral' && (
+                <span
+                  className={`text-xs font-semibold ${getTrafficLightTextClasses(
+                    activeHeadline.metrics.trafficLight
+                  )}`}
+                >
+                  {trafficLightLabelRu(activeHeadline.metrics.trafficLight)}
+                </span>
+              )}
+              {activeHeadline?.metrics.imbalanceM3 !== null &&
+                activeHeadline?.metrics.imbalanceM3 !== undefined && (
+                  <span className="text-xs font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                    {activeHeadline.metrics.imbalanceM3 > 0 ? '+' : ''}
+                    {formatRuNum(activeHeadline.metrics.imbalanceM3, 1)} м³
+                  </span>
+                )}
+              {activeHeadline?.metrics.lowVolumeWarning && (
+                <InfoTip
+                  size="xs"
+                  content={`Малый объём (< ${densityControl.settings.minReliableVolumeM3} м³) — возможна погрешность расчёта.`}
+                  className="text-[#D97706] dark:text-[#F8C446]"
+                />
+              )}
             </div>
-            <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] truncate">
-              {latestDispenserChange
-                ? `с ${isoToRuDate(latestDispenserChange.isoDate)} ${latestDispenserChange.timeHHMM}`
-                : 'базовая уставка'}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => openDispenserChangeModal()}
-            className="text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] underline decoration-dotted underline-offset-4 whitespace-nowrap shrink-0"
-          >
-            Изм.
-          </button>
-        </div>
-
-        <div className="px-4 py-3">
-          <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
-            Плотность реальная
-          </div>
-          <div className="mt-0.5 flex items-baseline gap-1.5">
-            <span className="text-lg font-bold font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
-              {formatDensityRu(latestReference?.metrics.realDensity)}
-            </span>
-            <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">кг/м³</span>
-          </div>
-          <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] truncate">
-            {latestReference ? latestReference.label : 'нет расчётов'}
           </div>
         </div>
 
-        <div className="px-4 py-3">
-          <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
-            % потерь · Разбаланс
-          </div>
-          <div className="mt-0.5 flex items-baseline gap-2">
-            <span
-              className={`text-lg font-bold font-mono tabular-nums ${getTrafficLightTextClasses(
-                latestReference?.metrics.trafficLight ?? 'neutral'
-              )}`}
-            >
-              {formatLossPctRu(latestReference?.metrics.lossPct)}
-            </span>
-            <span
-              className={`text-xs font-semibold ${getTrafficLightTextClasses(
-                latestReference?.metrics.trafficLight ?? 'neutral'
-              )}`}
-            >
-              {trafficLightLabelRu(latestReference?.metrics.trafficLight ?? 'neutral')}
-            </span>
-          </div>
-          <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] font-mono tabular-nums">
-            {latestReference?.metrics.imbalanceM3 !== null &&
-            latestReference?.metrics.imbalanceM3 !== undefined
-              ? `${formatRuNum(latestReference.metrics.imbalanceM3, 1)} м³`
-              : '—'}
-          </div>
-        </div>
-
-        <div className="px-4 py-3 flex items-center justify-between gap-2 bg-[#FFFDF2] dark:bg-[#232012]/60 rounded-b-lg lg:rounded-b-none lg:rounded-r-lg">
+        {/* Result 2: Поставить плотность */}
+        <div className="px-5 py-3.5 flex items-center justify-between gap-4 bg-[#FFFDF2] dark:bg-[#232012]/55 rounded-b-lg md:rounded-b-none md:rounded-r-lg">
           <div className="min-w-0">
-            <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
-              На компе реализации
+            <div className="flex items-center gap-1 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+              <span>Поставить плотность</span>
+              <InfoTip
+                content={
+                  <div className="space-y-1">
+                    <div>{recommendedDensityTooltip}</div>
+                    <div className="pt-1 border-t border-[#2F3640] text-[#CBD3DD] font-mono tabular-nums space-y-0.5">
+                      <div>
+                        Сейчас на колонке: {formatDensityRu(densityControl.currentDispenserDensity)} кг/м³
+                      </div>
+                      {headlineRecDiff !== null && (
+                        <div>
+                          Поправка:{' '}
+                          {Math.abs(headlineRecDiff) < 0.001
+                            ? 'не требуется'
+                            : `${headlineRecDiff > 0 ? '+' : ''}${headlineRecDiff
+                                .toFixed(3)
+                                .replace('.', ',')} кг/м³`}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                }
+              />
             </div>
-            <div className="mt-0.5 flex items-baseline gap-1.5">
-              <span className="text-lg font-bold font-mono tabular-nums text-[#8A6D00] dark:text-[#E6C800]">
-                {formatDensityRu(latestReference?.metrics.recommendedDensity)}
+
+            <div className="mt-1 flex items-baseline gap-2">
+              <span className="text-2xl font-bold font-mono tabular-nums tracking-tight text-[#8A6D00] dark:text-[#E6C800]">
+                {formatDensityRu(activeHeadline?.metrics.recommendedDensity)}
               </span>
-              <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">кг/м³</span>
-            </div>
-            <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] font-mono tabular-nums truncate">
-              {latestReference?.metrics.recommendedDensity !== null &&
-              latestReference?.metrics.recommendedDensity !== undefined
-                ? (() => {
-                    const diff =
-                      latestReference.metrics.recommendedDensity -
-                      densityControl.currentDispenserDensity;
-                    const sign = diff > 0 ? '+' : '';
-                    return Math.abs(diff) < 0.001
-                      ? 'совпадает с колонкой'
-                      : `поправка ${sign}${diff.toFixed(3).replace('.', ',')}`;
-                  })()
-                : 'выполните замер'}
+              <span className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">кг/м³</span>
             </div>
           </div>
-          {latestReference?.metrics.recommendedDensity !== null &&
-            latestReference?.metrics.recommendedDensity !== undefined &&
-            Math.abs(
-              latestReference.metrics.recommendedDensity -
-                densityControl.currentDispenserDensity
-            ) >= 0.001 && (
+
+          {activeHeadline?.metrics.recommendedDensity !== null &&
+            activeHeadline?.metrics.recommendedDensity !== undefined &&
+            headlineRecDiff !== null &&
+            (Math.abs(headlineRecDiff) >= 0.001 ? (
               <button
                 type="button"
                 onClick={() =>
                   openDispenserChangeModal({
-                    density: latestReference.metrics.recommendedDensity!,
-                    note: `Применена рекомендация (${latestReference.label})`,
+                    density: activeHeadline.metrics.recommendedDensity!,
+                    note: `Применена рекомендация (${activeHeadline.label})`,
                   })
                 }
-                className="px-2.5 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md whitespace-nowrap shrink-0 transition-colors"
+                className="px-3.5 py-2 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md whitespace-nowrap shrink-0 transition-colors"
               >
                 Применить
               </button>
-            )}
+            ) : (
+              <span className="text-xs font-medium text-[#186024] dark:text-[#5BD46E] whitespace-nowrap shrink-0">
+                Установлена
+              </span>
+            ))}
         </div>
       </div>
 
       {/* ==================================================================== */}
-      {/* TAB 1: Excel-Style Interactive Density Control Worksheet             */}
+      {/* TAB 1: Minimal Tabular Measurement Sheet                             */}
       {/* ==================================================================== */}
       {subTab === 'measurements' && (
         <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
-          {/* Worksheet Top Control Strip — Mode + Interval + Context */}
-          <div className="px-4 py-3 bg-[#F8F9FA] dark:bg-[#161A1F] border-b border-[#D4DAE1] dark:border-[#3A414B] space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <span className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                  Отсчёт нового замера:
-                </span>
-                <div className="inline-flex items-center p-0.5 bg-[#ECEFF2] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md">
+          {/* Single Quiet Auto-Context Toolbar */}
+          <div className="px-4 py-2.5 bg-[#F8F9FA] dark:bg-[#161A1F] border-b border-[#D4DAE1] dark:border-[#3A414B] flex flex-wrap items-center justify-between gap-3">
+            {/* Interval Mode Segmented Switch */}
+            <div className="flex items-center gap-1.5">
+              <div className="inline-flex items-center p-0.5 bg-[#ECEFF2] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md">
+                <button
+                  type="button"
+                  onClick={() => applyIntervalPreset('shift_start')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                    intervalMode === 'shift_start'
+                      ? 'bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                  }`}
+                >
+                  С начала смены
+                </button>
+                <button
+                  type="button"
+                  disabled={!lastMeasurement}
+                  onClick={() => applyIntervalPreset('prev_measurement')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
+                    intervalMode === 'prev_measurement'
+                      ? 'bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                  }`}
+                >
+                  От прошлого
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyIntervalPreset('manual')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                    intervalMode === 'manual'
+                      ? 'bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                  }`}
+                >
+                  Свой период
+                </button>
+              </div>
+              <InfoTip
+                content={
+                  <div className="space-y-1">
+                    <div>
+                      <strong>С начала смены</strong> — начальный УЗГ и время старта смены подтягиваются автоматически ({activeShiftCtx.shiftLabelRu}).
+                    </div>
+                    <div>
+                      <strong>От прошлого</strong> — отсчёт от конечного УЗГ последнего записанного замера.
+                    </div>
+                    <div>
+                      <strong>Свой период</strong> — ручной выбор даты, времени и начального УЗГ.
+                    </div>
+                  </div>
+                }
+              />
+            </div>
+
+            {/* Quiet Auto-Pulled Values (inline text, clickable to edit) */}
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+              <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                <span>Колонка:</span>
+                <button
+                  type="button"
+                  onClick={() => openDispenserChangeModal()}
+                  className="font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7] hover:text-[#8A6D00] dark:hover:text-[#E6C800] underline decoration-dotted underline-offset-4"
+                >
+                  {formatDensityRu(densityControl.currentDispenserDensity)}
+                </button>
+                <InfoTip
+                  size="xs"
+                  content={
+                    latestDispenserChange
+                      ? `Текущая плотность на колонке (с ${isoToRuDate(latestDispenserChange.isoDate)} ${latestDispenserChange.timeHHMM}). Нажмите на значение, чтобы зафиксировать смену плотности.`
+                      : 'Базовая плотность на колонке. Нажмите на значение, чтобы изменить.'
+                  }
+                />
+              </span>
+
+              <span aria-hidden="true" className="text-[#CBD3DD] dark:text-[#3E4754]">
+                ·
+              </span>
+
+              <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                <span>УЗГ старт:</span>
+                <button
+                  type="button"
+                  onClick={() => setPeriodEditorOpen((v) => !v)}
+                  className={`font-mono tabular-nums font-semibold underline decoration-dotted underline-offset-4 ${
+                    uzgStartMissing
+                      ? 'text-[#B41C1C] dark:text-[#FA7E7E]'
+                      : 'text-[#121417] dark:text-[#F3F5F7] hover:text-[#8A6D00] dark:hover:text-[#E6C800]'
+                  }`}
+                >
+                  {parsedDraft.uzgStart !== null ? formatRuNum(parsedDraft.uzgStart, 0) : 'указать'}
+                </button>
+                <InfoTip size="xs" content={uzgStartSourceNote} />
+              </span>
+
+              <span aria-hidden="true" className="text-[#CBD3DD] dark:text-[#3E4754]">
+                ·
+              </span>
+
+              <button
+                type="button"
+                onClick={() => setPeriodEditorOpen((v) => !v)}
+                className="inline-flex items-center gap-1 font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] hover:text-[#8A6D00] dark:hover:text-[#E6C800] whitespace-nowrap"
+              >
+                <Calendar className="w-3 h-3 text-[#8A94A0]" />
+                <span>{periodLabelShort}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Expandable Override Drawer (hidden by default unless user clicks Period/Start or Start UZG is missing) */}
+          {(periodEditorOpen || uzgStartMissing) && (
+            <div className="px-4 py-2.5 bg-[#FCFCFD] dark:bg-[#14181D] border-b border-[#DDE2E8] dark:border-[#2E343E] flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1">
+                  <input
+                    type="date"
+                    aria-label="Дата начала замера"
+                    value={startIsoDate}
+                    onChange={(e) => {
+                      setStartIsoDate(e.target.value);
+                      setManualPeriodTouched(true);
+                    }}
+                    className="h-7 px-1.5 text-xs font-mono bg-white dark:bg-[#121519] border border-[#D4DAE1] dark:border-[#3A414B] rounded text-[#121417] dark:text-[#F3F5F7]"
+                  />
+                  <input
+                    type="time"
+                    aria-label="Время начала замера"
+                    value={startTime}
+                    onChange={(e) => {
+                      setStartTime(e.target.value);
+                      setManualPeriodTouched(true);
+                    }}
+                    className="h-7 px-1.5 text-xs font-mono bg-white dark:bg-[#121519] border border-[#D4DAE1] dark:border-[#3A414B] rounded text-[#121417] dark:text-[#F3F5F7]"
+                  />
+                  <span className="text-[#8A94A0] px-0.5">→</span>
+                  <input
+                    type="date"
+                    aria-label="Дата конца замера"
+                    value={endIsoDate}
+                    onChange={(e) => {
+                      setEndIsoDate(e.target.value);
+                      setManualPeriodTouched(true);
+                    }}
+                    className="h-7 px-1.5 text-xs font-mono bg-white dark:bg-[#121519] border border-[#D4DAE1] dark:border-[#3A414B] rounded text-[#121417] dark:text-[#F3F5F7]"
+                  />
+                  <input
+                    type="time"
+                    aria-label="Время конца замера"
+                    value={endTime}
+                    onChange={(e) => {
+                      setEndTime(e.target.value);
+                      setManualPeriodTouched(true);
+                    }}
+                    className="h-7 px-1.5 text-xs font-mono bg-white dark:bg-[#121519] border border-[#D4DAE1] dark:border-[#3A414B] rounded text-[#121417] dark:text-[#F3F5F7]"
+                  />
                   <button
                     type="button"
-                    onClick={() => applyIntervalPreset('shift_start')}
-                    className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                      intervalMode === 'shift_start'
-                        ? 'bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-                    }`}
+                    onClick={() => {
+                      const now = getCurrentLocalDateTime();
+                      setEndIsoDate(now.isoDate);
+                      setEndTime(now.timeHHMM);
+                      setManualPeriodTouched(false);
+                    }}
+                    className="inline-flex items-center gap-1 h-7 px-2 text-[11px] font-medium text-[#8A6D00] dark:text-[#E6C800] hover:bg-[#FAF0BE]/40 dark:hover:bg-[#322C13]/60 rounded whitespace-nowrap shrink-0"
                   >
-                    С начала смены
+                    <Clock className="w-3 h-3" />
+                    Сейчас
                   </button>
-                  <button
-                    type="button"
-                    disabled={!lastMeasurement}
-                    onClick={() => applyIntervalPreset('prev_measurement')}
-                    className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
-                      intervalMode === 'prev_measurement'
-                        ? 'bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <label className="text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap">
+                    УЗГ старт:
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    aria-label="УЗГ начальный, м³"
+                    placeholder="22357617"
+                    value={uzgStartStr}
+                    onChange={(e) => setUzgStartStr(e.target.value)}
+                    className={`w-28 h-7 px-2 text-right font-mono tabular-nums bg-white dark:bg-[#121519] border rounded text-[#121417] dark:text-[#F3F5F7] focus:outline-none ${
+                      uzgStartMissing
+                        ? 'border-[#DC2626] dark:border-[#F87171]'
+                        : 'border-[#D4DAE1] dark:border-[#3A414B] focus:border-[#E6C800]'
                     }`}
-                  >
-                    Цепочка от прошлого УЗГ
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyIntervalPreset('manual')}
-                    className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                      intervalMode === 'manual'
-                        ? 'bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-                    }`}
-                  >
-                    Произвольный
-                  </button>
+                  />
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <label className="text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap">
+                    Колонка:
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    aria-label="Плотность на колонке для замера"
+                    placeholder="0,675"
+                    value={dispenserDensityStr}
+                    onChange={(e) => setDispenserDensityStr(e.target.value)}
+                    className="w-20 h-7 px-2 text-right font-mono tabular-nums bg-white dark:bg-[#121519] border border-[#D4DAE1] dark:border-[#3A414B] focus:border-[#E6C800] focus:outline-none rounded text-[#121417] dark:text-[#F3F5F7]"
+                  />
                 </div>
               </div>
 
-              {/* Compact Interval Picker for Shelf Sync */}
-              <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                <span className="text-[#5B6470] dark:text-[#A7B0BA]">Интервал Shelf:</span>
-                <input
-                  type="date"
-                  aria-label="Дата начала замера"
-                  value={startIsoDate}
-                  onChange={(e) => setStartIsoDate(e.target.value)}
-                  className="h-7 px-1.5 text-xs font-mono bg-white dark:bg-[#121519] border border-[#D4DAE1] dark:border-[#3A414B] rounded text-[#121417] dark:text-[#F3F5F7]"
-                />
-                <input
-                  type="time"
-                  aria-label="Время начала замера"
-                  value={startTime}
-                  onChange={(e) => setStartTime(e.target.value)}
-                  className="h-7 px-1.5 text-xs font-mono bg-white dark:bg-[#121519] border border-[#D4DAE1] dark:border-[#3A414B] rounded text-[#121417] dark:text-[#F3F5F7]"
-                />
-                <span className="text-[#8A94A0]">→</span>
-                <input
-                  type="date"
-                  aria-label="Дата конца замера"
-                  value={endIsoDate}
-                  onChange={(e) => setEndIsoDate(e.target.value)}
-                  className="h-7 px-1.5 text-xs font-mono bg-white dark:bg-[#121519] border border-[#D4DAE1] dark:border-[#3A414B] rounded text-[#121417] dark:text-[#F3F5F7]"
-                />
-                <input
-                  type="time"
-                  aria-label="Время конца замера"
-                  value={endTime}
-                  onChange={(e) => setEndTime(e.target.value)}
-                  className="h-7 px-1.5 text-xs font-mono bg-white dark:bg-[#121519] border border-[#D4DAE1] dark:border-[#3A414B] rounded text-[#121417] dark:text-[#F3F5F7]"
-                />
+              {!uzgStartMissing && (
                 <button
                   type="button"
-                  onClick={() => {
-                    const now = getCurrentLocalDateTime();
-                    setEndIsoDate(now.isoDate);
-                    setEndTime(now.timeHHMM);
-                  }}
-                  title="Установить текущее время снятия УЗГ"
-                  className="inline-flex items-center gap-1 h-7 px-2 text-[11px] font-medium text-[#8A6D00] dark:text-[#E6C800] hover:bg-[#FAF0BE]/40 dark:hover:bg-[#322C13]/60 rounded transition-colors whitespace-nowrap shrink-0"
+                  onClick={() => setPeriodEditorOpen(false)}
+                  className="text-[11px] font-medium text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] whitespace-nowrap shrink-0"
                 >
-                  <Clock className="w-3 h-3" />
-                  Сейчас
+                  Скрыть
                 </button>
-              </div>
+              )}
             </div>
+          )}
 
-            {/* Quiet Guidance Line (replaces Excel's harsh red "ячейку К4 вносить при первом замере") */}
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                {uzgStartMissing ? (
-                  <span className="inline-flex items-center gap-1.5 text-[#B41C1C] dark:text-[#FA7E7E] font-medium">
-                    <Info className="w-3.5 h-3.5 shrink-0" />
-                    При первом замере внесите начальное показание УЗГ вручную — далее оно подставится автоматически
-                  </span>
-                ) : intervalMode === 'shift_start' ? (
-                  <span>
-                    Смена:{' '}
-                    <strong className="text-[#121417] dark:text-[#F3F5F7] font-medium">
-                      {activeShiftCtx.shiftLabelRu}
-                    </strong>{' '}
-                    · Начальный УЗГ подтянут из журнала ({activeShiftCtx.uzgSourceLabel || 'журнал'})
-                  </span>
-                ) : intervalMode === 'prev_measurement' && lastMeasurement ? (
-                  <span>
-                    Цепочка активна · Начальный УЗГ взят из конечного УЗГ замера №
-                    {measurementRows.length} (как формула переноса в Excel)
-                  </span>
-                ) : (
-                  <span>Произвольный интервал · Введите начальный и конечный УЗГ в рабочей строке ниже</span>
-                )}
-              </div>
-
-              <div className="flex items-center gap-2 whitespace-nowrap">
-                <span>Светофор:</span>
-                <span className="font-medium text-[#186024] dark:text-[#5BD46E]">Норма</span>
-                <span aria-hidden="true">/</span>
-                <span className="font-medium text-[#8A5A00] dark:text-[#F8C446]">Внимание</span>
-                <span aria-hidden="true">/</span>
-                <span className="font-medium text-[#B41C1C] dark:text-[#FA7E7E]">Коррекция</span>
-              </div>
-            </div>
-
-            {/* Shelf Breakdown Strip (when pulled) */}
-            {shelfBreakdown && (
-              <div className="text-xs text-[#5B6470] dark:text-[#A7B0BA] flex flex-wrap items-center gap-x-3 gap-y-1 bg-white dark:bg-[#1B1F24] border border-[#DDE2E8] dark:border-[#2E343E] rounded px-3 py-1.5">
-                <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                  Shelf ({formatRuNum(shelfBreakdown.totalSoldM3, 2)} м³):
-                </span>
-                <span className="font-mono tabular-nums">
-                  Нал: {formatRuNum(shelfBreakdown.breakdown.cash, 2)}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">
-                  Банк: {formatRuNum(shelfBreakdown.breakdown.bank, 2)}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">
-                  Топ.карта: {formatRuNum(shelfBreakdown.breakdown.fuelCard, 2)}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">
-                  Ведомость: {formatRuNum(shelfBreakdown.breakdown.statement, 2)}
-                </span>
-                {shelfBreakdown.breakdown.other > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono tabular-nums">
-                      Прочее: {formatRuNum(shelfBreakdown.breakdown.other, 2)}
-                    </span>
-                  </>
-                )}
-                {shelfBreakdown.returnsM3 > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono tabular-nums text-[#B41C1C] dark:text-[#FA7E7E]">
-                      Возвраты: −{formatRuNum(shelfBreakdown.returnsM3, 2)} м³
-                    </span>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Unified Excel-Inspired Spreadsheet Grid */}
+          {/* Clean 6-Column Single-Header Table */}
           <div className="overflow-x-auto">
             <table className="w-full text-xs border-collapse">
               <thead>
-                {/* Row 1: 3-Zone Group Headers mirroring Excel G–L | M–R (yellow) | T (separated) */}
-                <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] text-[11px] font-semibold">
-                  <th
-                    colSpan={5}
-                    className={`py-1.5 px-3 text-left bg-[#F4F5F7] dark:bg-[#21262D] text-[#5B6470] dark:text-[#A7B0BA] ${cellBorder}`}
-                  >
-                    Входные данные (касса, колонка, счётчик УЗГ)
+                <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] bg-[#F4F5F7] dark:bg-[#20252C] text-[11px] font-semibold text-[#3E4652] dark:text-[#C5CDD8]">
+                  <th className={`py-2.5 px-3 text-left min-w-[148px] ${cellBorder}`}>
+                    <span className="inline-flex items-center gap-1">
+                      <span>Период</span>
+                      <InfoTip
+                        size="xs"
+                        content="Интервал замера. Наведите на значок информации в строке, чтобы увидеть УЗГ старт, поступивший объём и реальную плотность."
+                      />
+                    </span>
+                  </th>
+                  <th className={`py-2.5 px-3 text-right min-w-[155px] ${cellBorder}`}>
+                    <span className="inline-flex items-center justify-end gap-1">
+                      <span>УЗГ сейчас, м³</span>
+                      <InfoTip
+                        size="xs"
+                        content="Текущее показание счётчика УЗГ (вносится вручную). Начальный УЗГ подтягивается автоматически."
+                      />
+                    </span>
+                  </th>
+                  <th className={`py-2.5 px-3 text-right min-w-[185px] ${cellBorder}`}>
+                    <span className="inline-flex items-center justify-end gap-1">
+                      <span>Реализация, м³</span>
+                      <InfoTip
+                        size="xs"
+                        content="Продано газа по кассе за период. Нажмите «Shelf» для автозагрузки по всем видам оплаты или введите вручную."
+                      />
+                    </span>
+                  </th>
+                  <th className={`py-2.5 px-3 text-right min-w-[148px] ${cellBorder}`}>
+                    <span className="inline-flex items-center justify-end gap-1">
+                      <span>Разбаланс</span>
+                      <InfoTip
+                        size="xs"
+                        content="Фактический разбаланс в % и м³. Зелёный — норма, жёлтый — внимание, красный — требуется коррекция плотности."
+                      />
+                    </span>
                   </th>
                   <th
-                    colSpan={4}
-                    className={`py-1.5 px-3 text-center ${calcHeaderBg}`}
+                    className={`py-2.5 px-3 text-right min-w-[145px] bg-[#FAF6DD] dark:bg-[#2A2613] text-[#6B5400] dark:text-[#F0D55A] ${targetSep} ${cellBorder}`}
                   >
-                    Авторасчёт баланса и реальной плотности
+                    <span className="inline-flex items-center justify-end gap-1">
+                      <span>Поставить плотность</span>
+                      <InfoTip size="xs" content={recommendedDensityTooltip} />
+                    </span>
                   </th>
-                  <th
-                    colSpan={2}
-                    className={`py-1.5 px-3 text-center bg-[#ECEFF2] dark:bg-[#1E232A] text-[#121417] dark:text-[#F3F5F7] ${targetSep}`}
-                  >
-                    Уставка на компьютер
-                  </th>
-                </tr>
-
-                {/* Row 2: Exact Familiar Excel Column Titles */}
-                <tr className="border-b-2 border-[#C5CDD8] dark:border-[#3F4856] text-[11px] leading-tight">
-                  <th
-                    className={`py-2.5 px-2.5 text-left font-semibold bg-[#F8F9FA] dark:bg-[#1E232A] text-[#3E4652] dark:text-[#C5CDD8] min-w-[144px] ${cellBorder}`}
-                  >
-                    № · Период
-                  </th>
-                  <th
-                    className={`py-2.5 px-2.5 text-right font-semibold bg-[#F8F9FA] dark:bg-[#1E232A] text-[#121417] dark:text-[#F3F5F7] min-w-[152px] ${cellBorder}`}
-                  >
-                    Реализация
-                    <div className="text-[10px] font-normal text-[#5B6470] dark:text-[#8E98A4]">
-                      по кассе, м³
-                    </div>
-                  </th>
-                  <th
-                    className={`py-2.5 px-2.5 text-right font-semibold bg-[#F8F9FA] dark:bg-[#1E232A] text-[#121417] dark:text-[#F3F5F7] min-w-[92px] ${cellBorder}`}
-                  >
-                    Плотность
-                    <div className="text-[10px] font-normal text-[#5B6470] dark:text-[#8E98A4]">
-                      на колонке
-                    </div>
-                  </th>
-                  <th
-                    className={`py-2.5 px-2.5 text-right font-semibold bg-[#F8F9FA] dark:bg-[#1E232A] text-[#121417] dark:text-[#F3F5F7] min-w-[112px] ${cellBorder}`}
-                  >
-                    УЗГ начало
-                    <div className="text-[10px] font-normal text-[#5B6470] dark:text-[#8E98A4]">
-                      счётчик, м³
-                    </div>
-                  </th>
-                  <th
-                    className={`py-2.5 px-2.5 text-right font-semibold bg-[#F8F9FA] dark:bg-[#1E232A] text-[#121417] dark:text-[#F3F5F7] min-w-[118px] ${cellBorder}`}
-                  >
-                    УЗГ конец
-                    <div className="text-[10px] font-normal text-[#5B6470] dark:text-[#8E98A4]">
-                      текущий, м³
-                    </div>
-                  </th>
-                  <th
-                    className={`py-2.5 px-2.5 text-right font-semibold ${calcHeaderBg} min-w-[92px] ${cellBorder}`}
-                  >
-                    Поступило
-                    <div className="text-[10px] font-normal opacity-80">м³</div>
-                  </th>
-                  <th
-                    className={`py-2.5 px-2.5 text-right font-semibold ${calcHeaderBg} min-w-[92px] ${cellBorder}`}
-                  >
-                    Плотность
-                    <div className="text-[10px] font-normal opacity-80">реальная</div>
-                  </th>
-                  <th
-                    className={`py-2.5 px-2.5 text-right font-semibold ${calcHeaderBg} min-w-[88px] ${cellBorder}`}
-                  >
-                    Разбаланс
-                    <div className="text-[10px] font-normal opacity-80">м³</div>
-                  </th>
-                  <th
-                    className={`py-2.5 px-2.5 text-right font-semibold ${calcHeaderBg} min-w-[108px]`}
-                  >
-                    % потерь
-                    <div className="text-[10px] font-normal opacity-80">светофор</div>
-                  </th>
-                  <th
-                    className={`py-2.5 px-2.5 text-right font-semibold bg-[#F4F5F7] dark:bg-[#21262D] text-[#121417] dark:text-[#F3F5F7] min-w-[116px] ${targetSep} ${cellBorder}`}
-                  >
-                    На компе
-                    <div className="text-[10px] font-normal text-[#5B6470] dark:text-[#8E98A4]">
-                      реализации
-                    </div>
-                  </th>
-                  <th className="py-2.5 px-2 text-center font-semibold bg-[#F4F5F7] dark:bg-[#21262D] text-[#5B6470] dark:text-[#A7B0BA] w-[86px]">
-                    Действие
-                  </th>
+                  <th className="py-2.5 px-2 text-center w-[106px]" aria-label="Действие" />
                 </tr>
               </thead>
 
-              <tbody className="divide-y divide-[#DDE2E8] dark:divide-[#2E343E]">
-                {/* Recorded Measurements (Chronological, top to bottom just like Excel rows 1..N) */}
-                {filteredMeasurementRows.map(({ entry, metrics }, idx) => {
-                  const canEdit = canOperatorEditMeasurement(entry);
-                  const sameDay = entry.startIsoDate === entry.endIsoDate;
-                  const prevEntry = idx > 0 ? filteredMeasurementRows[idx - 1].entry : null;
-                  const chainedFromPrev =
-                    prevEntry !== null && Math.abs(entry.uzgStartM3 - prevEntry.uzgEndM3) < 0.01;
-
-                  return (
-                    <tr
-                      key={entry.id}
-                      className="group hover:bg-[#F7F9FB] dark:hover:bg-[#222830]/70 transition-colors"
-                    >
-                      {/* № + Period */}
-                      <td className={`py-2 px-2.5 whitespace-nowrap ${cellBorder}`}>
-                        <div className="flex items-baseline gap-1.5">
-                          <span className="font-mono tabular-nums text-[11px] font-semibold text-[#5B6470] dark:text-[#8E98A4]">
-                            {idx + 1}
-                          </span>
-                          <span className="font-mono tabular-nums text-xs text-[#121417] dark:text-[#F3F5F7]">
-                            {sameDay
-                              ? `${isoToRuDate(entry.startIsoDate).slice(0, 5)} ${entry.startTime}–${entry.endTime}`
-                              : `${isoToRuDate(entry.startIsoDate).slice(0, 5)} ${entry.startTime} → ${isoToRuDate(entry.endIsoDate).slice(0, 5)} ${entry.endTime}`}
-                          </span>
-                        </div>
-                        <div className="text-[10px] text-[#5B6470] dark:text-[#8E98A4] flex items-center gap-1 mt-0.5">
-                          <span>
-                            {entry.realizationSource === 'shelf'
-                              ? 'Shelf'
-                              : entry.realizationSource === 'journal'
-                                ? 'Журнал'
-                                : 'Вручную'}
-                          </span>
-                          {entry.createdBy && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="truncate max-w-[90px]">{entry.createdBy}</span>
-                            </>
-                          )}
-                          {entry.note && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="truncate max-w-[110px]" title={entry.note}>
-                                {entry.note}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                      </td>
-
-                      {/* Реализация по кассе */}
-                      <td
-                        className={`py-2 px-2.5 text-right font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7] ${cellBorder}`}
-                      >
-                        {formatRuNum(entry.soldM3, 1)}
-                      </td>
-
-                      {/* Плотность на колонке */}
-                      <td
-                        className={`py-2 px-2.5 text-right font-mono tabular-nums font-medium text-[#121417] dark:text-[#F3F5F7] ${cellBorder}`}
-                      >
-                        {formatDensityRu(entry.dispenserDensity)}
-                      </td>
-
-                      {/* УЗГ начало (subtle highlight if chained, like K5 in Excel) */}
-                      <td
-                        className={`py-2 px-2.5 text-right font-mono tabular-nums ${
-                          chainedFromPrev
-                            ? 'bg-[#FDF7D5]/55 dark:bg-[#2C2711]/40 text-[#47505C] dark:text-[#B9C2CE]'
-                            : 'text-[#5B6470] dark:text-[#A7B0BA]'
-                        } ${cellBorder}`}
-                        title={
-                          chainedFromPrev
-                            ? `Перенесено из конечного УЗГ замера №${idx}`
-                            : undefined
-                        }
-                      >
-                        {formatRuNum(entry.uzgStartM3, 0)}
-                      </td>
-
-                      {/* УЗГ конец */}
-                      <td
-                        className={`py-2 px-2.5 text-right font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7] ${cellBorder}`}
-                      >
-                        {formatRuNum(entry.uzgEndM3, 0)}
-                      </td>
-
-                      {/* Поступило м³ */}
-                      <td
-                        className={`py-2 px-2.5 text-right font-mono tabular-nums font-medium text-[#121417] dark:text-[#F3F5F7] ${calcCellBg} ${cellBorder}`}
-                      >
-                        <div className="inline-flex items-center justify-end gap-1">
-                          {metrics.lowVolumeWarning && (
-                            <span
-                              title={`Малый объём (< ${densityControl.settings.minReliableVolumeM3} м³)`}
-                            >
-                              <AlertTriangle className="w-3 h-3 text-[#D97706] dark:text-[#F8C446]" />
-                            </span>
-                          )}
-                          {formatRuNum(metrics.receivedM3, 1)}
-                        </div>
-                      </td>
-
-                      {/* Плотность реальная */}
-                      <td
-                        className={`py-2 px-2.5 text-right font-mono tabular-nums font-bold text-[#121417] dark:text-[#F3F5F7] ${calcCellBg} ${cellBorder}`}
-                      >
-                        {formatDensityRu(metrics.realDensity)}
-                      </td>
-
-                      {/* Разбаланс */}
-                      <td
-                        className={`py-2 px-2.5 text-right font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7] ${calcCellBg} ${cellBorder}`}
-                      >
-                        {metrics.imbalanceM3 !== null
-                          ? formatRuNum(metrics.imbalanceM3, 1)
-                          : '—'}
-                      </td>
-
-                      {/* % потерь (full-cell traffic light conditional formatting) */}
-                      <td
-                        className={`py-2 px-2.5 text-right whitespace-nowrap ${getTrafficLightTdClasses(
-                          metrics.trafficLight
-                        )}`}
-                      >
-                        <div className="font-mono tabular-nums font-bold text-xs leading-tight">
-                          {formatLossPctRu(metrics.lossPct)}
-                        </div>
-                        <div className="text-[10px] font-medium opacity-90 leading-tight">
-                          {trafficLightLabelRu(metrics.trafficLight)}
-                        </div>
-                      </td>
-
-                      {/* На компе реализации (separated right column like Excel Col T) */}
-                      <td
-                        className={`py-2 px-2.5 text-right whitespace-nowrap bg-[#FCFCFD] dark:bg-[#191D23] ${targetSep} ${cellBorder}`}
-                      >
-                        <div className="font-mono tabular-nums font-bold text-[13px] text-[#8A6D00] dark:text-[#E6C800] leading-tight">
-                          {formatDensityRu(metrics.recommendedDensity)}
-                        </div>
-                        {entry.appliedNewDensity !== null &&
-                          entry.appliedNewDensity !== undefined && (
-                            <div className="text-[10px] font-mono tabular-nums text-[#186024] dark:text-[#5BD46E] inline-flex items-center gap-0.5 mt-0.5">
-                              <ArrowRight className="w-2.5 h-2.5" />
-                              {formatDensityRu(entry.appliedNewDensity)}
-                            </div>
-                          )}
-                      </td>
-
-                      {/* Actions */}
-                      <td className="py-2 px-2 text-center whitespace-nowrap bg-[#FCFCFD] dark:bg-[#191D23]">
-                        <div className="inline-flex items-center justify-center gap-0.5">
-                          {metrics.recommendedDensity !== null &&
-                            Math.abs(
-                              metrics.recommendedDensity -
-                                densityControl.currentDispenserDensity
-                            ) >= 0.001 && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  openDispenserChangeModal({
-                                    density: metrics.recommendedDensity!,
-                                    note: `По замеру №${idx + 1} (${isoToRuDate(entry.endIsoDate)} ${entry.endTime})`,
-                                  })
-                                }
-                                title="Зафиксировать эту рекомендуемую плотность на колонке"
-                                className="p-1 text-[#8A6D00] dark:text-[#E6C800] hover:bg-[#FAF0BE]/50 dark:hover:bg-[#322C13] rounded"
-                              >
-                                <Check className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          {canEdit && (
-                            <button
-                              type="button"
-                              onClick={() => openEditMeasurement(entry)}
-                              title="Редактировать замер"
-                              className="p-1 text-[#5B6470] hover:text-[#121417] dark:hover:text-[#F3F5F7] rounded hover:bg-[#ECEFF2] dark:hover:bg-[#2C323B]"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          {canManageDensity && (
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteMeasurement(entry.id)}
-                              title="Удалить замер"
-                              className="p-1 text-[#5B6470] hover:text-[#DC2626] dark:hover:text-[#F87171] rounded hover:bg-[#FEF2F2] dark:hover:bg-[#2E1619]"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-
+              <tbody className="divide-y divide-[#E4E8EE] dark:divide-[#2C323B]">
                 {/* ========================================================== */}
-                {/* ACTIVE LIVE WORKSHEET ENTRY ROW (mirrors Excel row N+1!)   */}
+                {/* ACTIVE LIVE INPUT ROW (pinned at top for instant access)   */}
                 {/* ========================================================== */}
                 <tr
                   onKeyDown={handleRowKeyDown}
-                  className="bg-[#F8FAFD] dark:bg-[#161B22] border-t-2 border-t-[#E6C800]/80"
+                  className="bg-[#F9FBFE] dark:bg-[#171C23] border-b-2 border-b-[#E6C800]/70"
                 >
-                  {/* Row Number + Active Interval */}
-                  <td className={`py-2 px-2.5 align-middle whitespace-nowrap ${cellBorder}`}>
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono tabular-nums text-[11px] font-bold text-[#8A6D00] dark:text-[#E6C800]">
-                        {filteredMeasurementRows.length + 1}
-                      </span>
-                      <span className="text-[11px] font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                        Новый замер
-                      </span>
+                  {/* Период */}
+                  <td className={`py-2.5 px-3 align-middle whitespace-nowrap ${cellBorder}`}>
+                    <div className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                      Новый замер
                     </div>
-                    <div className="text-[10px] font-mono tabular-nums text-[#5B6470] dark:text-[#8E98A4] mt-0.5">
-                      {startIsoDate === endIsoDate
-                        ? `${isoToRuDate(startIsoDate).slice(0, 5)} ${startTime}–${endTime}`
-                        : `${isoToRuDate(startIsoDate).slice(0, 5)} ${startTime} → ${endTime}`}
+                    <div className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#8E98A4]">
+                      {periodLabelShort}
                     </div>
                   </td>
 
-                  {/* Реализация по кассе + Inline 1-Click Shelf Button */}
-                  <td className={`py-1.5 px-1.5 align-middle ${cellBorder}`}>
-                    <div className="flex items-center gap-1">
+                  {/* УЗГ сейчас, м³ (primary manual input) */}
+                  <td className={`py-2 px-2.5 align-middle ${cellBorder}`}>
+                    <input
+                      ref={uzgEndInputRef}
+                      type="text"
+                      inputMode="decimal"
+                      aria-label="УЗГ сейчас, м³"
+                      placeholder="Счётчик УЗГ"
+                      value={uzgEndStr}
+                      onChange={(e) => setUzgEndStr(e.target.value)}
+                      className="w-full h-9 px-2.5 text-right text-sm font-mono tabular-nums font-semibold bg-white dark:bg-[#0F1216] border-2 border-[#E6C800]/85 focus:border-[#E6C800] focus:outline-none rounded-md text-[#121417] dark:text-[#F3F5F7]"
+                    />
+                  </td>
+
+                  {/* Реализация, м³ + 1-click Shelf button */}
+                  <td className={`py-2 px-2.5 align-middle ${cellBorder}`}>
+                    <div className="flex items-center gap-1.5">
                       <input
                         type="text"
                         inputMode="decimal"
-                        aria-label="Реализация по кассе, м³"
+                        aria-label="Реализация, м³"
                         placeholder="м³"
                         value={soldStr}
                         onChange={(e) => {
                           setSoldStr(e.target.value);
                           setRealizationSource('manual');
+                          setShelfBreakdown(null);
                         }}
-                        className="min-w-0 flex-1 h-8 px-2 text-right text-xs font-mono tabular-nums font-medium bg-white dark:bg-[#0F1216] border border-[#CBD3DD] dark:border-[#3A414B] focus:border-[#E6C800] focus:outline-none rounded text-[#121417] dark:text-[#F3F5F7]"
+                        className="min-w-0 flex-1 h-9 px-2.5 text-right text-sm font-mono tabular-nums font-medium bg-white dark:bg-[#0F1216] border border-[#CBD3DD] dark:border-[#3A414B] focus:border-[#E6C800] focus:outline-none rounded-md text-[#121417] dark:text-[#F3F5F7]"
                       />
                       <button
                         type="button"
@@ -1724,223 +1601,345 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
                         onClick={() => void handlePullShelfForMeasurement()}
                         title={
                           shelfConfigured
-                            ? 'Подтянуть полную реализацию по всем видам оплаты из Shelf за выбранный интервал'
+                            ? 'Подтянуть реализацию из Shelf'
                             : 'Shelf не настроен в .env'
                         }
-                        className="inline-flex items-center gap-1 h-8 px-2 text-[11px] font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] disabled:opacity-45 rounded whitespace-nowrap shrink-0 transition-colors"
+                        className="inline-flex items-center gap-1 h-9 px-2.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] disabled:opacity-45 rounded-md whitespace-nowrap shrink-0 transition-colors"
                       >
                         <RefreshCw
-                          className={`w-3 h-3 ${shelfLoading ? 'animate-spin' : ''}`}
+                          className={`w-3.5 h-3.5 ${shelfLoading ? 'animate-spin' : ''}`}
                         />
                         Shelf
                       </button>
+                      {shelfBreakdown && (
+                        <InfoTip
+                          size="xs"
+                          content={
+                            <div className="font-mono tabular-nums space-y-0.5">
+                              <div className="font-sans font-semibold text-white mb-1">
+                                Детализация Shelf ({formatRuNum(shelfBreakdown.totalSoldM3, 2)} м³)
+                              </div>
+                              <div>Наличные: {formatRuNum(shelfBreakdown.breakdown.cash, 2)} м³</div>
+                              <div>Банк: {formatRuNum(shelfBreakdown.breakdown.bank, 2)} м³</div>
+                              <div>
+                                Топ. карта: {formatRuNum(shelfBreakdown.breakdown.fuelCard, 2)} м³
+                              </div>
+                              <div>
+                                Ведомость: {formatRuNum(shelfBreakdown.breakdown.statement, 2)} м³
+                              </div>
+                              {shelfBreakdown.breakdown.other > 0 && (
+                                <div>
+                                  Прочее: {formatRuNum(shelfBreakdown.breakdown.other, 2)} м³
+                                </div>
+                              )}
+                              {shelfBreakdown.returnsM3 > 0 && (
+                                <div className="text-[#FA7E7E]">
+                                  Возвраты: −{formatRuNum(shelfBreakdown.returnsM3, 2)} м³
+                                </div>
+                              )}
+                            </div>
+                          }
+                        />
+                      )}
                     </div>
-                  </td>
-
-                  {/* Плотность на колонке */}
-                  <td className={`py-1.5 px-1.5 align-middle ${cellBorder}`}>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      aria-label="Плотность на колонке"
-                      placeholder="0,675"
-                      value={dispenserDensityStr}
-                      onChange={(e) => setDispenserDensityStr(e.target.value)}
-                      className="w-full h-8 px-2 text-right text-xs font-mono tabular-nums bg-white dark:bg-[#0F1216] border border-[#CBD3DD] dark:border-[#3A414B] focus:border-[#E6C800] focus:outline-none rounded text-[#121417] dark:text-[#F3F5F7]"
-                    />
-                  </td>
-
-                  {/* УЗГ начало (highlights warmly when auto-filled or warns softly if missing) */}
-                  <td
-                    className={`py-1.5 px-1.5 align-middle ${
-                      uzgStartMissing
-                        ? 'bg-[#FEF2F2]/70 dark:bg-[#2F1518]/50'
-                        : 'bg-[#FDF7D5]/55 dark:bg-[#2C2711]/40'
-                    } ${cellBorder}`}
-                  >
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      aria-label="УЗГ начальный, м³"
-                      placeholder="22357617"
-                      value={uzgStartStr}
-                      onChange={(e) => setUzgStartStr(e.target.value)}
-                      className={`w-full h-8 px-2 text-right text-xs font-mono tabular-nums bg-white dark:bg-[#0F1216] border rounded text-[#121417] dark:text-[#F3F5F7] focus:outline-none ${
-                        uzgStartMissing
-                          ? 'border-[#DC2626] dark:border-[#F87171]'
-                          : 'border-[#CBD3DD] dark:border-[#3A414B] focus:border-[#E6C800]'
-                      }`}
-                    />
-                    {uzgStartHint && (
-                      <div
-                        className={`text-[9px] text-right truncate mt-0.5 px-0.5 ${
-                          uzgStartMissing
-                            ? 'text-[#B41C1C] dark:text-[#FA7E7E] font-medium'
-                            : 'text-[#6E7782] dark:text-[#8E98A4]'
-                        }`}
-                        title={uzgStartHint}
-                      >
-                        {uzgStartHint}
-                      </div>
-                    )}
-                  </td>
-
-                  {/* УЗГ конец — primary active focus cell */}
-                  <td className={`py-1.5 px-1.5 align-middle ${cellBorder}`}>
-                    <input
-                      ref={uzgEndInputRef}
-                      type="text"
-                      inputMode="decimal"
-                      aria-label="УЗГ конечный, м³"
-                      placeholder="Счётчик УЗГ"
-                      value={uzgEndStr}
-                      onChange={(e) => setUzgEndStr(e.target.value)}
-                      className="w-full h-8 px-2 text-right text-xs font-mono tabular-nums font-semibold bg-white dark:bg-[#0F1216] border-2 border-[#E6C800]/80 focus:border-[#E6C800] focus:outline-none rounded text-[#121417] dark:text-[#F3F5F7]"
-                    />
-                  </td>
-
-                  {/* Live Computed: Поступило м³ */}
-                  <td
-                    className={`py-2 px-2.5 text-right align-middle font-mono tabular-nums font-medium ${calcCellBg} ${cellBorder} ${
-                      draftMetrics.receivedM3 !== null && draftMetrics.receivedM3 > 0
-                        ? 'text-[#121417] dark:text-[#F3F5F7]'
-                        : 'text-[#8A94A0] dark:text-[#6E7782]'
-                    }`}
-                  >
-                    {draftMetrics.receivedM3 !== null && draftMetrics.receivedM3 > 0 ? (
-                      <div className="inline-flex items-center justify-end gap-1">
-                        {draftMetrics.lowVolumeWarning && (
-                          <span
-                            title={`Малый объём (< ${densityControl.settings.minReliableVolumeM3} м³)`}
-                          >
-                            <AlertTriangle className="w-3 h-3 text-[#D97706] dark:text-[#F8C446]" />
-                          </span>
-                        )}
-                        {formatRuNum(draftMetrics.receivedM3, 1)}
-                      </div>
-                    ) : (
-                      '—'
-                    )}
-                  </td>
-
-                  {/* Live Computed: Плотность реальная */}
-                  <td
-                    className={`py-2 px-2.5 text-right align-middle font-mono tabular-nums font-bold ${calcCellBg} ${cellBorder} ${
-                      draftMetrics.realDensity !== null
-                        ? 'text-[#121417] dark:text-[#F3F5F7]'
-                        : 'text-[#8A94A0] dark:text-[#6E7782]'
-                    }`}
-                  >
-                    {formatDensityRu(draftMetrics.realDensity)}
                   </td>
 
                   {/* Live Computed: Разбаланс */}
                   <td
-                    className={`py-2 px-2.5 text-right align-middle font-mono tabular-nums font-semibold ${calcCellBg} ${cellBorder} ${
-                      draftMetrics.imbalanceM3 !== null && draftMetrics.receivedM3 && draftMetrics.receivedM3 > 0
-                        ? 'text-[#121417] dark:text-[#F3F5F7]'
-                        : 'text-[#8A94A0] dark:text-[#6E7782]'
-                    }`}
-                  >
-                    {draftMetrics.receivedM3 !== null &&
-                    draftMetrics.receivedM3 > 0 &&
-                    draftMetrics.imbalanceM3 !== null
-                      ? formatRuNum(draftMetrics.imbalanceM3, 1)
-                      : '—'}
-                  </td>
-
-                  {/* Live Computed: % потерь (Traffic Light) */}
-                  <td
-                    className={`py-2 px-2.5 text-right align-middle whitespace-nowrap ${getTrafficLightTdClasses(
+                    className={`py-2 px-3 text-right align-middle whitespace-nowrap ${getTrafficLightTdClasses(
                       draftMetrics.trafficLight
-                    )}`}
+                    )} ${cellBorder}`}
                   >
                     {draftMetrics.lossPct !== null ? (
-                      <>
-                        <div className="font-mono tabular-nums font-bold text-xs leading-tight">
-                          {formatLossPctRu(draftMetrics.lossPct)}
+                      <div className="inline-flex flex-col items-end">
+                        <div className="inline-flex items-center gap-1.5">
+                          {draftMetrics.lowVolumeWarning && (
+                            <InfoTip
+                              size="xs"
+                              content={`Малый объём (${formatRuNum(draftMetrics.receivedM3, 0)} м³ < ${densityControl.settings.minReliableVolumeM3} м³) — возможна погрешность.`}
+                              className="text-[#D97706] dark:text-[#F8C446]"
+                            />
+                          )}
+                          <span className="font-mono tabular-nums font-bold text-sm leading-tight">
+                            {formatLossPctRu(draftMetrics.lossPct)}
+                          </span>
+                          <span className="text-[11px] font-semibold">
+                            {trafficLightLabelRu(draftMetrics.trafficLight)}
+                          </span>
                         </div>
-                        <div className="text-[10px] font-medium opacity-90 leading-tight">
-                          {trafficLightLabelRu(draftMetrics.trafficLight)}
+                        <div className="text-[11px] font-mono tabular-nums opacity-80 leading-tight mt-0.5">
+                          {draftMetrics.imbalanceM3 !== null
+                            ? `${draftMetrics.imbalanceM3 > 0 ? '+' : ''}${formatRuNum(
+                                draftMetrics.imbalanceM3,
+                                1
+                              )} м³`
+                            : '—'}
                         </div>
-                      </>
+                      </div>
                     ) : (
-                      <span className="font-mono">—</span>
+                      <span className="font-mono text-[#8A94A0] dark:text-[#6E7782]">—</span>
                     )}
                   </td>
 
-                  {/* Live Computed: На компе реализации */}
+                  {/* Live Computed: Поставить плотность */}
                   <td
-                    className={`py-2 px-2.5 text-right align-middle whitespace-nowrap bg-[#FFFDF2] dark:bg-[#232012]/80 ${targetSep} ${cellBorder}`}
+                    className={`py-2 px-3 text-right align-middle whitespace-nowrap bg-[#FFFDF2] dark:bg-[#232012]/70 ${targetSep} ${cellBorder}`}
                   >
-                    <span
-                      className={`font-mono tabular-nums font-bold text-[13px] ${
-                        draftMetrics.recommendedDensity !== null
-                          ? 'text-[#8A6D00] dark:text-[#E6C800]'
-                          : 'text-[#8A94A0] dark:text-[#6E7782]'
-                      }`}
-                    >
-                      {formatDensityRu(draftMetrics.recommendedDensity)}
-                    </span>
+                    <div className="inline-flex items-center justify-end gap-1">
+                      <span
+                        className={`font-mono tabular-nums font-bold text-sm ${
+                          draftMetrics.recommendedDensity !== null
+                            ? 'text-[#8A6D00] dark:text-[#E6C800]'
+                            : 'text-[#8A94A0] dark:text-[#6E7782]'
+                        }`}
+                      >
+                        {formatDensityRu(draftMetrics.recommendedDensity)}
+                      </span>
+                      {draftMetrics.receivedM3 !== null && draftMetrics.receivedM3 > 0 && (
+                        <InfoTip
+                          size="xs"
+                          content={
+                            <div className="font-mono tabular-nums space-y-0.5">
+                              <div>Поступило: {formatRuNum(draftMetrics.receivedM3, 1)} м³</div>
+                              <div>
+                                Реальная плотность: {formatDensityRu(draftMetrics.realDensity)} кг/м³
+                              </div>
+                            </div>
+                          }
+                        />
+                      )}
+                    </div>
                   </td>
 
-                  {/* Inline Submit Button */}
-                  <td className="py-1.5 px-1.5 text-center align-middle bg-[#FFFDF2] dark:bg-[#232012]/80">
+                  {/* Submit Action */}
+                  <td className="py-2 px-2 text-center align-middle bg-[#FFFDF2] dark:bg-[#232012]/70">
                     <button
                       type="button"
                       disabled={!draftReady || savingMeasurement}
                       onClick={() => void handleSaveMeasurement()}
-                      className="inline-flex items-center justify-center gap-1 h-8 px-2.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] disabled:opacity-40 rounded whitespace-nowrap transition-colors"
+                      className="inline-flex items-center justify-center gap-1 h-9 px-3 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] disabled:opacity-40 rounded-md whitespace-nowrap transition-colors"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       {savingMeasurement ? '...' : 'Записать'}
                     </button>
                   </td>
                 </tr>
+
+                {/* ========================================================== */}
+                {/* SAVED MEASUREMENTS (newest first, clean single-line rows)  */}
+                {/* ========================================================== */}
+                {reversedMeasurementRows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="py-8 px-4 text-center text-xs text-[#5B6470] dark:text-[#A7B0BA]"
+                    >
+                      Введите текущее показание УЗГ и реализацию в строке выше — расчёт появится сразу.
+                    </td>
+                  </tr>
+                ) : (
+                  reversedMeasurementRows.map(({ row: { entry, metrics }, num }) => {
+                    const canEdit = canOperatorEditMeasurement(entry);
+                    const sameDay = entry.startIsoDate === entry.endIsoDate;
+                    const rowPeriodText = sameDay
+                      ? `${isoToRuDate(entry.startIsoDate).slice(0, 5)} ${entry.startTime}–${entry.endTime}`
+                      : `${isoToRuDate(entry.startIsoDate).slice(0, 5)} ${entry.startTime} → ${isoToRuDate(entry.endIsoDate).slice(0, 5)} ${entry.endTime}`;
+
+                    return (
+                      <tr
+                        key={entry.id}
+                        className="group hover:bg-[#F7F9FB] dark:hover:bg-[#222830]/70 transition-colors"
+                      >
+                        {/* Период + subtle hover tooltip with full technical breakdown */}
+                        <td className={`py-2.5 px-3 whitespace-nowrap ${cellBorder}`}>
+                          <div className="inline-flex items-center gap-1.5">
+                            <span className="font-mono tabular-nums text-[11px] text-[#8A94A0] dark:text-[#6E7782] w-5">
+                              {num}
+                            </span>
+                            <span className="font-mono tabular-nums text-xs text-[#121417] dark:text-[#F3F5F7]">
+                              {rowPeriodText}
+                            </span>
+                            <InfoTip
+                              size="xs"
+                              ariaLabel={`Подробности замера ${num}`}
+                              content={
+                                <div className="space-y-1">
+                                  <div className="font-mono tabular-nums space-y-0.5">
+                                    <div>УЗГ старт: {formatRuNum(entry.uzgStartM3, 0)} м³</div>
+                                    <div>Поступило: {formatRuNum(metrics.receivedM3, 1)} м³</div>
+                                    <div>На колонке: {formatDensityRu(entry.dispenserDensity)} кг/м³</div>
+                                    <div>Реальная плотность: {formatDensityRu(metrics.realDensity)} кг/м³</div>
+                                    {entry.appliedNewDensity !== null &&
+                                      entry.appliedNewDensity !== undefined && (
+                                        <div className="text-[#5BD46E]">
+                                          Выставили после: {formatDensityRu(entry.appliedNewDensity)} кг/м³
+                                        </div>
+                                      )}
+                                  </div>
+                                  <div className="pt-1 border-t border-[#2F3640] text-[#CBD3DD]">
+                                    Источник:{' '}
+                                    {entry.realizationSource === 'shelf'
+                                      ? 'Shelf'
+                                      : entry.realizationSource === 'journal'
+                                        ? 'Журнал'
+                                        : 'Вручную'}
+                                    {entry.createdBy ? ` · ${entry.createdBy}` : ''}
+                                  </div>
+                                  {entry.note && (
+                                    <div className="text-[#CBD3DD]">Примечание: {entry.note}</div>
+                                  )}
+                                </div>
+                              }
+                            />
+                          </div>
+                        </td>
+
+                        {/* УЗГ сейчас */}
+                        <td
+                          className={`py-2.5 px-3 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] ${cellBorder}`}
+                        >
+                          {formatRuNum(entry.uzgEndM3, 0)}
+                        </td>
+
+                        {/* Реализация */}
+                        <td
+                          className={`py-2.5 px-3 text-right font-mono tabular-nums font-medium text-[#121417] dark:text-[#F3F5F7] ${cellBorder}`}
+                        >
+                          {formatRuNum(entry.soldM3, 1)}
+                        </td>
+
+                        {/* Разбаланс (% + status + м³) */}
+                        <td
+                          className={`py-2 px-3 text-right whitespace-nowrap ${getTrafficLightTdClasses(
+                            metrics.trafficLight
+                          )} ${cellBorder}`}
+                        >
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {metrics.lowVolumeWarning && (
+                              <span
+                                title={`Малый объём (< ${densityControl.settings.minReliableVolumeM3} м³)`}
+                              >
+                                <AlertTriangle className="w-3 h-3 text-[#D97706] dark:text-[#F8C446]" />
+                              </span>
+                            )}
+                            <span className="font-mono tabular-nums font-bold text-xs">
+                              {formatLossPctRu(metrics.lossPct)}
+                            </span>
+                            <span className="text-[10px] font-medium opacity-90">
+                              {trafficLightLabelRu(metrics.trafficLight)}
+                            </span>
+                          </div>
+                          {metrics.imbalanceM3 !== null && (
+                            <div className="text-[10px] font-mono tabular-nums opacity-80 leading-tight">
+                              {metrics.imbalanceM3 > 0 ? '+' : ''}
+                              {formatRuNum(metrics.imbalanceM3, 1)} м³
+                            </div>
+                          )}
+                        </td>
+
+                        {/* Поставить плотность */}
+                        <td
+                          className={`py-2 px-3 text-right whitespace-nowrap bg-[#FCFCFD] dark:bg-[#191D23] ${targetSep} ${cellBorder}`}
+                        >
+                          <div className="font-mono tabular-nums font-bold text-[13px] text-[#8A6D00] dark:text-[#E6C800] leading-tight">
+                            {formatDensityRu(metrics.recommendedDensity)}
+                          </div>
+                          {entry.appliedNewDensity !== null &&
+                            entry.appliedNewDensity !== undefined && (
+                              <div className="text-[10px] font-mono tabular-nums text-[#186024] dark:text-[#5BD46E] inline-flex items-center gap-0.5 mt-0.5">
+                                <ArrowRight className="w-2.5 h-2.5" />
+                                {formatDensityRu(entry.appliedNewDensity)}
+                              </div>
+                            )}
+                        </td>
+
+                        {/* Actions */}
+                        <td className="py-2 px-2 text-center whitespace-nowrap bg-[#FCFCFD] dark:bg-[#191D23]">
+                          <div className="inline-flex items-center justify-center gap-0.5">
+                            {metrics.recommendedDensity !== null &&
+                              Math.abs(
+                                metrics.recommendedDensity -
+                                  densityControl.currentDispenserDensity
+                              ) >= 0.001 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openDispenserChangeModal({
+                                      density: metrics.recommendedDensity!,
+                                      note: `По замеру №${num} (${isoToRuDate(entry.endIsoDate)} ${entry.endTime})`,
+                                    })
+                                  }
+                                  title="Установить эту плотность на колонке"
+                                  className="p-1.5 text-[#8A6D00] dark:text-[#E6C800] hover:bg-[#FAF0BE]/50 dark:hover:bg-[#322C13] rounded"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => openEditMeasurement(entry)}
+                                title="Редактировать"
+                                className="p-1.5 text-[#5B6470] hover:text-[#121417] dark:hover:text-[#F3F5F7] rounded hover:bg-[#ECEFF2] dark:hover:bg-[#2C323B]"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {canManageDensity && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteMeasurement(entry.id)}
+                                title="Удалить"
+                                className="p-1.5 text-[#5B6470] hover:text-[#DC2626] dark:hover:text-[#F87171] rounded hover:bg-[#FEF2F2] dark:hover:bg-[#2E1619]"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
 
-              {/* Summary Footer Row */}
+              {/* Clean Summary Footer Row */}
               {measurementsSummary.count > 0 && (
                 <tfoot>
-                  <tr className="bg-[#F4F5F7] dark:bg-[#21262D] border-t-2 border-[#C5CDD8] dark:border-[#3F4856] font-semibold text-xs">
-                    <td className={`py-2.5 px-2.5 text-left text-[#121417] dark:text-[#F3F5F7] ${cellBorder}`}>
-                      Итого ({measurementsSummary.count})
+                  <tr className="bg-[#F4F5F7] dark:bg-[#20252C] border-t-2 border-[#D4DAE1] dark:border-[#3A414B] font-semibold text-xs">
+                    <td className={`py-2.5 px-3 text-left text-[#121417] dark:text-[#F3F5F7] ${cellBorder}`}>
+                      <span className="inline-flex items-center gap-1">
+                        <span>Итого ({measurementsSummary.count})</span>
+                        <InfoTip
+                          size="xs"
+                          content={
+                            <div className="font-mono tabular-nums space-y-0.5">
+                              <div>
+                                Поступило всего: {formatRuNum(measurementsSummary.totalReceivedM3, 1)} м³
+                              </div>
+                              <div>
+                                Средняя на колонке:{' '}
+                                {formatDensityRu(measurementsSummary.weightedDispenserDensity)} кг/м³
+                              </div>
+                              <div>
+                                Средняя реальная:{' '}
+                                {formatDensityRu(measurementsSummary.weightedRealDensity)} кг/м³
+                              </div>
+                            </div>
+                          }
+                        />
+                      </span>
                     </td>
+                    <td className={`py-2.5 px-3 text-right text-[#8A94A0] ${cellBorder}`}>—</td>
                     <td
-                      className={`py-2.5 px-2.5 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] ${cellBorder}`}
+                      className={`py-2.5 px-3 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] ${cellBorder}`}
                     >
                       {formatRuNum(measurementsSummary.totalSoldM3, 1)}
                     </td>
                     <td
-                      className={`py-2.5 px-2.5 text-right font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA] ${cellBorder}`}
-                    >
-                      {formatDensityRu(measurementsSummary.weightedDispenserDensity)}
-                    </td>
-                    <td
-                      colSpan={2}
-                      className={`py-2.5 px-2.5 text-right text-[#5B6470] dark:text-[#A7B0BA] ${cellBorder}`}
-                    >
-                      средневзвеш.
-                    </td>
-                    <td
-                      className={`py-2.5 px-2.5 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] ${calcHeaderBg} ${cellBorder}`}
-                    >
-                      {formatRuNum(measurementsSummary.totalReceivedM3, 1)}
-                    </td>
-                    <td
-                      className={`py-2.5 px-2.5 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] ${calcHeaderBg} ${cellBorder}`}
-                    >
-                      {formatDensityRu(measurementsSummary.weightedRealDensity)}
-                    </td>
-                    <td
-                      className={`py-2.5 px-2.5 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] ${calcHeaderBg} ${cellBorder}`}
-                    >
-                      {formatRuNum(measurementsSummary.totalImbalanceM3, 1)}
-                    </td>
-                    <td
-                      className={`py-2.5 px-2.5 text-right whitespace-nowrap ${getTrafficLightTdClasses(
+                      className={`py-2.5 px-3 text-right whitespace-nowrap ${getTrafficLightTdClasses(
                         measurementsSummary.trafficLight
-                      )}`}
+                      )} ${cellBorder}`}
                     >
                       <span className="font-mono tabular-nums font-bold">
                         {formatLossPctRu(measurementsSummary.totalLossPct)}
@@ -1948,9 +1947,13 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
                       <span className="text-[10px] font-semibold">
                         {trafficLightLabelRu(measurementsSummary.trafficLight)}
                       </span>
+                      <span className="ml-1.5 text-[10px] font-mono tabular-nums opacity-80">
+                        ({measurementsSummary.totalImbalanceM3 > 0 ? '+' : ''}
+                        {formatRuNum(measurementsSummary.totalImbalanceM3, 1)} м³)
+                      </span>
                     </td>
                     <td
-                      className={`py-2.5 px-2.5 text-right font-mono tabular-nums font-bold text-[#8A6D00] dark:text-[#E6C800] ${targetSep} ${cellBorder}`}
+                      className={`py-2.5 px-3 text-right font-mono tabular-nums font-bold text-[#8A6D00] dark:text-[#E6C800] ${targetSep} ${cellBorder}`}
                     >
                       {formatDensityRu(measurementsSummary.recommendedDensity)}
                     </td>
@@ -1961,114 +1964,101 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
             </table>
           </div>
 
-          {/* Compact Bottom Action & Options Bar for the Active Entry Row */}
-          <div className="px-4 py-2.5 bg-[#F8F9FA] dark:bg-[#161A1F] border-t border-[#DDE2E8] dark:border-[#2E343E] flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[260px]">
-              <label className="inline-flex items-center gap-2 text-xs text-[#121417] dark:text-[#F3F5F7] cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={applyNewDensityChecked}
-                  onChange={(e) => {
-                    const next = e.target.checked;
-                    setApplyNewDensityChecked(next);
-                    if (
-                      next &&
-                      !appliedNewDensityStr &&
-                      draftMetrics.recommendedDensity !== null
-                    ) {
-                      setAppliedNewDensityStr(
-                        formatInputNum(draftMetrics.recommendedDensity, 3)
-                      );
-                    }
-                  }}
-                  className="rounded border-[#D4DAE1] dark:border-[#3A414B] accent-[#E6C800]"
-                />
-                Сменили плотность на колонке после замера
-              </label>
-
-              {applyNewDensityChecked && (
-                <div className="inline-flex items-center gap-1.5">
+          {/* Quiet Contextual Save Footer — only appears when user has filled in a draft */}
+          {draftReady && (
+            <div className="px-4 py-2.5 bg-[#F8F9FA] dark:bg-[#161A1F] border-t border-[#E4E8EE] dark:border-[#2C323B] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[260px]">
+                <label className="inline-flex items-center gap-2 text-xs text-[#121417] dark:text-[#F3F5F7] cursor-pointer select-none">
                   <input
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0,655"
-                    value={appliedNewDensityStr}
-                    onChange={(e) => setAppliedNewDensityStr(e.target.value)}
-                    className="w-24 h-7 px-2 text-xs font-mono tabular-nums bg-white dark:bg-[#121519] border border-[#E6C800] rounded text-[#121417] dark:text-[#F3F5F7]"
-                  />
-                  {draftMetrics.recommendedDensity !== null && (
-                    <button
-                      type="button"
-                      onClick={() =>
+                    type="checkbox"
+                    checked={applyNewDensityChecked}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setApplyNewDensityChecked(next);
+                      if (
+                        next &&
+                        !appliedNewDensityStr &&
+                        draftMetrics.recommendedDensity !== null
+                      ) {
                         setAppliedNewDensityStr(
                           formatInputNum(draftMetrics.recommendedDensity, 3)
-                        )
+                        );
                       }
-                      className="text-[11px] font-medium text-[#8A6D00] dark:text-[#E6C800] hover:underline whitespace-nowrap"
-                    >
-                      = {formatDensityRu(draftMetrics.recommendedDensity)}
-                    </button>
-                  )}
-                </div>
-              )}
+                    }}
+                    className="rounded border-[#D4DAE1] dark:border-[#3A414B] accent-[#E6C800]"
+                  />
+                  Сразу обновить плотность на колонке
+                </label>
 
-              <input
-                type="text"
-                placeholder="Примечание к замеру (необязательно)"
-                value={noteStr}
-                onChange={(e) => setNoteStr(e.target.value)}
-                onKeyDown={handleRowKeyDown}
-                className="flex-1 min-w-[180px] max-w-xs h-7 px-2.5 text-xs bg-white dark:bg-[#121519] border border-[#D4DAE1] dark:border-[#3A414B] rounded text-[#121417] dark:text-[#F3F5F7]"
-              />
+                {applyNewDensityChecked && (
+                  <div className="inline-flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="0,655"
+                      value={appliedNewDensityStr}
+                      onChange={(e) => setAppliedNewDensityStr(e.target.value)}
+                      className="w-24 h-7 px-2 text-xs font-mono tabular-nums bg-white dark:bg-[#121519] border border-[#E6C800] rounded text-[#121417] dark:text-[#F3F5F7]"
+                    />
+                    {draftMetrics.recommendedDensity !== null && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAppliedNewDensityStr(
+                            formatInputNum(draftMetrics.recommendedDensity, 3)
+                          )
+                        }
+                        className="text-[11px] font-medium text-[#8A6D00] dark:text-[#E6C800] hover:underline whitespace-nowrap"
+                      >
+                        = {formatDensityRu(draftMetrics.recommendedDensity)}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <input
+                  type="text"
+                  placeholder="Примечание (необязательно)"
+                  value={noteStr}
+                  onChange={(e) => setNoteStr(e.target.value)}
+                  onKeyDown={handleRowKeyDown}
+                  className="flex-1 min-w-[160px] max-w-xs h-7 px-2.5 text-xs bg-white dark:bg-[#121519] border border-[#D4DAE1] dark:border-[#3A414B] rounded text-[#121417] dark:text-[#F3F5F7]"
+                />
+              </div>
             </div>
-
-            {draftMetrics.lowVolumeWarning &&
-              draftMetrics.receivedM3 !== null &&
-              draftMetrics.receivedM3 > 0 && (
-                <div className="flex items-center gap-1.5 text-[11px] text-[#8A5A00] dark:text-[#F8C446]">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    Малый объём ({formatRuNum(draftMetrics.receivedM3, 0)} м³ &lt;{' '}
-                    {densityControl.settings.minReliableVolumeM3} м³) — возможна погрешность
-                  </span>
-                </div>
-              )}
-          </div>
+          )}
         </div>
       )}
 
       {/* ==================================================================== */}
-      {/* TAB 2: Shift-by-Shift Density Control from Journal (Same Sheet Grid) */}
+      {/* TAB 2: Clean Shift-by-Shift Table from Journal                       */}
       {/* ==================================================================== */}
       {subTab === 'shifts' && (
         <div className="space-y-4">
-          {/* Shift-Level Excel-Style Density Control Table */}
           <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
-            <div className="px-4 py-3 bg-[#F8F9FA] dark:bg-[#161A1F] border-b border-[#D4DAE1] dark:border-[#3A414B] flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                  Сменный контроль плотности по «Журналу показателей»
-                </h3>
-                <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-                  Смен с УЗГ и реализацией: {filteredShiftRows.length} · Клик по плотности на колонке задаёт уставку начиная с выбранной смены
-                </p>
+            <div className="px-4 py-2.5 bg-[#F8F9FA] dark:bg-[#161A1F] border-b border-[#D4DAE1] dark:border-[#3A414B] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                  Смены из журнала ({filteredShiftRows.length})
+                </span>
+                <InfoTip content="Автоматический расчёт по закрытым сменам. Нажмите на значение в столбце «На колонке», чтобы задать плотность с выбранной смены." />
               </div>
+
               <button
                 type="button"
                 onClick={() => setHistoryExpanded((v) => !v)}
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] whitespace-nowrap shrink-0"
               >
                 <History className="w-3.5 h-3.5" />
-                История установок ({densityControl.dispenserHistory.length})
+                История плотности ({densityControl.dispenserHistory.length})
               </button>
             </div>
 
-            {/* Collapsible Compact Dispenser History Drawer inside Shift Control */}
             {historyExpanded && (
               <div className="px-4 py-3 bg-[#FCFCFD] dark:bg-[#14181D] border-b border-[#DDE2E8] dark:border-[#2E343E] space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                    Хронология уставки плотности на колонке
+                    Смены уставки на колонке
                   </span>
                   <button
                     type="button"
@@ -2081,10 +2071,10 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
                 </div>
                 {densityControl.dispenserHistory.length === 0 ? (
                   <div className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-                    История переключений пуста — для всех смен применяется базовая плотность{' '}
-                    <strong className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
+                    Переключений не было — действует базовая плотность{' '}
+                    <span className="font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7]">
                       {formatDensityRu(densityControl.currentDispenserDensity)} кг/м³
-                    </strong>
+                    </span>
                     .
                   </div>
                 ) : (
@@ -2128,110 +2118,104 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
             )}
 
             {filteredShiftRows.length === 0 ? (
-              <div className="px-6 py-12 text-center text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-                За выбранный период нет смен с одновременно заполненными УЗГ и реализацией.
+              <div className="px-6 py-10 text-center text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+                За выбранный период нет смен с заполненными УЗГ и реализацией.
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-xs border-collapse">
                   <thead>
-                    <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] text-[11px] font-semibold">
-                      <th
-                        colSpan={5}
-                        className={`py-1.5 px-3 text-left bg-[#F4F5F7] dark:bg-[#21262D] text-[#5B6470] dark:text-[#A7B0BA] ${cellBorder}`}
-                      >
-                        Данные смены (из журнала показателей)
+                    <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] bg-[#F4F5F7] dark:bg-[#20252C] text-[11px] font-semibold text-[#3E4652] dark:text-[#C5CDD8]">
+                      <th className={`py-2.5 px-3 text-left whitespace-nowrap ${cellBorder}`}>
+                        Смена
                       </th>
-                      <th colSpan={4} className={`py-1.5 px-3 text-center ${calcHeaderBg}`}>
-                        Авторасчёт баланса и реальной плотности
+                      <th className={`py-2.5 px-3 text-right whitespace-nowrap ${cellBorder}`}>
+                        <span className="inline-flex items-center justify-end gap-1">
+                          <span>Поступило, м³</span>
+                          <InfoTip
+                            size="xs"
+                            content="Объём газа по счётчику УЗГ за смену."
+                          />
+                        </span>
                       </th>
-                      <th
-                        className={`py-1.5 px-3 text-center bg-[#ECEFF2] dark:bg-[#1E232A] text-[#121417] dark:text-[#F3F5F7] ${targetSep}`}
-                      >
-                        Уставка
-                      </th>
-                    </tr>
-                    <tr className="border-b-2 border-[#C5CDD8] dark:border-[#3F4856] text-[11px] leading-tight">
-                      <th
-                        className={`py-2.5 px-2.5 text-left font-semibold bg-[#F8F9FA] dark:bg-[#1E232A] text-[#3E4652] dark:text-[#C5CDD8] whitespace-nowrap ${cellBorder}`}
-                      >
-                        Дата · Смена
-                      </th>
-                      <th
-                        className={`py-2.5 px-2.5 text-right font-semibold bg-[#F8F9FA] dark:bg-[#1E232A] text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap ${cellBorder}`}
-                      >
+                      <th className={`py-2.5 px-3 text-right whitespace-nowrap ${cellBorder}`}>
                         Реализация, м³
                       </th>
-                      <th
-                        className={`py-2.5 px-2.5 text-right font-semibold bg-[#F8F9FA] dark:bg-[#1E232A] text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap ${cellBorder}`}
-                      >
-                        Плотн. на колонке
+                      <th className={`py-2.5 px-3 text-right whitespace-nowrap ${cellBorder}`}>
+                        <span className="inline-flex items-center justify-end gap-1">
+                          <span>На колонке</span>
+                          <InfoTip
+                            size="xs"
+                            content="Установленная плотность на колонке. Нажмите на значение в строке, чтобы зафиксировать изменение начиная с этой смены."
+                          />
+                        </span>
+                      </th>
+                      <th className={`py-2.5 px-3 text-right whitespace-nowrap ${cellBorder}`}>
+                        Разбаланс
                       </th>
                       <th
-                        className={`py-2.5 px-2.5 text-right font-semibold bg-[#F8F9FA] dark:bg-[#1E232A] text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap ${cellBorder}`}
+                        className={`py-2.5 px-3 text-right whitespace-nowrap bg-[#FAF6DD] dark:bg-[#2A2613] text-[#6B5400] dark:text-[#F0D55A] ${targetSep}`}
                       >
-                        УЗГ начало
-                      </th>
-                      <th
-                        className={`py-2.5 px-2.5 text-right font-semibold bg-[#F8F9FA] dark:bg-[#1E232A] text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap ${cellBorder}`}
-                      >
-                        УЗГ конец
-                      </th>
-                      <th
-                        className={`py-2.5 px-2.5 text-right font-semibold ${calcHeaderBg} whitespace-nowrap ${cellBorder}`}
-                      >
-                        Поступило, м³
-                      </th>
-                      <th
-                        className={`py-2.5 px-2.5 text-right font-semibold ${calcHeaderBg} whitespace-nowrap ${cellBorder}`}
-                      >
-                        Плотн. реальная
-                      </th>
-                      <th
-                        className={`py-2.5 px-2.5 text-right font-semibold ${calcHeaderBg} whitespace-nowrap ${cellBorder}`}
-                      >
-                        Разбаланс, м³
-                      </th>
-                      <th
-                        className={`py-2.5 px-2.5 text-right font-semibold ${calcHeaderBg} whitespace-nowrap`}
-                      >
-                        % потерь
-                      </th>
-                      <th
-                        className={`py-2.5 px-2.5 text-right font-semibold bg-[#F4F5F7] dark:bg-[#21262D] text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap ${targetSep}`}
-                      >
-                        На компе реализации
+                        <span className="inline-flex items-center justify-end gap-1">
+                          <span>Поставить плотность</span>
+                          <InfoTip size="xs" content={recommendedDensityTooltip} />
+                        </span>
                       </th>
                     </tr>
                   </thead>
 
-                  <tbody className="divide-y divide-[#DDE2E8] dark:divide-[#2E343E]">
+                  <tbody className="divide-y divide-[#E4E8EE] dark:divide-[#2C323B]">
                     {[...filteredShiftRows].reverse().map((sr) => {
                       const canSetForShift =
                         canManageDensity ||
-                        sr.isoDate === operatorWindow.todayIso ||
-                        sr.isoDate === operatorWindow.yesterdayIso;
+                        isShiftEditableByOperatorClient(sr.isoDate, 'day', operatorWindow);
                       return (
                         <tr
                           key={sr.shiftId}
                           className="hover:bg-[#F7F9FB] dark:hover:bg-[#222830]/70 transition-colors"
                         >
-                          <td className={`py-2 px-2.5 whitespace-nowrap ${cellBorder}`}>
-                            <div className="font-mono tabular-nums font-medium text-[#121417] dark:text-[#F3F5F7]">
-                              {sr.dateRu} · {sr.shiftLabel}
+                          <td className={`py-2.5 px-3 whitespace-nowrap ${cellBorder}`}>
+                            <div className="inline-flex items-center gap-1.5">
+                              <span className="font-mono tabular-nums font-medium text-[#121417] dark:text-[#F3F5F7]">
+                                {sr.dateRu} · {sr.shiftLabel}
+                              </span>
+                              <InfoTip
+                                size="xs"
+                                content={
+                                  <div className="font-mono tabular-nums space-y-0.5">
+                                    {sr.machinist && (
+                                      <div className="font-sans text-[#CBD3DD]">
+                                        Машинист: {sr.machinist}
+                                      </div>
+                                    )}
+                                    <div>
+                                      УЗГ:{' '}
+                                      {sr.uzgStartM3 !== null
+                                        ? formatRuNum(sr.uzgStartM3, 0)
+                                        : '—'}{' '}
+                                      →{' '}
+                                      {sr.uzgEndM3 !== null ? formatRuNum(sr.uzgEndM3, 0) : '—'}
+                                    </div>
+                                    <div>
+                                      Реальная плотность: {formatDensityRu(sr.metrics.realDensity)}{' '}
+                                      кг/м³
+                                    </div>
+                                  </div>
+                                }
+                              />
                             </div>
-                            {sr.machinist && (
-                              <div className="text-[10px] text-[#5B6470] dark:text-[#8E98A4]">
-                                {sr.machinist}
-                              </div>
-                            )}
                           </td>
                           <td
-                            className={`py-2 px-2.5 text-right font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7] ${cellBorder}`}
+                            className={`py-2.5 px-3 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] ${cellBorder}`}
+                          >
+                            {formatRuNum(sr.metrics.receivedM3, 1)}
+                          </td>
+                          <td
+                            className={`py-2.5 px-3 text-right font-mono tabular-nums font-medium text-[#121417] dark:text-[#F3F5F7] ${cellBorder}`}
                           >
                             {formatRuNum(sr.soldM3, 1)}
                           </td>
-                          <td className={`py-2 px-2.5 text-right whitespace-nowrap ${cellBorder}`}>
+                          <td className={`py-2.5 px-3 text-right whitespace-nowrap ${cellBorder}`}>
                             {canSetForShift ? (
                               <button
                                 type="button"
@@ -2243,7 +2227,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
                                     note: `Смена ${sr.dateRu} (${shiftKindLabel(sr.shiftKind)})`,
                                   })
                                 }
-                                title="Задать плотность на колонке начиная с этой смены"
+                                title="Задать плотность на колонке с этой смены"
                                 className="font-mono tabular-nums font-medium text-[#121417] dark:text-[#F3F5F7] underline decoration-dotted underline-offset-4 hover:text-[#8A6D00] dark:hover:text-[#E6C800]"
                               >
                                 {formatDensityRu(sr.dispenserDensity)}
@@ -2255,46 +2239,27 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
                             )}
                           </td>
                           <td
-                            className={`py-2 px-2.5 text-right font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA] ${cellBorder}`}
-                          >
-                            {sr.uzgStartM3 !== null ? formatRuNum(sr.uzgStartM3, 0) : '—'}
-                          </td>
-                          <td
-                            className={`py-2 px-2.5 text-right font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7] ${cellBorder}`}
-                          >
-                            {sr.uzgEndM3 !== null ? formatRuNum(sr.uzgEndM3, 0) : '—'}
-                          </td>
-                          <td
-                            className={`py-2 px-2.5 text-right font-mono tabular-nums font-medium text-[#121417] dark:text-[#F3F5F7] ${calcCellBg} ${cellBorder}`}
-                          >
-                            {formatRuNum(sr.metrics.receivedM3, 1)}
-                          </td>
-                          <td
-                            className={`py-2 px-2.5 text-right font-mono tabular-nums font-bold text-[#121417] dark:text-[#F3F5F7] ${calcCellBg} ${cellBorder}`}
-                          >
-                            {formatDensityRu(sr.metrics.realDensity)}
-                          </td>
-                          <td
-                            className={`py-2 px-2.5 text-right font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7] ${calcCellBg} ${cellBorder}`}
-                          >
-                            {sr.metrics.imbalanceM3 !== null
-                              ? formatRuNum(sr.metrics.imbalanceM3, 1)
-                              : '—'}
-                          </td>
-                          <td
-                            className={`py-2 px-2.5 text-right whitespace-nowrap ${getTrafficLightTdClasses(
+                            className={`py-2 px-3 text-right whitespace-nowrap ${getTrafficLightTdClasses(
                               sr.metrics.trafficLight
-                            )}`}
+                            )} ${cellBorder}`}
                           >
-                            <div className="font-mono tabular-nums font-bold text-xs leading-tight">
-                              {formatLossPctRu(sr.metrics.lossPct)}
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <span className="font-mono tabular-nums font-bold text-xs">
+                                {formatLossPctRu(sr.metrics.lossPct)}
+                              </span>
+                              <span className="text-[10px] font-medium opacity-90">
+                                {trafficLightLabelRu(sr.metrics.trafficLight)}
+                              </span>
                             </div>
-                            <div className="text-[10px] font-medium opacity-90 leading-tight">
-                              {trafficLightLabelRu(sr.metrics.trafficLight)}
-                            </div>
+                            {sr.metrics.imbalanceM3 !== null && (
+                              <div className="text-[10px] font-mono tabular-nums opacity-80 leading-tight">
+                                {sr.metrics.imbalanceM3 > 0 ? '+' : ''}
+                                {formatRuNum(sr.metrics.imbalanceM3, 1)} м³
+                              </div>
+                            )}
                           </td>
                           <td
-                            className={`py-2 px-2.5 text-right font-mono tabular-nums font-bold text-[13px] text-[#8A6D00] dark:text-[#E6C800] bg-[#FCFCFD] dark:bg-[#191D23] ${targetSep}`}
+                            className={`py-2.5 px-3 text-right font-mono tabular-nums font-bold text-[13px] text-[#8A6D00] dark:text-[#E6C800] bg-[#FCFCFD] dark:bg-[#191D23] ${targetSep}`}
                           >
                             {formatDensityRu(sr.metrics.recommendedDensity)}
                           </td>
@@ -2305,45 +2270,37 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
 
                   {shiftsSummary.count > 0 && (
                     <tfoot>
-                      <tr className="bg-[#F4F5F7] dark:bg-[#21262D] border-t-2 border-[#C5CDD8] dark:border-[#3F4856] font-semibold">
-                        <td className={`py-2.5 px-2.5 text-left text-[#121417] dark:text-[#F3F5F7] ${cellBorder}`}>
-                          Итого ({shiftsSummary.count} смен)
+                      <tr className="bg-[#F4F5F7] dark:bg-[#20252C] border-t-2 border-[#D4DAE1] dark:border-[#3A414B] font-semibold">
+                        <td className={`py-2.5 px-3 text-left text-[#121417] dark:text-[#F3F5F7] ${cellBorder}`}>
+                          <span className="inline-flex items-center gap-1">
+                            <span>Итого ({shiftsSummary.count})</span>
+                            <InfoTip
+                              size="xs"
+                              content={`Средняя реальная плотность: ${formatDensityRu(
+                                shiftsSummary.weightedRealDensity
+                              )} кг/м³`}
+                            />
+                          </span>
                         </td>
                         <td
-                          className={`py-2.5 px-2.5 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] ${cellBorder}`}
-                        >
-                          {formatRuNum(shiftsSummary.totalSoldM3, 1)}
-                        </td>
-                        <td
-                          className={`py-2.5 px-2.5 text-right font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA] ${cellBorder}`}
-                        >
-                          {formatDensityRu(shiftsSummary.weightedDispenserDensity)}
-                        </td>
-                        <td
-                          colSpan={2}
-                          className={`py-2.5 px-2.5 text-right text-[#5B6470] dark:text-[#A7B0BA] ${cellBorder}`}
-                        >
-                          средневзвеш.
-                        </td>
-                        <td
-                          className={`py-2.5 px-2.5 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] ${calcHeaderBg} ${cellBorder}`}
+                          className={`py-2.5 px-3 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] ${cellBorder}`}
                         >
                           {formatRuNum(shiftsSummary.totalReceivedM3, 1)}
                         </td>
                         <td
-                          className={`py-2.5 px-2.5 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] ${calcHeaderBg} ${cellBorder}`}
+                          className={`py-2.5 px-3 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] ${cellBorder}`}
                         >
-                          {formatDensityRu(shiftsSummary.weightedRealDensity)}
+                          {formatRuNum(shiftsSummary.totalSoldM3, 1)}
                         </td>
                         <td
-                          className={`py-2.5 px-2.5 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] ${calcHeaderBg} ${cellBorder}`}
+                          className={`py-2.5 px-3 text-right font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA] ${cellBorder}`}
                         >
-                          {formatRuNum(shiftsSummary.totalImbalanceM3, 1)}
+                          {formatDensityRu(shiftsSummary.weightedDispenserDensity)}
                         </td>
                         <td
-                          className={`py-2.5 px-2.5 text-right whitespace-nowrap ${getTrafficLightTdClasses(
+                          className={`py-2.5 px-3 text-right whitespace-nowrap ${getTrafficLightTdClasses(
                             shiftsSummary.trafficLight
-                          )}`}
+                          )} ${cellBorder}`}
                         >
                           <span className="font-mono tabular-nums font-bold">
                             {formatLossPctRu(shiftsSummary.totalLossPct)}
@@ -2351,9 +2308,13 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
                           <span className="text-[10px] font-semibold">
                             {trafficLightLabelRu(shiftsSummary.trafficLight)}
                           </span>
+                          <span className="ml-1.5 text-[10px] font-mono tabular-nums opacity-80">
+                            ({shiftsSummary.totalImbalanceM3 > 0 ? '+' : ''}
+                            {formatRuNum(shiftsSummary.totalImbalanceM3, 1)} м³)
+                          </span>
                         </td>
                         <td
-                          className={`py-2.5 px-2.5 text-right font-mono tabular-nums font-bold text-[#8A6D00] dark:text-[#E6C800] ${targetSep}`}
+                          className={`py-2.5 px-3 text-right font-mono tabular-nums font-bold text-[#8A6D00] dark:text-[#E6C800] ${targetSep}`}
                         >
                           {formatDensityRu(shiftsSummary.recommendedDensity)}
                         </td>
@@ -2365,18 +2326,19 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
             )}
           </div>
 
-          {/* Dual Recharts Visualization */}
+          {/* Compact Dual Recharts Visualization */}
           {shiftChartData.length >= 2 && (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
               <div className="lg:col-span-2 bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                  <div>
-                    <h3 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                      Тренд плотности по сменам (кг/м³)
+                  <div className="flex items-center gap-1.5">
+                    <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                      Динамика плотности (кг/м³)
                     </h3>
-                    <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-                      Реальная плотность · Установка на колонке · Рекомендация на комп
-                    </p>
+                    <InfoTip
+                      size="xs"
+                      content="Сравнение реальной плотности, уставки на колонке и рекомендуемой плотности по сменам."
+                    />
                   </div>
                   <div className="flex items-center gap-3 text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
                     <span className="inline-flex items-center gap-1.5">
@@ -2385,15 +2347,15 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span className="w-3 h-0.5 bg-[#3B82F6] inline-block" />
-                      На колонке
+                      Колонка
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span className="w-3 h-0.5 bg-[#258035] dark:bg-[#5BD46E] inline-block" />
-                      На компе
+                      Поставить
                     </span>
                   </div>
                 </div>
-                <div className="h-[220px]">
+                <div className="h-[210px]">
                   <ResponsiveContainer width="100%" height="100%">
                     <ComposedChart
                       data={shiftChartData}
@@ -2427,9 +2389,9 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
                           const num = typeof val === 'number' ? val : Number(val);
                           const key = name !== undefined ? String(name) : '';
                           const labelMap: Record<string, string> = {
-                            realDensity: 'Плотность реальная',
+                            realDensity: 'Реальная',
                             dispenserDensity: 'На колонке',
-                            recommendedDensity: 'На компе реализации',
+                            recommendedDensity: 'Поставить',
                           };
                           return [
                             Number.isFinite(num) ? `${formatDensityRu(num)} кг/м³` : '—',
@@ -2468,15 +2430,16 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
               </div>
 
               <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4">
-                <div className="mb-3">
-                  <h3 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                    Светофор % потерь по сменам
+                <div className="flex items-center gap-1.5 mb-3">
+                  <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                    Разбаланс по сменам (%)
                   </h3>
-                  <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-                    Коридор нормы выделен зелёной полосой
-                  </p>
+                  <InfoTip
+                    size="xs"
+                    content="Зелёная полоса обозначает целевой коридор нормы разбаланса."
+                  />
                 </div>
-                <div className="h-[220px]">
+                <div className="h-[210px]">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart
                       data={shiftChartData}
@@ -2522,7 +2485,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
                           const num = typeof val === 'number' ? val : Number(val);
                           return [
                             Number.isFinite(num) ? formatLossPctRu(num) : '—',
-                            '% потерь',
+                            'Разбаланс',
                           ];
                         }}
                       />
@@ -2557,7 +2520,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
           >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                Зафиксировать плотность на колонке
+                Плотность на колонке
               </h3>
               <button
                 type="button"
@@ -2571,7 +2534,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
-                  Дата ввода
+                  Дата
                 </label>
                 <input
                   type="date"
@@ -2583,7 +2546,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
               </div>
               <div>
                 <label className="block text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
-                  Время ввода
+                  Время
                 </label>
                 <input
                   type="time"
@@ -2597,7 +2560,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
 
             <div>
               <label className="block text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
-                Выставленная плотность (кг/м³)
+                Новая плотность, кг/м³
               </label>
               <input
                 type="text"
@@ -2612,13 +2575,13 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
 
             <div>
               <label className="block text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
-                Комментарий (необязательно)
+                Примечание (необязательно)
               </label>
               <input
                 type="text"
                 value={dcNote}
                 onChange={(e) => setDcNote(e.target.value)}
-                placeholder="Например: подкрутка после ночного замера"
+                placeholder="Комментарий"
                 className="w-full h-9 px-2.5 text-xs bg-[#F8F9FA] dark:bg-[#121519] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7]"
               />
             </div>
@@ -2649,7 +2612,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
           role="dialog"
           aria-modal="true"
-          aria-label="Редактировать замер плотности"
+          aria-label="Редактировать замер"
         >
           <form
             onSubmit={(e) => void handleSaveEditMeasurement(e)}
@@ -2657,7 +2620,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
           >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                Редактировать замер плотности
+                Редактировать замер
               </h3>
               <button
                 type="button"
@@ -2716,7 +2679,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
-                  УЗГ начальный, м³
+                  УЗГ старт, м³
                 </label>
                 <input
                   type="text"
@@ -2729,7 +2692,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
               </div>
               <div>
                 <label className="block text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
-                  УЗГ конечный, м³
+                  УЗГ конец, м³
                 </label>
                 <input
                   type="text"
@@ -2786,7 +2749,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
 
             <div>
               <label className="block text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
-                Комментарий
+                Примечание
               </label>
               <input
                 type="text"
@@ -2809,7 +2772,7 @@ export const EquipmentDensityControlView: React.FC<EquipmentDensityControlViewPr
                 disabled={savingEdit}
                 className="px-4 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] disabled:opacity-50 rounded-md"
               >
-                {savingEdit ? 'Сохранение...' : 'Сохранить изменения'}
+                {savingEdit ? 'Сохранение...' : 'Сохранить'}
               </button>
             </div>
           </form>

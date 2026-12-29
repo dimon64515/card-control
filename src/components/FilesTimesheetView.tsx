@@ -1,8 +1,8 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
-  FileSpreadsheet,
+  CheckCircle2,
+  ExternalLink,
   FileText,
-  HardDrive,
   Plus,
   RefreshCw,
   Search,
@@ -39,25 +39,24 @@ interface FilesTimesheetViewProps {
   analysis: AuditAnalysis | null;
   timesheet: TimesheetState | null;
   rules: AuditRules;
-  xlsmHasRawBuffer: boolean;
   uploadError: string | null;
   uploadSuccess: string | null;
   shelfStatus: ShelfServerStatus | null;
   shelfSync: ShelfSyncSettings;
   isSyncingShelf: boolean;
-  isSyncingTimesheet: boolean;
+  isRefreshingEquipmentShifts?: boolean;
   onUpdateShelfSync: (next: ShelfSyncSettings) => void;
   onSyncShelf: () => Promise<void>;
-  onSyncLocalTimesheet: () => Promise<void>;
   onUploadCsv: (file: File) => Promise<void>;
-  onUploadXlsm: (file: File) => Promise<void>;
-  onChangeXlsmSheet: (sheetName: string) => void;
   onSelectReport: (id: string) => void;
   onDeleteReport: (id: string) => void;
-  onClearTimesheet: () => void;
   onAddManualShift: (shift: ShiftRecord) => void;
   onDeleteShift: (shiftId: string) => void;
+  onClearManualShifts?: () => void;
+  onRefreshEquipmentShifts?: () => Promise<void>;
+  onOpenEquipmentJournal?: () => void;
   equipmentSyncedShiftsCount?: number;
+  manualOverridesCount?: number;
 }
 
 const PRESETS: ShelfPeriodPreset[] = ['today', 'yesterday', '7d', '14d', 'month', 'custom'];
@@ -76,31 +75,28 @@ export function FilesTimesheetView({
   analysis,
   timesheet,
   rules,
-  xlsmHasRawBuffer,
   uploadError,
   uploadSuccess,
   shelfStatus,
   shelfSync,
   isSyncingShelf,
-  isSyncingTimesheet,
+  isRefreshingEquipmentShifts = false,
   onUpdateShelfSync,
   onSyncShelf,
-  onSyncLocalTimesheet,
   onUploadCsv,
-  onUploadXlsm,
-  onChangeXlsmSheet,
   onSelectReport,
   onDeleteReport,
-  onClearTimesheet,
   onAddManualShift,
   onDeleteShift,
+  onClearManualShifts,
+  onRefreshEquipmentShifts,
+  onOpenEquipmentJournal,
   equipmentSyncedShiftsCount = 0,
+  manualOverridesCount = 0,
 }: FilesTimesheetViewProps) {
   const csvInputRef = useRef<HTMLInputElement>(null);
-  const xlsmInputRef = useRef<HTMLInputElement>(null);
 
   const [csvDragging, setCsvDragging] = useState(false);
-  const [xlsmDragging, setXlsmDragging] = useState(false);
   const [showAllDates, setShowAllDates] = useState(!activeReport);
   const [shiftSearch, setShiftSearch] = useState('');
 
@@ -122,13 +118,6 @@ export function FilesTimesheetView({
     setCsvDragging(false);
     const file = e.dataTransfer.files?.[0];
     if (file) void onUploadCsv(file);
-  };
-
-  const handleXlsmDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setXlsmDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) void onUploadXlsm(file);
   };
 
   const handleManualSubmit = (e: React.FormEvent) => {
@@ -252,9 +241,8 @@ export function FilesTimesheetView({
             </p>
             <p>
               2. Укажите{' '}
-              <span className="font-mono text-[#121417] dark:text-[#F3F5F7]">SHELF_LOGIN</span>,{' '}
-              <span className="font-mono text-[#121417] dark:text-[#F3F5F7]">SHELF_PASSWORD</span> и при желании путь к табелю{' '}
-              <span className="font-mono text-[#121417] dark:text-[#F3F5F7]">TIMESHEET_FILE_PATH</span>.
+              <span className="font-mono text-[#121417] dark:text-[#F3F5F7]">SHELF_LOGIN</span> и{' '}
+              <span className="font-mono text-[#121417] dark:text-[#F3F5F7]">SHELF_PASSWORD</span>.
             </p>
             <p>
               3. Нажмите{' '}
@@ -378,57 +366,22 @@ export function FilesTimesheetView({
           </div>
         )}
 
-        {/* Quiet Sync Metadata & Optional Local Disk XLSM Bar */}
-        <div className="pt-3 border-t border-[#D4DAE1] dark:border-[#3A414B] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span>
-              Период запроса:{' '}
-              <span className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
-                {isoToRuDate(resolvedRange.dateBegin)} {resolvedRange.timeBegin} —{' '}
-                {isoToRuDate(resolvedRange.dateEnd)} {resolvedRange.timeEnd}
-              </span>
+        {/* Quiet Sync Metadata */}
+        <div className="pt-3 border-t border-[#D4DAE1] dark:border-[#3A414B] flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+          <span>
+            Период запроса:{' '}
+            <span className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
+              {isoToRuDate(resolvedRange.dateBegin)} {resolvedRange.timeBegin} —{' '}
+              {isoToRuDate(resolvedRange.dateEnd)} {resolvedRange.timeEnd}
             </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Последняя синхронизация:{' '}
-              <span className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
-                {formatSyncTimestamp(shelfSync.lastSyncedAt)}
-              </span>
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            Последняя синхронизация:{' '}
+            <span className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
+              {formatSyncTimestamp(shelfSync.lastSyncedAt)}
             </span>
-          </div>
-
-          {shelfStatus?.timesheetConfigured && (
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="inline-flex items-center gap-1.5 text-xs text-[#5B6470] dark:text-[#A7B0BA] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={shelfSync.autoReloadTimesheet}
-                  onChange={(e) =>
-                    onUpdateShelfSync({ ...shelfSync, autoReloadTimesheet: e.target.checked })
-                  }
-                  className="rounded border-[#BFC7D1] dark:border-[#3A414B] accent-[#2E8B3C] dark:accent-[#E6C800]"
-                />
-                <span>Обновлять табель с диска</span>
-              </label>
-              <button
-                type="button"
-                disabled={!shelfStatus.timesheetExists || isSyncingTimesheet}
-                onClick={() => void onSyncLocalTimesheet()}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                  shelfStatus.timesheetExists && !isSyncingTimesheet
-                    ? 'border-[#D4DAE1] dark:border-[#3A414B] bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2B313A]'
-                    : 'border-[#D4DAE1] dark:border-[#2B313A] text-[#7A8491] dark:text-[#7B8591] cursor-not-allowed'
-                }`}
-              >
-                <HardDrive className="w-3.5 h-3.5" />
-                {isSyncingTimesheet
-                  ? 'Чтение...'
-                  : shelfStatus.timesheetExists
-                    ? `Обновить ${shelfStatus.timesheetFileName}`
-                    : `Файл ${shelfStatus.timesheetFileName} не найден`}
-              </button>
-            </div>
-          )}
+          </span>
         </div>
       </section>
 
@@ -516,91 +469,66 @@ export function FilesTimesheetView({
           )}
         </section>
 
-        {/* XLSM Timesheet Upload */}
+        {/* Automatic Equipment Journal Shift Sync Status (No Excel Upload Needed) */}
         <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-5 flex flex-col justify-between gap-4">
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                  2. Табель смен — автоподтягивание из «Показателей оборудования» + XLSM
+                  2. Привязка смен — автоматически из «Журнала показателей»
                 </h2>
                 <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA] mt-0.5">
-                  Фамилии наполнителей и машинистов автоматически подтягиваются из модуля «Показатели оборудования». Дополнительно можно загрузить XLSM или внести ручные правки.
+                  Фамилии наполнителей и машинистов подтягиваются напрямую из встроенного «Журнала показателей» — загружать или привязывать файл Excel больше не нужно.
                 </p>
-                {equipmentSyncedShiftsCount > 0 && (
-                  <p className="text-[11px] font-medium text-[#2E8B3C] dark:text-[#46B958] mt-1">
-                    Автоматически подключено из журнала показателей: {formatInt(equipmentSyncedShiftsCount)} смен
-                  </p>
-                )}
               </div>
-              <FileSpreadsheet className="w-5 h-5 text-[#2E8B3C] dark:text-[#46B958] shrink-0" />
+              <CheckCircle2 className="w-5 h-5 text-[#2E8B3C] dark:text-[#46B958] shrink-0" />
             </div>
 
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setXlsmDragging(true);
-              }}
-              onDragLeave={() => setXlsmDragging(false)}
-              onDrop={handleXlsmDrop}
-              onClick={() => xlsmInputRef.current?.click()}
-              className={`border border-dashed rounded-lg px-4 py-7 text-center transition-colors cursor-pointer ${
-                xlsmDragging
-                  ? 'border-[#E6C800] bg-[#FDF8D6] dark:bg-[#2E2B14]'
-                  : 'border-[#BFC7D1] dark:border-[#3A414B] hover:border-[#E6C800] bg-[#F4F5F7]/70 dark:bg-[#23282F]/60'
-              }`}
-            >
-              <Upload className="w-5 h-5 text-[#5B6470] dark:text-[#A7B0BA] mx-auto mb-2" />
-              <p className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                Перетащите ваш файл .xlsm сюда или нажмите для выбора
-              </p>
-              <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] mt-1">
-                Читает .xlsm, .xlsx, .xls, .csv локально в браузере (макросы не запускаются)
-              </p>
-              <input
-                ref={xlsmInputRef}
-                type="file"
-                accept=".xlsm,.xlsx,.xls,.csv"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) void onUploadXlsm(file);
-                  e.target.value = '';
-                }}
-              />
+            <div className="rounded-lg border border-[#D4DAE1] dark:border-[#3A414B] bg-[#F4F5F7]/70 dark:bg-[#23282F]/60 px-4 py-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[#5B6470] dark:text-[#A7B0BA]">Источник смен:</span>
+                <span className="font-semibold text-[#2E8B3C] dark:text-[#46B958]">
+                  Журнал показателей ({formatInt(equipmentSyncedShiftsCount)} смен)
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[#5B6470] dark:text-[#A7B0BA]">Границы смен (Правила):</span>
+                <span className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
+                  день {rules.dayStartTime}–19:59 · ночь {rules.nightStartTime}–07:59
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {onRefreshEquipmentShifts && (
+                  <button
+                    type="button"
+                    disabled={isRefreshingEquipmentShifts}
+                    onClick={() => void onRefreshEquipmentShifts()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] text-[#121417] dark:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2B313A] rounded-md transition-colors disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${isRefreshingEquipmentShifts ? 'animate-spin' : ''}`}
+                    />
+                    {isRefreshingEquipmentShifts ? 'Обновление...' : 'Обновить из журнала'}
+                  </button>
+                )}
+                {onOpenEquipmentJournal && (
+                  <button
+                    type="button"
+                    onClick={onOpenEquipmentJournal}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-md transition-colors"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Открыть журнал показателей
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
           {timesheet ? (
             <div className="pt-3 border-t border-[#D4DAE1] dark:border-[#3A414B] text-xs space-y-1.5 text-[#5B6470] dark:text-[#A7B0BA]">
-              <div className="flex items-center justify-between gap-2">
-                <span>Файл / Лист:</span>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-[#121417] dark:text-[#F3F5F7] truncate max-w-[160px]">
-                    {timesheet.fileName}
-                  </span>
-                  {xlsmHasRawBuffer && timesheet.availableSheets.length > 1 ? (
-                    <select
-                      aria-label="Лист книги Excel"
-                      value={timesheet.sheetName}
-                      onChange={(e) => onChangeXlsmSheet(e.target.value)}
-                      className="px-2 py-0.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded text-[#121417] dark:text-[#F3F5F7]"
-                    >
-                      {timesheet.availableSheets.map((sn) => (
-                        <option key={sn} value={sn}>
-                          {sn}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <span className="text-[#121417] dark:text-[#F3F5F7] font-medium">
-                      «{timesheet.sheetName}»
-                    </span>
-                  )}
-                </div>
-              </div>
               <div className="flex items-center justify-between">
-                <span>Распознано смен:</span>
+                <span>Смен доступно для привязки:</span>
                 <span className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
                   {formatInt(timesheet.shifts.length)} (день: {timesheet.dayShiftsCount} · ночь:{' '}
                   {timesheet.nightShiftsCount} · 00–08: {timesheet.customShiftsCount})
@@ -625,27 +553,23 @@ export function FilesTimesheetView({
                 </div>
               )}
               <div className="flex items-center justify-between pt-1">
-                <span>Диапазон дат в табеле: {timesheet.dateRangeStart} — {timesheet.dateRangeEnd}</span>
-                <button
-                  type="button"
-                  onClick={onClearTimesheet}
-                  className="text-xs font-medium text-[#DC2626] dark:text-[#F87171] hover:underline"
-                >
-                  Очистить табель
-                </button>
+                <span>
+                  Диапазон дат в журнале: {timesheet.dateRangeStart} — {timesheet.dateRangeEnd}
+                </span>
+                {manualOverridesCount > 0 && onClearManualShifts && (
+                  <button
+                    type="button"
+                    onClick={onClearManualShifts}
+                    className="text-xs font-medium text-[#DC2626] dark:text-[#F87171] hover:underline"
+                  >
+                    Сбросить ручные правки ({manualOverridesCount})
+                  </button>
+                )}
               </div>
             </div>
           ) : (
             <div className="pt-3 border-t border-[#D4DAE1] dark:border-[#3A414B] text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-              Табель ещё не загружен. Дневная смена по умолчанию:{' '}
-              <strong className="text-[#121417] dark:text-[#F3F5F7] font-mono tabular-nums">
-                {rules.dayStartTime}–19:59
-              </strong>
-              , ночная:{' '}
-              <strong className="text-[#121417] dark:text-[#F3F5F7] font-mono tabular-nums">
-                {rules.nightStartTime}–07:59
-              </strong>{' '}
-              след. дня.
+              В «Журнале показателей» пока нет смен с заполненной фамилией наполнителя. Заполните фамилии в журнале — они сразу привяжутся к чекам.
             </div>
           )}
         </section>
@@ -747,15 +671,15 @@ export function FilesTimesheetView({
         )}
       </section>
 
-      {/* Manual Shift Override & Recognized XLSM Schedule */}
+      {/* Manual Shift Override & Recognized Equipment Journal Schedule */}
       <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
         <div className="px-5 py-4 border-b border-[#D4DAE1] dark:border-[#3A414B] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
-              График смен из табеля и ручные правки
+              График смен из «Журнала показателей» и ручные правки
             </h2>
             <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA] mt-0.5">
-              Можно добавить или скорректировать отдельную смену вручную (имеет приоритет над строкой из XLSM)
+              Все смены подтягиваются автоматически. При необходимости можно скорректировать отдельную смену вручную (имеет приоритет над строкой из журнала)
             </p>
           </div>
           {timesheet && (
@@ -871,11 +795,11 @@ export function FilesTimesheetView({
         {/* Recognized Shifts Table */}
         {!timesheet || timesheet.shifts.length === 0 ? (
           <div className="px-5 py-8 text-center text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-            Загрузите .xlsm-файл выше или назначьте смены вручную — они сразу появятся здесь и привяжутся к чекам.
+            Заполните фамилии наполнителей в «Журнале показателей» или назначьте смену вручную выше — они сразу появятся здесь и привяжутся к чекам.
           </div>
         ) : visibleShifts.length === 0 ? (
           <div className="px-5 py-8 text-center text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-            На даты активного отчёта смен в табеле нет. Нажмите «Все даты ({timesheet.shifts.length})», чтобы увидеть весь загруженный файл.
+            На даты активного отчёта смен не найдено. Нажмите «Все даты ({timesheet.shifts.length})», чтобы увидеть все смены из «Журнала показателей».
           </div>
         ) : (
           <div className="overflow-x-auto max-h-96 overflow-y-auto">
@@ -906,11 +830,7 @@ export function FilesTimesheetView({
                       {s.machinistName || '—'}
                     </td>
                     <td className="py-2 px-3 text-[#5B6470] dark:text-[#A7B0BA]">
-                      {s.source === 'manual'
-                        ? 'Ручная правка'
-                        : s.source === 'equipment'
-                          ? 'Журнал показателей'
-                          : 'XLSM'}
+                      {s.source === 'manual' ? 'Ручная правка' : 'Журнал показателей'}
                     </td>
                     <td className="py-2 px-5 text-right">
                       {s.source !== 'equipment' ? (

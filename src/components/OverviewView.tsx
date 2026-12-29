@@ -13,7 +13,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Search,
-  Upload,
 } from 'lucide-react';
 import { HeaderPortal } from '../lib/headerPortal';
 import {
@@ -43,7 +42,6 @@ interface OverviewViewProps {
   timesheet: TimesheetState | null;
   onNavigate: (view: ActiveView) => void;
   onInspect: (target: InspectorTarget) => void;
-  onQuickUploadXlsm: () => void;
 }
 
 const UNASSIGNED_FILTER_VALUE = '__unassigned__';
@@ -79,28 +77,48 @@ function shortDateDdMm(dateStr: string): string {
   return dateStr.length >= 5 ? dateStr.slice(0, 5) : dateStr;
 }
 
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
 export function OverviewView({
   analysis,
   timesheet,
   onInspect,
-  onQuickUploadXlsm,
 }: OverviewViewProps) {
   const { isDark } = useTheme();
   const { kpis, shifts, receipts, cards, fillers, dailySeries, hourlySeries } = analysis;
 
-  // Chronological shifts (oldest -> newest) for intuitive Left/Right stepping
-  const chronologicalShifts = useMemo(
-    () => [...shifts].sort((a, b) => a.startMs - b.startMs),
-    [shifts]
-  );
+  // Order shifts from the current day descending (newest first, going backward in time)
+  const orderedShifts = useMemo(() => {
+    const todayIso = getLocalTodayIso();
+    return [...shifts].sort((a, b) => {
+      const aUpToToday = a.isoDate <= todayIso ? 0 : 1;
+      const bUpToToday = b.isoDate <= todayIso ? 0 : 1;
+      if (aUpToToday !== bUpToToday) return aUpToToday - bUpToToday;
+      return b.startMs - a.startMs;
+    });
+  }, [shifts]);
 
-  const reportMinIso = chronologicalShifts[0]?.isoDate ?? '';
-  const reportMaxIso = chronologicalShifts[chronologicalShifts.length - 1]?.isoDate ?? '';
+  const { reportMinIso, reportMaxIso } = useMemo(() => {
+    if (shifts.length === 0) return { reportMinIso: '', reportMaxIso: '' };
+    let minIso = shifts[0].isoDate;
+    let maxIso = shifts[0].isoDate;
+    for (const s of shifts) {
+      if (s.isoDate < minIso) minIso = s.isoDate;
+      if (s.isoDate > maxIso) maxIso = s.isoDate;
+    }
+    return { reportMinIso: minIso, reportMaxIso: maxIso };
+  }, [shifts]);
 
   const [dateFrom, setDateFrom] = useState(reportMinIso);
   const [dateTo, setDateTo] = useState(reportMaxIso);
   const [selectedFiller, setSelectedFiller] = useState<string>('all');
-  const [selectedShiftKey, setSelectedShiftKey] = useState<string | null>(null);
+  const [selectedShiftKey, setSelectedShiftKey] = useState<string | null>(
+    () => orderedShifts[0]?.shiftKey ?? null
+  );
   const [showChart, setShowChart] = useState(false);
   const [chartMode, setChartMode] = useState<'daily' | 'hourly'>('daily');
   const [cardQuery, setCardQuery] = useState('');
@@ -109,12 +127,12 @@ export function OverviewView({
 
   const shiftTileRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
-  // Sync date bounds whenever a different report dataset is loaded
+  // Sync date bounds and default to the latest/current shift whenever a different report dataset is loaded
   useEffect(() => {
     setDateFrom(reportMinIso);
     setDateTo(reportMaxIso);
-    setSelectedShiftKey(null);
-  }, [reportMinIso, reportMaxIso]);
+    setSelectedShiftKey(orderedShifts[0]?.shiftKey ?? null);
+  }, [reportMinIso, reportMaxIso, orderedShifts]);
 
   // Build filler dropdown options
   const fillerOptions = useMemo(() => {
@@ -123,7 +141,7 @@ export function OverviewView({
       if (f.isUnassignedBucket) {
         opts.push({
           value: UNASSIGNED_FILTER_VALUE,
-          label: 'Без наполнителя (нет в табеле)',
+          label: 'Без наполнителя (нет в журнале)',
           shiftsCount: f.shiftsCount,
         });
       } else {
@@ -144,9 +162,9 @@ export function OverviewView({
     }
   }, [fillerOptions, selectedFiller]);
 
-  // Shifts matching current Date + Filler filters
+  // Shifts matching current Date + Filler filters (ordered descending from current day)
   const filteredShifts = useMemo(() => {
-    return chronologicalShifts.filter((s) => {
+    return orderedShifts.filter((s) => {
       if (dateFrom && s.isoDate < dateFrom) return false;
       if (dateTo && s.isoDate > dateTo) return false;
       if (selectedFiller === UNASSIGNED_FILTER_VALUE) {
@@ -156,12 +174,12 @@ export function OverviewView({
       }
       return true;
     });
-  }, [chronologicalShifts, dateFrom, dateTo, selectedFiller]);
+  }, [orderedShifts, dateFrom, dateTo, selectedFiller]);
 
   // Keep selectedShiftKey valid if filters narrow the shift list
   useEffect(() => {
     if (selectedShiftKey && !filteredShifts.some((s) => s.shiftKey === selectedShiftKey)) {
-      setSelectedShiftKey(null);
+      setSelectedShiftKey(filteredShifts[0]?.shiftKey ?? null);
     }
   }, [filteredShifts, selectedShiftKey]);
 
@@ -173,13 +191,12 @@ export function OverviewView({
   const activeShift: ShiftSummary | null =
     activeShiftIdx >= 0 ? filteredShifts[activeShiftIdx] : null;
 
-  // Step left / right through filtered shifts
+  // Step left / right through filtered shifts (ribbon is ordered newest -> oldest)
   const stepShift = (dir: -1 | 1) => {
     if (filteredShifts.length === 0) return;
     if (activeShiftIdx === -1) {
-      // Starting from "Весь период": Left jumps to newest shift, Right jumps to oldest shift
       const target =
-        dir === -1 ? filteredShifts[filteredShifts.length - 1] : filteredShifts[0];
+        dir === 1 ? filteredShifts[0] : filteredShifts[filteredShifts.length - 1];
       setSelectedShiftKey(target.shiftKey);
       return;
     }
@@ -430,23 +447,15 @@ export function OverviewView({
 
   return (
     <div className="space-y-4">
-      {/* Compact XLSM prompt when timesheet is missing or mismatched */}
+      {/* Quiet notice when Equipment Journal has no filled shifts matching the report period */}
       {(!timesheet || kpis.matchedReceiptsPct === 0) && (
-        <div className="bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800]/60 dark:border-[#E6C800]/40 rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-            <strong className="text-[#121417] dark:text-[#F3F5F7]">
-              {!timesheet ? 'Табель смен не загружен.' : 'Даты табеля не совпадают с отчётом.'}
-            </strong>{' '}
-            Загрузите файл <span className="font-mono">.xlsx / .xlsm</span>, чтобы фильтровать и листать смены по фамилиям наполнителей.
-          </p>
-          <button
-            type="button"
-            onClick={onQuickUploadXlsm}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-md transition-colors whitespace-nowrap shrink-0"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            Загрузить табель
-          </button>
+        <div className="bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800]/60 dark:border-[#E6C800]/40 rounded-lg px-4 py-2.5 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+          <strong className="text-[#121417] dark:text-[#F3F5F7]">
+            {!timesheet
+              ? 'В «Журнале показателей» пока не заполнены фамилии наполнителей.'
+              : 'За даты этого отчёта в «Журнале показателей» не заполнены фамилии наполнителей.'}
+          </strong>{' '}
+          Смены и фамилии подтягиваются из «Журнала показателей» автоматически.
         </div>
       )}
 
@@ -686,47 +695,7 @@ export function OverviewView({
             </p>
           ) : (
             <div className="flex items-stretch gap-2 overflow-x-auto pb-1">
-              {/* All Period Summary Tile */}
-              <button
-                type="button"
-                onClick={() => setSelectedShiftKey(null)}
-                className={`shrink-0 text-left px-3 py-2 rounded-md border transition-colors min-w-[144px] ${
-                  selectedShiftKey === null
-                    ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] border-[#121417] dark:border-[#E6C800]'
-                    : 'bg-white dark:bg-[#1B1F24] text-[#121417] dark:text-[#F3F5F7] border-[#D4DAE1] dark:border-[#3A414B] hover:border-[#8E97A4] dark:hover:border-[#5A6472]'
-                }`}
-              >
-                <div className="text-[11px] font-semibold">
-                  Весь период ({filteredShifts.length})
-                </div>
-                <div
-                  className={`text-[11px] truncate mt-0.5 ${
-                    selectedShiftKey === null
-                      ? 'text-[#A7B0BA]'
-                      : 'text-[#5B6470] dark:text-[#A7B0BA]'
-                  }`}
-                >
-                  {selectedFiller === 'all'
-                    ? 'Все наполнители'
-                    : selectedFiller === UNASSIGNED_FILTER_VALUE
-                      ? 'Без наполнителя'
-                      : selectedFiller}
-                </div>
-                <div className="mt-1 flex items-center justify-between gap-2 font-mono tabular-nums text-[11px]">
-                  <span>{formatInt(periodTotals.receiptCount)} чек.</span>
-                  <span
-                    className={
-                      selectedShiftKey === null
-                        ? 'text-[#E6C800] font-semibold'
-                        : 'text-[#121417] dark:text-[#F3F5F7] font-semibold'
-                    }
-                  >
-                    {formatMoneyCompact(periodTotals.totalDiscount)}
-                  </span>
-                </div>
-              </button>
-
-              {/* Individual Shift Tiles */}
+              {/* Individual Shift Tiles (ordered descending from current day) */}
               {filteredShifts.map((s) => {
                 const isSelected = selectedShiftKey === s.shiftKey;
                 const hasHighRisk = s.riskLevel === 'high';
