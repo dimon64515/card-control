@@ -39,6 +39,9 @@ function getPrintTopCellBg(cell: ShiftCell | undefined): {
   if (cell.tint === 'red') {
     return { bg: '#FF0000', color: '#FFFFFF', fontWeight: 700 };
   }
+  if (cell.code === 'D8') {
+    return { bg: '#DDEBF7', color: '#000000', fontWeight: 700 };
+  }
   return {};
 }
 

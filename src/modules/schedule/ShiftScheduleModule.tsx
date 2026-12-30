@@ -125,6 +125,11 @@ function getEditorTopCellClass(
   if (cell?.tint === 'red') {
     return 'bg-[#DC2626] text-white font-semibold';
   }
+  if (cell?.code === 'D8') {
+    return isRowHovered && isColHovered
+      ? 'bg-[#BAE6FD] dark:bg-[#1B3E57] text-[#0369A1] dark:text-[#7DD3FC] font-semibold'
+      : 'bg-[#E0F2FE] dark:bg-[#142C3E] text-[#0369A1] dark:text-[#7DD3FC] font-semibold';
+  }
 
   const bg = isGroupDeficit
     ? isColHovered
@@ -426,7 +431,12 @@ export function ShiftScheduleModule({
   }, [pushUndoAndUpdate]);
 
   const handleApplyCellEdit = useCallback(
-    (code: ShiftCellCode | 'UNPIN', endDay1: number, tint?: CellTint) => {
+    (
+      code: ShiftCellCode | 'UNPIN',
+      endDay1: number,
+      tint?: CellTint,
+      options?: { weekdaysOnly?: boolean }
+    ) => {
       if (!activeCell) return;
       const { employeeId, day0 } = activeCell;
       setActiveCell(null);
@@ -463,6 +473,7 @@ export function ShiftScheduleModule({
           endDay0: endDay1 - 1,
           code,
           tint,
+          weekdaysOnly: options?.weekdaysOnly,
           autoRecalculate,
           prevMonth: prevM,
         });
@@ -815,8 +826,10 @@ export function ShiftScheduleModule({
     () =>
       Array.from({ length: metrics.daysInMonth }, (_, idx) =>
         doc.groups.some((g) => {
-          const hasMembers = doc.employees.some((e) => e.groupId === g.id);
-          if (!hasMembers) return false;
+          const hasMainMembers = doc.employees.some(
+            (e) => e.groupId === g.id && !e.isTrainee
+          );
+          if (!hasMainMembers) return false;
           const total = metrics.groupControls[g.id]?.dailyTotals[idx] ?? 0;
           return total < 24;
         })
@@ -918,6 +931,16 @@ export function ShiftScheduleModule({
                 Отклонений: {metrics.totalDeviationDays}
               </span>
             )}
+            {activeSubView !== 'year' &&
+              activeSubView !== 'vacations' &&
+              metrics.totalTrainingHours > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums text-[#0369A1] dark:text-[#7DD3FC] font-medium">
+                    Стажировка: +{metrics.totalTrainingHours} ч
+                  </span>
+                </>
+              )}
           </div>
         </div>
 
@@ -1244,6 +1267,7 @@ export function ShiftScheduleModule({
                               totalHours: 0,
                               vacationDays: 0,
                               sickDays: 0,
+                              trainingDays: 0,
                             };
                             const isRowHovered = hoveredEmpId === emp.id;
                             const empBorderBottom =
@@ -1290,7 +1314,12 @@ export function ShiftScheduleModule({
                                       isRowHovered ? 'bg-[#FDF8D6]/55 dark:bg-[#2E2B14]/45' : ''
                                     }`}
                                   >
-                                    {emp.position}
+                                    <div>{emp.position}</div>
+                                    {emp.isTrainee && (
+                                      <div className="text-[9.5px] font-semibold text-[#0369A1] dark:text-[#7DD3FC] mt-0.5">
+                                        Стажёр (8 ч)
+                                      </div>
+                                    )}
                                   </td>
                                   <td
                                     onMouseEnter={() => setHoveredDay0(null)}
@@ -1475,15 +1504,22 @@ export function ShiftScheduleModule({
                               </td>
                               {daysMeta.map((dm, idx) => {
                                 const val = ctrl.dailyTotals[idx] ?? 0;
-                                const isDeficit = val < 24;
-                                const isOver = val > 24;
+                                const trainVal = ctrl.trainingDailyTotals[idx] ?? 0;
+                                const hasMainMembers = members.some((e) => !e.isTrainee);
+                                const isDeficit = hasMainMembers && val < 24;
+                                const isOver = hasMainMembers && val > 24;
                                 const isAnyDeficit = deficitDaysAnyGroup[idx];
                                 const isColHovered = hoveredDay0 === idx;
                                 return (
                                   <td
                                     key={dm.day1}
                                     onMouseEnter={() => setHoveredDay0(idx)}
-                                    className={`border-b-[2px] border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] py-1 text-center font-mono tabular-nums text-[11px] font-semibold transition-colors ${
+                                    title={
+                                      trainVal > 0
+                                        ? `Основные смены: ${val} ч · Стажировка: +${trainVal} ч`
+                                        : undefined
+                                    }
+                                    className={`border-b-[2px] border-b-[#475569] dark:border-b-[#7A8699] border-r border-[#D4DAE1] dark:border-[#3A414B] py-1 text-center font-mono tabular-nums text-[11px] font-semibold leading-tight transition-colors ${
                                       isDeficit
                                         ? 'bg-[#FECACA] dark:bg-[#4A2026] text-[#B91C1C] dark:text-[#FCA5A5] font-bold'
                                         : isOver
@@ -1495,7 +1531,12 @@ export function ShiftScheduleModule({
                                               : 'text-[#C00000] dark:text-[#F87171]'
                                     }`}
                                   >
-                                    {val}
+                                    <div>{val}</div>
+                                    {trainVal > 0 && (
+                                      <div className="text-[9px] leading-none font-medium text-[#0369A1] dark:text-[#7DD3FC]">
+                                        +{trainVal}
+                                      </div>
+                                    )}
                                   </td>
                                 );
                               })}
@@ -1507,6 +1548,11 @@ export function ShiftScheduleModule({
                                 {ctrl.deviationDays.length === 0
                                   ? 'ОК (24ч)'
                                   : `Ошиб.: ${ctrl.deviationDays.length}`}
+                                {ctrl.totalTrainingHours > 0 && (
+                                  <div className="text-[9.5px] text-[#0369A1] dark:text-[#7DD3FC]">
+                                    +{ctrl.totalTrainingHours}ч ст.
+                                  </div>
+                                )}
                               </td>
                             </tr>
                           )}
@@ -1518,6 +1564,9 @@ export function ShiftScheduleModule({
                     {bottomGroups.map((group) => {
                       const ctrl = metrics.groupControls[group.id];
                       if (!ctrl) return null;
+                      const hasMainMembers = doc.employees.some(
+                        (e) => e.groupId === group.id && !e.isTrainee
+                      );
                       return (
                         <tr
                           key={`ctrl_bottom_${group.id}`}
@@ -1533,15 +1582,21 @@ export function ShiftScheduleModule({
                           </td>
                           {daysMeta.map((dm, idx) => {
                             const val = ctrl.dailyTotals[idx] ?? 0;
-                            const isDeficit = val < 24;
-                            const isOver = val > 24;
+                            const trainVal = ctrl.trainingDailyTotals[idx] ?? 0;
+                            const isDeficit = hasMainMembers && val < 24;
+                            const isOver = hasMainMembers && val > 24;
                             const isAnyDeficit = deficitDaysAnyGroup[idx];
                             const isColHovered = hoveredDay0 === idx;
                             return (
                               <td
                                 key={dm.day1}
                                 onMouseEnter={() => setHoveredDay0(idx)}
-                                className={`border-b border-r border-[#D4DAE1] dark:border-[#3A414B] py-1 text-center font-mono tabular-nums text-[11px] font-semibold transition-colors ${
+                                title={
+                                  trainVal > 0
+                                    ? `Основные смены: ${val} ч · Стажировка: +${trainVal} ч`
+                                    : undefined
+                                }
+                                className={`border-b border-r border-[#D4DAE1] dark:border-[#3A414B] py-1 text-center font-mono tabular-nums text-[11px] font-semibold leading-tight transition-colors ${
                                   isDeficit
                                     ? 'bg-[#FECACA] dark:bg-[#4A2026] text-[#B91C1C] dark:text-[#FCA5A5] font-bold'
                                     : isOver
@@ -1553,7 +1608,12 @@ export function ShiftScheduleModule({
                                           : 'text-[#121417] dark:text-[#D5DCE4]'
                                 }`}
                               >
-                                {val}
+                                <div>{val}</div>
+                                {trainVal > 0 && (
+                                  <div className="text-[9px] leading-none font-medium text-[#0369A1] dark:text-[#7DD3FC]">
+                                    +{trainVal}
+                                  </div>
+                                )}
                               </td>
                             );
                           })}
@@ -1565,6 +1625,11 @@ export function ShiftScheduleModule({
                             {ctrl.deviationDays.length === 0
                               ? 'ОК (24ч)'
                               : `Ошиб.: ${ctrl.deviationDays.length}`}
+                            {ctrl.totalTrainingHours > 0 && (
+                              <div className="text-[9.5px] text-[#0369A1] dark:text-[#7DD3FC]">
+                                +{ctrl.totalTrainingHours}ч ст.
+                              </div>
+                            )}
                           </td>
                         </tr>
                       );
@@ -1577,7 +1642,7 @@ export function ShiftScheduleModule({
             {/* Single quiet 1-line guidance footer */}
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[#5B6470] dark:text-[#A7B0BA] px-1">
               <span>
-                Нажмите на любую ячейку дня, чтобы поменять смену, поставить отпуск (ОТ) или больничный (Б) — предыдущая версия сохранится автоматически в «Версиях».
+                Нажмите на любую ячейку дня, чтобы поменять смену, поставить стажировку (8 ч), отпуск (ОТ) или больничный (Б) — предыдущая версия сохранится автоматически в «Версиях».
               </span>
               {monthKey === '2026-12' && (
                 <button
@@ -1599,6 +1664,8 @@ export function ShiftScheduleModule({
         <ShiftCellPopover
           employee={activeEmployee}
           group={activeGroup}
+          year={year}
+          monthIndex0={monthIndex0}
           day1={activeCell.day0 + 1}
           daysInMonth={metrics.daysInMonth}
           cell={activeCellValue}

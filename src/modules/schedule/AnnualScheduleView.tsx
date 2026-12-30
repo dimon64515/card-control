@@ -224,7 +224,12 @@ export function AnnualScheduleView({
                             {row.employee.fullName}
                           </td>
                           <td className="border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-2 py-2 text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
-                            {row.employee.position}
+                            <div>{row.employee.position}</div>
+                            {row.employee.isTrainee && (
+                              <div className="text-[9.5px] font-semibold text-[#0369A1] dark:text-[#7DD3FC]">
+                                Стажёр (8 ч)
+                              </div>
+                            )}
                           </td>
 
                           {row.months.map((mc, mIdx) => {
@@ -236,8 +241,10 @@ export function AnnualScheduleView({
                                 title={
                                   mc.filled
                                     ? `${SHORT_MONTHS_RU[mIdx]} ${year}: ${mc.totalHours} ч (ночных ${mc.nightHours} ч${
-                                        mc.vacationDays ? `, ОТ ${mc.vacationDays} дн.` : ''
-                                      }${mc.sickDays ? `, Б ${mc.sickDays} дн.` : ''}). Нажмите, чтобы открыть месяц.`
+                                        mc.trainingDays ? `, стажировка ${mc.trainingDays} дн.` : ''
+                                      }${mc.vacationDays ? `, ОТ ${mc.vacationDays} дн.` : ''}${
+                                        mc.sickDays ? `, Б ${mc.sickDays} дн.` : ''
+                                      }). Нажмите, чтобы открыть месяц.`
                                     : `${SHORT_MONTHS_RU[mIdx]} ${year} не заполнен — нажмите, чтобы создать`
                                 }
                                 className={`border-b border-r border-[#D4DAE1] dark:border-[#3A414B] px-1.5 py-1.5 text-center font-mono tabular-nums cursor-pointer hover:bg-[#FDF8D6] dark:hover:bg-[#2E2B14] transition-colors ${

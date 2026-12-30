@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
-import { RotateCcw, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { CalendarDays, RotateCcw, X } from 'lucide-react';
+import { getDayOfWeekRu } from './defaultData';
 import { CellTint, ScheduleEmployee, ScheduleGroup, ShiftCell, ShiftCellCode } from './types';
 
 interface ShiftCellPopoverProps {
   employee: ScheduleEmployee;
   group: ScheduleGroup;
+  year: number;
+  monthIndex0: number;
   day1: number;
   daysInMonth: number;
   cell: ShiftCell;
@@ -13,7 +16,8 @@ interface ShiftCellPopoverProps {
   onApply: (
     code: ShiftCellCode | 'UNPIN',
     endDay1: number,
-    tint?: CellTint
+    tint?: CellTint,
+    options?: { weekdaysOnly?: boolean }
   ) => void;
   onToggleRedMark: () => void;
   onClose: () => void;
@@ -22,6 +26,8 @@ interface ShiftCellPopoverProps {
 export function ShiftCellPopover({
   employee,
   group,
+  year,
+  monthIndex0,
   day1,
   daysInMonth,
   cell,
@@ -32,8 +38,9 @@ export function ShiftCellPopover({
   onClose,
 }: ShiftCellPopoverProps) {
   const ref = useRef<HTMLDivElement>(null);
-  const [rangeMode, setRangeMode] = useState<'OT' | 'B' | null>(null);
+  const [rangeMode, setRangeMode] = useState<'D8' | 'OT' | 'B' | null>(null);
   const [endDay1, setEndDay1] = useState<number>(Math.min(daysInMonth, day1 + 6));
+  const [weekdaysOnly, setWeekdaysOnly] = useState<boolean>(true);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -52,9 +59,22 @@ export function ShiftCellPopover({
     };
   }, [onClose]);
 
+  const effectiveRangeDays = useMemo(() => {
+    if (rangeMode !== 'D8' || !weekdaysOnly || endDay1 <= day1) {
+      return Math.max(1, endDay1 - day1 + 1);
+    }
+    let count = 0;
+    for (let d = day1; d <= endDay1; d++) {
+      if (!getDayOfWeekRu(year, monthIndex0, d).isWeekend) {
+        count++;
+      }
+    }
+    return count;
+  }, [rangeMode, weekdaysOnly, day1, endDay1, year, monthIndex0]);
+
   // Keep popover cleanly inside viewport bounds
-  const popWidth = 264;
-  const popHeight = rangeMode ? 280 : 250;
+  const popWidth = 282;
+  const popHeight = rangeMode ? (rangeMode === 'D8' ? 372 : 332) : 292;
   let left = anchorRect.left + anchorRect.width / 2 - popWidth / 2;
   left = Math.max(12, Math.min(window.innerWidth - popWidth - 12, left));
 
@@ -91,7 +111,12 @@ export function ShiftCellPopover({
             {shortName}
           </div>
           <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
-            {day1} число · {autoRecalculate ? 'с пересчётом' : 'только ячейка'}
+            {day1} число ·{' '}
+            {employee.isTrainee
+              ? 'стажёр (не меняет смены)'
+              : autoRecalculate
+                ? 'с пересчётом'
+                : 'только ячейка'}
           </div>
         </div>
         <button
@@ -101,6 +126,43 @@ export function ShiftCellPopover({
           aria-label="Закрыть"
         >
           <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {/* Daytime Internship (D8) — 1-click single day or quick range */}
+      <div className="flex items-center gap-1.5 mb-2">
+        <button
+          type="button"
+          onClick={() => onApply('D8', day1, null)}
+          title="Поставить 8 часов в день дополнительно к основным сменам (не сбивает график)"
+          className={`flex-1 flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-md border text-left transition-colors ${
+            cell.code === 'D8'
+              ? 'bg-[#0284C7] text-white border-[#0284C7]'
+              : 'bg-[#E0F2FE] dark:bg-[#142C3E] text-[#0369A1] dark:text-[#7DD3FC] border-[#BAE6FD] dark:border-[#1E4B6B] hover:border-[#0284C7]'
+          }`}
+        >
+          <span className="truncate font-semibold">Стажировка (день)</span>
+          <span className="font-mono tabular-nums font-bold shrink-0">8</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (rangeMode === 'D8') {
+              setRangeMode(null);
+            } else {
+              setRangeMode('D8');
+              setEndDay1(Math.min(daysInMonth, day1 + 4));
+            }
+          }}
+          title="Проставить восьмёрки сразу на несколько дней"
+          className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-md border text-[11px] font-semibold transition-colors shrink-0 ${
+            rangeMode === 'D8'
+              ? 'bg-[#0284C7] text-white border-[#0284C7]'
+              : 'bg-[#F4F5F7] dark:bg-[#23282F] text-[#0369A1] dark:text-[#7DD3FC] border-[#BAE6FD] dark:border-[#1E4B6B] hover:border-[#0284C7]'
+          }`}
+        >
+          <CalendarDays className="w-3.5 h-3.5" />
+          Период
         </button>
       </div>
 
@@ -173,7 +235,12 @@ export function ShiftCellPopover({
         <div className="p-2 mb-2 rounded-md bg-[#F4F5F7] dark:bg-[#121417] border border-[#D4DAE1] dark:border-[#3A414B] space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
-              {rangeMode === 'OT' ? 'Отпуск' : 'Больничный'} с{' '}
+              {rangeMode === 'D8'
+                ? 'Стажировка (8ч)'
+                : rangeMode === 'OT'
+                  ? 'Отпуск'
+                  : 'Больничный'}{' '}
+              с{' '}
               <strong className="font-mono text-[#121417] dark:text-[#F3F5F7]">{day1}</strong> по
             </span>
             <input
@@ -190,20 +257,51 @@ export function ShiftCellPopover({
               className="w-16 px-2 py-1 text-right font-mono tabular-nums text-xs bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded text-[#121417] dark:text-[#F3F5F7]"
             />
           </div>
+
+          {rangeMode === 'D8' && (
+            <label className="flex items-center gap-2 text-[11px] text-[#121417] dark:text-[#F3F5F7] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={weekdaysOnly}
+                onChange={(e) => setWeekdaysOnly(e.target.checked)}
+                className="accent-[#0284C7] w-3.5 h-3.5 rounded cursor-pointer"
+              />
+              <span>Только будни (Пн–Пт)</span>
+            </label>
+          )}
+
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => onApply(rangeMode, day1, rangeMode === 'OT' ? 'green' : 'red')}
+              onClick={() =>
+                onApply(
+                  rangeMode,
+                  day1,
+                  rangeMode === 'OT' ? 'green' : rangeMode === 'B' ? 'red' : null
+                )
+              }
               className="flex-1 px-2 py-1 text-[11px] font-medium bg-white dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded text-[#121417] dark:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2C333C]"
             >
               Только {day1}-е
             </button>
             <button
               type="button"
-              onClick={() => onApply(rangeMode, endDay1, rangeMode === 'OT' ? 'green' : 'red')}
-              className="flex-1 px-2 py-1 text-[11px] font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded"
+              disabled={effectiveRangeDays === 0}
+              onClick={() =>
+                onApply(
+                  rangeMode,
+                  endDay1,
+                  rangeMode === 'OT' ? 'green' : rangeMode === 'B' ? 'red' : null,
+                  rangeMode === 'D8' ? { weekdaysOnly } : undefined
+                )
+              }
+              className={`flex-1 px-2 py-1 text-[11px] font-semibold rounded disabled:opacity-40 disabled:cursor-not-allowed ${
+                rangeMode === 'D8'
+                  ? 'bg-[#0284C7] hover:bg-[#0369A1] text-white'
+                  : 'bg-[#E6C800] hover:bg-[#F2D829] text-[#121417]'
+              }`}
             >
-              Применить ({endDay1 - day1 + 1} дн.)
+              Применить ({effectiveRangeDays} дн.)
             </button>
           </div>
         </div>

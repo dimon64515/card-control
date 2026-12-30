@@ -4,6 +4,7 @@ export type ShiftPattern = '24h' | '12h';
  * Structured shift code for a single employee on a single calendar day.
  * - S24: 24-hour shift start (top "12", bottom "4" = 16h; next day gets H8 = 8h)
  * - D12: 12-hour day shift (top "12", bottom "" = 12h)
+ * - D8:  8-hour daytime internship/training shift (top "8", bottom "" = 8h; additive, does not affect 24h main coverage)
  * - N4:  12-hour night shift start (top "", bottom "4" = 4h; next day gets H8 = 8h)
  * - H8:  Night/24h shift handover 00:00-08:00 (top "", bottom "8" = 8h)
  * - V:   Day off (top "В", bottom "" = 0h)
@@ -11,7 +12,7 @@ export type ShiftPattern = '24h' | '12h';
  * - B:   Sick leave (top "Б", bottom "" = 0h)
  * - EMPTY: Unassigned / blank
  */
-export type ShiftCellCode = 'S24' | 'D12' | 'N4' | 'H8' | 'V' | 'OT' | 'B' | 'EMPTY';
+export type ShiftCellCode = 'S24' | 'D12' | 'D8' | 'N4' | 'H8' | 'V' | 'OT' | 'B' | 'EMPTY';
 
 export type CellTint = 'green' | 'teal' | 'red' | null;
 
@@ -36,6 +37,8 @@ export interface ScheduleEmployee {
   fullName: string;
   position: string;
   topRowLabel?: string; // Defaults to "Всего"
+  /** When true, employee is a trainee (8h daytime training only) and excluded from automatic 24h/12h main shift rotation */
+  isTrainee?: boolean;
   /**
    * Optional explicit Day-1 state when no previous month exists in storage:
    * - 'H8': coming off night/24h shift from previous month
@@ -121,17 +124,20 @@ export interface ShiftScheduleDocument {
 }
 
 export interface EmployeeTotals {
-  dayHours: number; // Top row sum (12s) -> column "ВСЕГО"
+  dayHours: number; // Top row sum (12s + D8s) -> column "ВСЕГО"
   nightHours: number; // Bottom row sum (4s + 8s) -> column "ночных"
   totalHours: number; // dayHours + nightHours -> Grand Total column
   vacationDays: number;
   sickDays: number;
+  trainingDays: number;
 }
 
 export interface GroupControlStats {
   groupId: string;
-  dailyTotals: number[]; // length = daysInMonth
-  deviationDays: number[]; // 1-based day numbers where total !== 24
+  dailyTotals: number[]; // length = daysInMonth (main shifts only, excluding D8 internship)
+  trainingDailyTotals: number[]; // length = daysInMonth (additive D8 internship hours per day)
+  totalTrainingHours: number;
+  deviationDays: number[]; // 1-based day numbers where main shift total !== 24
 }
 
 export interface ComputedMonthMetrics {
@@ -140,6 +146,7 @@ export interface ComputedMonthMetrics {
   employeeTotals: Record<string, EmployeeTotals>;
   groupControls: Record<string, GroupControlStats>;
   totalDeviationDays: number;
+  totalTrainingHours: number;
 }
 
 export interface AnnualMonthCell {
@@ -149,6 +156,7 @@ export interface AnnualMonthCell {
   nightHours: number;
   vacationDays: number;
   sickDays: number;
+  trainingDays: number;
   absenceWeekdayHours: number;
 }
 
@@ -160,6 +168,7 @@ export interface AnnualEmployeeSummary {
   yearNightHours: number;
   yearVacationDays: number;
   yearSickDays: number;
+  yearTrainingDays: number;
   /** Individual norm for the filled months (or full year if all 12 filled) */
   effectiveNormHours: number;
   /** Full-year individual norm (all 12 months minus absence weekday hours) */

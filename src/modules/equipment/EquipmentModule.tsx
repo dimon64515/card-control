@@ -928,6 +928,9 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
             onSelectMonth={setSelectedMonth}
             todayIso={todayIso}
             imbalanceGreenMaxM3={doc.settings.imbalanceGreenMaxM3}
+            densityControl={doc.densityControl}
+            onOpenJournal={() => onSelectSubView('journal')}
+            onOpenDensity={() => onSelectSubView('density')}
           />
         )}
 

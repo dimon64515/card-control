@@ -26,6 +26,8 @@ export function getCellDisplay(cell: ShiftCell | undefined): {
       return { top: '12', bottom: '4', dayHours: 12, nightHours: 4, totalHours: 16 };
     case 'D12':
       return { top: '12', bottom: '', dayHours: 12, nightHours: 0, totalHours: 12 };
+    case 'D8':
+      return { top: '8', bottom: '', dayHours: 8, nightHours: 0, totalHours: 8 };
     case 'N4':
       return { top: '', bottom: '4', dayHours: 0, nightHours: 4, totalHours: 4 };
     case 'H8':
@@ -44,6 +46,18 @@ export function getCellDisplay(cell: ShiftCell | undefined): {
 
 export function isAbsenceCode(code: ShiftCellCode): boolean {
   return code === 'OT' || code === 'B';
+}
+
+export function isTrainingCode(code: ShiftCellCode): boolean {
+  return code === 'D8';
+}
+
+export function isMainShiftCode(code: ShiftCellCode | undefined): boolean {
+  return code === 'S24' || code === 'D12' || code === 'N4' || code === 'H8';
+}
+
+function isProtectedNonShiftCode(code: ShiftCellCode): boolean {
+  return code === 'OT' || code === 'B' || code === 'D8';
 }
 
 export function ensureEmployeeRows(
@@ -83,6 +97,7 @@ export function computeMonthMetrics(
     let nightHours = 0;
     let vacationDays = 0;
     let sickDays = 0;
+    let trainingDays = 0;
     for (let d = 0; d < daysInMonth; d++) {
       const c = row[d];
       const disp = getCellDisplay(c);
@@ -90,6 +105,7 @@ export function computeMonthMetrics(
       nightHours += disp.nightHours;
       if (c?.code === 'OT') vacationDays++;
       if (c?.code === 'B') sickDays++;
+      if (c?.code === 'D8') trainingDays++;
     }
     employeeTotals[emp.id] = {
       dayHours,
@@ -97,31 +113,48 @@ export function computeMonthMetrics(
       totalHours: dayHours + nightHours,
       vacationDays,
       sickDays,
+      trainingDays,
     };
   }
 
   const groupControls: Record<string, GroupControlStats> = {};
   let totalDeviationDays = 0;
+  let totalTrainingHours = 0;
 
   for (const group of groups) {
     const members = employees.filter((e) => e.groupId === group.id);
+    const mainMembers = members.filter((e) => !e.isTrainee);
     const dailyTotals = Array.from({ length: daysInMonth }, () => 0);
+    const trainingDailyTotals = Array.from({ length: daysInMonth }, () => 0);
+    let groupTrainingHours = 0;
+
     for (const emp of members) {
       const row = monthData.cells[emp.id] ?? [];
       for (let d = 0; d < daysInMonth; d++) {
-        dailyTotals[d] += getCellDisplay(row[d]).totalHours;
+        const cell = row[d];
+        if (cell?.code === 'D8') {
+          // Additive 8h daytime internship: tracked separately so it never distorts 24h main coverage
+          trainingDailyTotals[d] += 8;
+          groupTrainingHours += 8;
+        } else {
+          dailyTotals[d] += getCellDisplay(cell).totalHours;
+        }
       }
     }
+
     const deviationDays: number[] = [];
     for (let d = 0; d < daysInMonth; d++) {
-      if (members.length > 0 && dailyTotals[d] !== 24) {
+      if (mainMembers.length > 0 && dailyTotals[d] !== 24) {
         deviationDays.push(d + 1);
       }
     }
     totalDeviationDays += deviationDays.length;
+    totalTrainingHours += groupTrainingHours;
     groupControls[group.id] = {
       groupId: group.id,
       dailyTotals,
+      trainingDailyTotals,
+      totalTrainingHours: groupTrainingHours,
       deviationDays,
     };
   }
@@ -132,6 +165,7 @@ export function computeMonthMetrics(
     employeeTotals,
     groupControls,
     totalDeviationDays,
+    totalTrainingHours,
   };
 }
 
@@ -225,21 +259,25 @@ export function recalculateGroupFromDay(
   prevMonth: MonthScheduleData | null,
   options?: { keepNonAbsencePins?: boolean }
 ): Record<string, ShiftCell[]> {
-  const members = allEmployees.filter((e) => e.groupId === group.id);
-  if (members.length === 0) return cells;
+  const allGroupMembers = allEmployees.filter((e) => e.groupId === group.id);
+  if (allGroupMembers.length === 0) return cells;
 
   const keepNonAbsencePins = options?.keepNonAbsencePins ?? true;
   const nextCells: Record<string, ShiftCell[]> = {};
   for (const [k, v] of Object.entries(cells)) {
     nextCells[k] = v.map((c) => ({ ...c }));
   }
-  for (const emp of members) {
+  for (const emp of allGroupMembers) {
     if (!nextCells[emp.id] || nextCells[emp.id].length !== daysInMonth) {
       nextCells[emp.id] = Array.from({ length: daysInMonth }, (_, i) =>
         cells[emp.id]?.[i] ? { ...cells[emp.id][i] } : { code: 'V' }
       );
     }
   }
+
+  // Trainees are never auto-assigned to 24h/12h main shifts — their cells stay untouched
+  const members = allGroupMembers.filter((e) => !e.isTrainee);
+  if (members.length === 0) return nextCells;
 
   // Record pinned cells for days >= fromDay0
   const pinnedMap: Record<string, Record<number, ShiftCell>> = {};
@@ -248,7 +286,7 @@ export function recalculateGroupFromDay(
     for (let d = Math.max(0, fromDay0); d < daysInMonth; d++) {
       const c = nextCells[emp.id][d];
       if (!c) continue;
-      if (isAbsenceCode(c.code)) {
+      if (isProtectedNonShiftCode(c.code)) {
         pinnedMap[emp.id][d] = { ...c, pinned: true };
       } else if (keepNonAbsencePins && c.pinned) {
         pinnedMap[emp.id][d] = { ...c };
@@ -270,7 +308,7 @@ export function recalculateGroupFromDay(
       const c = nextCells[emp.id][d];
       const disp = getCellDisplay(c);
       hoursSoFar[emp.id] += disp.totalHours;
-      if (c && (c.code === 'S24' || c.code === 'D12' || c.code === 'N4' || c.code === 'H8')) {
+      if (c && isMainShiftCode(c.code)) {
         lastWorkDay[emp.id] = d;
       }
     }
@@ -279,9 +317,9 @@ export function recalculateGroupFromDay(
   const isAbsentOn = (empId: string, d: number): boolean => {
     if (d < 0 || d >= daysInMonth) return false;
     const pinned = pinnedMap[empId]?.[d];
-    if (pinned && isAbsenceCode(pinned.code)) return true;
+    if (pinned && isProtectedNonShiftCode(pinned.code)) return true;
     const existing = nextCells[empId]?.[d];
-    return existing ? isAbsenceCode(existing.code) : false;
+    return existing ? isProtectedNonShiftCode(existing.code) : false;
   };
 
   const getPrevDayCode = (empId: string, d: number): ShiftCellCode => {
@@ -295,15 +333,15 @@ export function recalculateGroupFromDay(
     const prevTint: Record<string, CellTint> = {};
     for (const emp of members) {
       const old = nextCells[emp.id][d];
-      prevTint[emp.id] = old?.tint && !isAbsenceCode(old.code) ? old.tint : null;
+      prevTint[emp.id] = old?.tint && !isProtectedNonShiftCode(old.code) ? old.tint : null;
       // Default to V before assigning
       nextCells[emp.id][d] = { code: 'V', tint: prevTint[emp.id] };
     }
 
-    // Apply absence pins first
+    // Apply absence and D8 training pins first
     for (const emp of members) {
       const pin = pinnedMap[emp.id][d];
-      if (pin && isAbsenceCode(pin.code)) {
+      if (pin && isProtectedNonShiftCode(pin.code)) {
         nextCells[emp.id][d] = { ...pin };
       }
     }
@@ -317,7 +355,7 @@ export function recalculateGroupFromDay(
           hasH8.add(emp.id);
           continue;
         }
-        if (isAbsenceCode(nextCells[emp.id][d].code)) continue;
+        if (isProtectedNonShiftCode(nextCells[emp.id][d].code)) continue;
         const pin = pinnedMap[emp.id][d];
         if (pin?.code === 'H8') {
           nextCells[emp.id][d] = { ...pin };
@@ -338,22 +376,22 @@ export function recalculateGroupFromDay(
 
       if (!chosenS24) {
         const candidates = members.filter((emp) => {
-          if (isAbsenceCode(nextCells[emp.id][d].code)) return false;
+          if (isProtectedNonShiftCode(nextCells[emp.id][d].code)) return false;
           if (hasH8.has(emp.id)) return false;
           const pin = pinnedMap[emp.id][d];
           if (pin && pin.code !== 'S24') return false; // pinned to V or H8
-          if (isAbsentOn(emp.id, d + 1)) return false; // NEVER spill H8 into tomorrow's OT/B
+          if (isAbsentOn(emp.id, d + 1)) return false; // NEVER spill H8 into tomorrow's OT/B/D8
           const nextPin = pinnedMap[emp.id][d + 1];
           if (nextPin && (nextPin.code === 'S24' || nextPin.code === 'V')) return false;
           return true;
         });
 
-        // Fallback still strictly forbids starting S24 right before tomorrow's OT/B
+        // Fallback still strictly forbids starting S24 right before tomorrow's OT/B/D8
         const pool =
           candidates.length > 0
             ? candidates
             : members.filter((emp) => {
-                if (isAbsenceCode(nextCells[emp.id][d].code)) return false;
+                if (isProtectedNonShiftCode(nextCells[emp.id][d].code)) return false;
                 if (hasH8.has(emp.id)) return false;
                 if (isAbsentOn(emp.id, d + 1)) return false;
                 const pin = pinnedMap[emp.id][d];
@@ -400,7 +438,7 @@ export function recalculateGroupFromDay(
           hasH8.add(emp.id);
           continue;
         }
-        if (isAbsenceCode(nextCells[emp.id][d].code)) continue;
+        if (isProtectedNonShiftCode(nextCells[emp.id][d].code)) continue;
         const pin = pinnedMap[emp.id][d];
         if (pin?.code === 'H8') {
           nextCells[emp.id][d] = { ...pin };
@@ -420,7 +458,7 @@ export function recalculateGroupFromDay(
 
       if (!chosenN4) {
         const isEligibleForN4 = (emp: ScheduleEmployee, strictNextDay: boolean): boolean => {
-          if (isAbsenceCode(nextCells[emp.id][d].code)) return false;
+          if (isProtectedNonShiftCode(nextCells[emp.id][d].code)) return false;
           if (hasH8.has(emp.id)) return false;
           if (isAbsentOn(emp.id, d + 1)) return false; // NEVER allow 4 without 8 next day
           const pin = pinnedMap[emp.id][d];
@@ -482,7 +520,7 @@ export function recalculateGroupFromDay(
 
       if (!chosenD12) {
         const candidates = members.filter((emp) => {
-          if (isAbsenceCode(nextCells[emp.id][d].code)) return false;
+          if (isProtectedNonShiftCode(nextCells[emp.id][d].code)) return false;
           if (hasH8.has(emp.id)) return false;
           if (chosenN4 && emp.id === chosenN4.id) return false;
           const pin = pinnedMap[emp.id][d];
@@ -561,7 +599,7 @@ export function autoFillMonth(
     const oldRow = existingMonth?.cells[emp.id] ?? [];
     cells[emp.id] = Array.from({ length: daysInMonth }, (_, i) => {
       const c = oldRow[i];
-      if (preserveAbsences && c && isAbsenceCode(c.code)) {
+      if (preserveAbsences && c && isProtectedNonShiftCode(c.code)) {
         return { ...c, pinned: true };
       }
       return { code: 'V' };
@@ -594,6 +632,7 @@ export function applyManualEdit(params: {
   endDay0: number;
   code: ShiftCellCode | 'UNPIN';
   tint?: CellTint;
+  weekdaysOnly?: boolean;
   autoRecalculate: boolean;
   prevMonth: MonthScheduleData | null;
 }): MonthScheduleData {
@@ -606,6 +645,7 @@ export function applyManualEdit(params: {
     endDay0,
     code,
     tint,
+    weekdaysOnly,
     autoRecalculate,
     prevMonth,
   } = params;
@@ -625,9 +665,13 @@ export function applyManualEdit(params: {
 
   if (code === 'UNPIN') {
     let unpinStart = from;
+    let onlyTrainingOrTrainee = true;
     for (let d = from; d <= to; d++) {
-      const prevWasFour =
-        cells[employeeId][d]?.code === 'S24' || cells[employeeId][d]?.code === 'N4';
+      const prevCode = cells[employeeId][d]?.code;
+      if (!emp.isTrainee && prevCode !== 'D8') {
+        onlyTrainingOrTrainee = false;
+      }
+      const prevWasFour = prevCode === 'S24' || prevCode === 'N4';
       cells[employeeId][d] = { code: 'V', pinned: false, tint: null };
       if (!autoRecalculate) {
         if (
@@ -645,9 +689,10 @@ export function applyManualEdit(params: {
         (cells[employeeId][d - 1]?.code === 'S24' || cells[employeeId][d - 1]?.code === 'N4')
       ) {
         unpinStart = Math.min(unpinStart, d - 1);
+        onlyTrainingOrTrainee = false;
       }
     }
-    if (autoRecalculate) {
+    if (autoRecalculate && !onlyTrainingOrTrainee) {
       cells = recalculateGroupFromDay(cells, group, employees, daysInMonth, unpinStart, prevMonth, {
         keepNonAbsencePins: true,
       });
@@ -658,7 +703,7 @@ export function applyManualEdit(params: {
       for (let d = 0; d < daysInMonth - 1; d++) {
         if (row[d]?.code === 'S24' || row[d]?.code === 'N4') {
           if (row[d + 1]?.code !== 'H8') {
-            if (row[d + 1] && isAbsenceCode(row[d + 1].code)) {
+            if (row[d + 1] && isProtectedNonShiftCode(row[d + 1].code)) {
               row[d] = { code: 'V', pinned: false, tint: null };
             } else {
               row[d + 1] = { code: 'H8', pinned: false, tint: null };
@@ -671,8 +716,24 @@ export function applyManualEdit(params: {
   }
 
   let recalcStart = from;
+  let affectedMainShift = isMainShiftCode(code);
+  let replacedOnlyTrainingOrOff = true;
 
   for (let d = from; d <= to; d++) {
+    // When applying multi-day D8 range with weekdaysOnly, skip Saturday & Sunday
+    if (weekdaysOnly && from < to && getDayOfWeekRu(year, monthIndex0, d + 1).isWeekend) {
+      continue;
+    }
+
+    const existingCell = cells[employeeId][d];
+    const existingCode = existingCell?.code ?? 'V';
+    if (isMainShiftCode(existingCode)) {
+      affectedMainShift = true;
+      replacedOnlyTrainingOrOff = false;
+    } else if (existingCode !== 'D8' && existingCode !== 'V' && existingCode !== 'EMPTY') {
+      replacedOnlyTrainingOrOff = false;
+    }
+
     const resolvedTint: CellTint =
       tint !== undefined
         ? tint
@@ -680,14 +741,14 @@ export function applyManualEdit(params: {
           ? 'green'
           : code === 'B'
             ? 'red'
-            : cells[employeeId][d]?.tint && !isAbsenceCode(cells[employeeId][d].code)
-              ? cells[employeeId][d].tint ?? null
+            : existingCell?.tint && !isAbsenceCode(existingCode)
+              ? existingCell.tint ?? null
               : null;
 
-    const prevWasFour = cells[employeeId][d]?.code === 'S24' || cells[employeeId][d]?.code === 'N4';
+    const prevWasFour = existingCode === 'S24' || existingCode === 'N4';
 
     // Clear conflicting same-role pins from other colleagues on day d so manual override wins cleanly
-    if (autoRecalculate && (code === 'S24' || code === 'D12' || code === 'N4' || code === 'H8')) {
+    if (autoRecalculate && isMainShiftCode(code)) {
       for (const peer of groupMembers) {
         if (peer.id === employeeId) continue;
         if (cells[peer.id][d]?.code === code && cells[peer.id][d]?.pinned) {
@@ -703,6 +764,8 @@ export function applyManualEdit(params: {
       if (prevDayCode === 'S24' || prevDayCode === 'N4') {
         cells[employeeId][d - 1] = { code: 'V', pinned: false, tint: null };
         recalcStart = Math.min(recalcStart, d - 1);
+        affectedMainShift = true;
+        replacedOnlyTrainingOrOff = false;
       }
     }
 
@@ -738,7 +801,14 @@ export function applyManualEdit(params: {
     }
   }
 
-  if (autoRecalculate) {
+  // Putting additive D8 internship shifts (or clearing D8 -> V, or editing a trainee without touching main shifts)
+  // MUST NEVER disturb the main shift schedule!
+  const shouldSkipRecalc =
+    (code === 'D8' && !affectedMainShift) ||
+    (code === 'V' && replacedOnlyTrainingOrOff && !affectedMainShift) ||
+    (Boolean(emp.isTrainee) && !affectedMainShift);
+
+  if (autoRecalculate && !shouldSkipRecalc) {
     cells = recalculateGroupFromDay(cells, group, employees, daysInMonth, recalcStart, prevMonth, {
       keepNonAbsencePins: true,
     });
@@ -751,7 +821,7 @@ export function applyManualEdit(params: {
     for (let d = 0; d < daysInMonth - 1; d++) {
       if (row[d]?.code === 'S24' || row[d]?.code === 'N4') {
         if (row[d + 1]?.code !== 'H8') {
-          if (row[d + 1] && isAbsenceCode(row[d + 1].code)) {
+          if (row[d + 1] && isProtectedNonShiftCode(row[d + 1].code)) {
             row[d] = { code: 'V', pinned: false, tint: null };
           } else {
             row[d + 1] = { code: 'H8', pinned: false, tint: null };
@@ -784,6 +854,8 @@ export function formatShiftCodeShort(code: ShiftCellCode | undefined): string {
       return '12/4';
     case 'D12':
       return '12';
+    case 'D8':
+      return '8 (ст.)';
     case 'N4':
       return '4';
     case 'H8':
@@ -959,6 +1031,7 @@ export function computeAnnualMetrics(
     let yearNightHours = 0;
     let yearVacationDays = 0;
     let yearSickDays = 0;
+    let yearTrainingDays = 0;
     let totalAbsenceWeekdayHours = 0;
     let empFilledCount = 0;
 
@@ -973,6 +1046,7 @@ export function computeAnnualMetrics(
           nightHours: 0,
           vacationDays: 0,
           sickDays: 0,
+          trainingDays: 0,
           absenceWeekdayHours: 0,
         });
         continue;
@@ -985,6 +1059,7 @@ export function computeAnnualMetrics(
       let mNight = 0;
       let mOt = 0;
       let mB = 0;
+      let mTrain = 0;
       let mAbsHours = 0;
 
       for (let d = 0; d < days; d++) {
@@ -994,6 +1069,7 @@ export function computeAnnualMetrics(
         mNight += disp.nightHours;
         if (c?.code === 'OT') mOt++;
         if (c?.code === 'B') mB++;
+        if (c?.code === 'D8') mTrain++;
         if (c && isAbsenceCode(c.code)) {
           const { isWeekend } = getDayOfWeekRu(year, m, d + 1);
           if (!isWeekend && !isRuPublicHoliday(m, d + 1)) {
@@ -1006,6 +1082,7 @@ export function computeAnnualMetrics(
       yearNightHours += mNight;
       yearVacationDays += mOt;
       yearSickDays += mB;
+      yearTrainingDays += mTrain;
       totalAbsenceWeekdayHours += mAbsHours;
 
       months.push({
@@ -1015,6 +1092,7 @@ export function computeAnnualMetrics(
         nightHours: mNight,
         vacationDays: mOt,
         sickDays: mB,
+        trainingDays: mTrain,
         absenceWeekdayHours: mAbsHours,
       });
     }
@@ -1031,6 +1109,7 @@ export function computeAnnualMetrics(
       yearNightHours,
       yearVacationDays,
       yearSickDays,
+      yearTrainingDays,
       effectiveNormHours,
       fullYearIndividualNorm,
       deviationHours: yearTotalHours - effectiveNormHours,

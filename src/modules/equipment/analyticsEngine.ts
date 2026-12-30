@@ -791,3 +791,597 @@ export function buildAnalyticsDataset(params: {
     },
   };
 }
+
+// ============================================================================
+// Operational Diagnostics & Single-Shift Debrief Engine
+// ============================================================================
+
+export type DiagnosticMetricTarget = 'realization' | 'imbalance' | 'ure' | 'ku' | 'traffic';
+
+export interface DiagnosticItem {
+  id: string;
+  severity: 'issue' | 'warn' | 'good';
+  title: string;
+  detail: string;
+  metricTag: DiagnosticMetricTarget;
+  targetShiftId?: string;
+}
+
+export interface PeriodDiagnostics {
+  overallStatus: 'ok' | 'warn' | 'alert';
+  headline: string;
+  subline: string;
+  issues: DiagnosticItem[];
+  improvements: DiagnosticItem[];
+  warningShiftsCount: number;
+}
+
+export interface ShiftBaselineComparison {
+  sampleSize: number;
+  label: string; // e.g. "ср. дневная (14 см.)"
+  avgSoldM3: number;
+  avgVehicles: number;
+  avgFillM3: number;
+  avgUre: number;
+  avgImbalanceM3: number;
+  avgImbalancePct: number;
+  avgKuHours: number;
+  avgProductivityM3PerH: number;
+}
+
+export interface ShiftDebrief {
+  shift: ComputedShiftRow;
+  shiftIndex: number;
+  totalShifts: number;
+  prevShiftId: string | null;
+  nextShiftId: string | null;
+  isLatest: boolean;
+  verdict: 'ok' | 'warn' | 'alert';
+  verdictTitle: string;
+  verdictSummary: string;
+  baseline: ShiftBaselineComparison | null;
+  deltas: {
+    soldPct: number | null;
+    vehiclesPct: number | null;
+    urePct: number | null;
+    ureAbs: number | null;
+    imbalanceAbsM3: number | null;
+    productivityPct: number | null;
+  };
+  kuShares: {
+    name: string;
+    hours: number;
+    sharePct: number;
+    colorLight: string;
+    colorDark: string;
+  }[];
+  kuTotalHours: number;
+  kuSpreadPct: number;
+  payments: {
+    key: 'cash' | 'bank' | 'statement' | 'fuelCard';
+    label: string;
+    soldM3: number;
+    sharePct: number;
+    colorLight: string;
+    colorDark: string;
+  }[];
+  goodPoints: DiagnosticItem[];
+  attentionPoints: DiagnosticItem[];
+  nearbyShifts: ComputedShiftRow[];
+}
+
+function fmtIntSpaced(n: number): string {
+  if (!Number.isFinite(n)) return '0';
+  return Math.round(n).toLocaleString('ru-RU');
+}
+
+function fmtSignedIntSpaced(n: number): string {
+  const rounded = Math.round(n);
+  return `${rounded > 0 ? '+' : ''}${rounded.toLocaleString('ru-RU')}`;
+}
+
+function fmtNumRu(n: number, decimals = 1): string {
+  if (!Number.isFinite(n)) return '0';
+  return n.toFixed(decimals).replace('.', ',');
+}
+
+function fmtSignedPctRu(n: number, decimals = 1): string {
+  return `${n > 0 ? '+' : ''}${n.toFixed(decimals).replace('.', ',')}%`;
+}
+
+export function getPopulatedShifts(computedRows: ComputedEquipmentRow[]): ComputedShiftRow[] {
+  return computedRows.filter(
+    (r): r is ComputedShiftRow => r.rowType === 'shift' && isShiftPopulated(r)
+  );
+}
+
+export function buildPeriodDiagnostics(
+  dataset: AnalyticsDataset,
+  shiftsInPeriod: ComputedShiftRow[],
+  imbalanceGreenMaxM3: number
+): PeriodDiagnostics {
+  const issues: DiagnosticItem[] = [];
+  const improvements: DiagnosticItem[] = [];
+  const { current, previous, deltas, highlights } = dataset;
+  const hasPrev = Boolean(previous);
+
+  // 1. Gas imbalance checks
+  const worstDay = highlights.worstImbalanceDay;
+  if (current.redImbalanceDays > 0) {
+    const severe = current.imbalanceSignal === 'red' || current.redImbalanceDays >= Math.ceil(current.activeDays * 0.4);
+    issues.push({
+      id: 'imbalance-red-days',
+      severity: severe ? 'issue' : 'warn',
+      title: `Расбаланс выше порога: ${current.redImbalanceDays} из ${current.activeDays} сут.`,
+      detail: worstDay
+        ? `Максимум ${worstDay.dateRu}: ${fmtSignedIntSpaced(worstDay.imbalanceM3)} м³ (${fmtNumRu(worstDay.imbalancePct, 1)}%), норма ≤ ${fmtIntSpaced(imbalanceGreenMaxM3)} м³.`
+        : `Среднесуточный расбаланс превышает порог ${fmtIntSpaced(imbalanceGreenMaxM3)} м³.`,
+      metricTag: 'imbalance',
+    });
+  } else if (current.activeDays > 0) {
+    improvements.push({
+      id: 'imbalance-all-green',
+      severity: 'good',
+      title: 'Расбаланс стабильно в норме',
+      detail: `Все ${current.activeDays} сут. в зелёной зоне (${fmtNumRu(current.imbalancePct, 1)}%, ${fmtSignedIntSpaced(current.imbalanceM3)} м³).`,
+      metricTag: 'imbalance',
+    });
+  }
+
+  // 2. URE (specific electricity consumption — lower is better)
+  if (hasPrev && deltas.ureKwhPerM3.hasPrev && deltas.ureKwhPerM3.pct !== null && current.ureKwhPerM3 > 0) {
+    if (deltas.ureKwhPerM3.pct >= 3) {
+      issues.push({
+        id: 'ure-worse',
+        severity: deltas.ureKwhPerM3.pct >= 7 ? 'issue' : 'warn',
+        title: `Вырос расход энергии (УРЭ ${fmtSignedPctRu(deltas.ureKwhPerM3.pct, 1)})`,
+        detail: `${fmtNumRu(current.ureKwhPerM3, 3)} против ${fmtNumRu(previous!.ureKwhPerM3, 3)} кВт·ч/м³ в прошлом периоде.`,
+        metricTag: 'ure',
+      });
+    } else if (deltas.ureKwhPerM3.pct <= -2) {
+      improvements.push({
+        id: 'ure-better',
+        severity: 'good',
+        title: `Станция стала экономичнее (УРЭ ${fmtSignedPctRu(deltas.ureKwhPerM3.pct, 1)})`,
+        detail: `${fmtNumRu(current.ureKwhPerM3, 3)} против ${fmtNumRu(previous!.ureKwhPerM3, 3)} кВт·ч/м³ ранее.`,
+        metricTag: 'ure',
+      });
+    }
+  }
+
+  // 3. Realization dynamics
+  if (hasPrev && deltas.soldM3.hasPrev && deltas.soldM3.pct !== null) {
+    if (deltas.soldM3.pct <= -7) {
+      issues.push({
+        id: 'sold-drop',
+        severity: deltas.soldM3.pct <= -15 ? 'issue' : 'warn',
+        title: `Снизилась реализация газа (${fmtSignedPctRu(deltas.soldM3.pct, 1)})`,
+        detail: `${fmtSignedIntSpaced(deltas.soldM3.abs)} м³ к прошлому периоду (${fmtIntSpaced(current.avgDailySoldM3)} м³/сут).`,
+        metricTag: 'realization',
+      });
+    } else if (deltas.soldM3.pct >= 3) {
+      improvements.push({
+        id: 'sold-growth',
+        severity: 'good',
+        title: `Выросла реализация газа (${fmtSignedPctRu(deltas.soldM3.pct, 1)})`,
+        detail: `+${fmtIntSpaced(deltas.soldM3.abs)} м³ к прошлому периоду (в среднем ${fmtIntSpaced(current.avgDailySoldM3)} м³/сут).`,
+        metricTag: 'realization',
+      });
+    }
+  }
+
+  // 4. Compressor load balance (СКУ 1–3)
+  if (highlights.maxKuShare && current.kuTotalMin > 0) {
+    if (highlights.kuSpreadPct > 18) {
+      issues.push({
+        id: 'ku-skew',
+        severity: highlights.kuSpreadPct > 30 ? 'issue' : 'warn',
+        title: `Неравномерная нагрузка СКУ (разброс ${Math.round(highlights.kuSpreadPct)}%)`,
+        detail: `${highlights.maxKuShare.name} взял ${Math.round(highlights.maxKuShare.sharePct)}% наработки (${fmtNumRu(highlights.maxKuShare.hours, 1)} ч) — стоит чередовать компрессоры.`,
+        metricTag: 'ku',
+      });
+    } else if (current.activeDays >= 2) {
+      improvements.push({
+        id: 'ku-balanced',
+        severity: 'good',
+        title: 'Ровная нагрузка компрессоров СКУ 1–3',
+        detail: `Разброс по наработке всего ${Math.round(highlights.kuSpreadPct)}% — износ распределён равномерно.`,
+        metricTag: 'ku',
+      });
+    }
+  }
+
+  // 5. Journal data warnings inside selected period
+  const warningShifts = shiftsInPeriod.filter((s) => s.warnings.length > 0);
+  if (warningShifts.length > 0) {
+    const latestWarnShift = warningShifts[warningShifts.length - 1];
+    issues.push({
+      id: 'journal-warnings',
+      severity: 'warn',
+      title: `Есть предупреждения счётчиков в ${warningShifts.length} см.`,
+      detail: `Последнее: ${latestWarnShift.dateRu} (${latestWarnShift.shiftLabel}) — ${latestWarnShift.warnings[0].message}.`,
+      metricTag: 'realization',
+      targetShiftId: latestWarnShift.id,
+    });
+  }
+
+  // 6. Traffic / Vehicles growth if improvements still light
+  if (
+    improvements.length < 3 &&
+    hasPrev &&
+    deltas.vehicles.hasPrev &&
+    deltas.vehicles.pct !== null &&
+    deltas.vehicles.pct >= 4
+  ) {
+    improvements.push({
+      id: 'vehicles-growth',
+      severity: 'good',
+      title: `Вырос поток машин (${fmtSignedPctRu(deltas.vehicles.pct, 1)})`,
+      detail: `${fmtIntSpaced(current.vehicles)} авто за период, средний чек ${fmtNumRu(current.avgFillM3, 1)} м³.`,
+      metricTag: 'traffic',
+    });
+  }
+
+  // 7. Peak day context if improvements are empty (e.g. no comparison period)
+  if (improvements.length === 0 && highlights.peakDay && current.activeDays > 1) {
+    improvements.push({
+      id: 'peak-day',
+      severity: 'good',
+      title: `Лучший день периода — ${highlights.peakDay.dateRu}`,
+      detail: `Реализовано ${fmtIntSpaced(highlights.peakDay.soldM3)} м³ (в среднем за период ${fmtIntSpaced(current.avgDailySoldM3)} м³/сут).`,
+      metricTag: 'realization',
+    });
+  }
+
+  const hasCritical = issues.some((i) => i.severity === 'issue');
+  const overallStatus: 'ok' | 'warn' | 'alert' = hasCritical
+    ? 'alert'
+    : issues.length > 0
+      ? 'warn'
+      : 'ok';
+
+  let headline = 'Станция работает стабильно, отклонений нет';
+  if (overallStatus === 'alert') {
+    headline =
+      issues.length === 1
+        ? `Требует внимания: ${issues[0].title.toLowerCase()}`
+        : `Требуют внимания ${issues.length} показателя за период`;
+  } else if (overallStatus === 'warn') {
+    headline =
+      issues.length === 1
+        ? `Есть 1 замечание за период`
+        : `Есть ${issues.length} замечания для проверки`;
+  }
+
+  const sublineParts: string[] = [
+    `${current.activeDays} сут. · ${current.shiftsCount} см.`,
+  ];
+  if (dataset.compareRange && hasPrev) {
+    sublineParts.push(`сравнение с ${formatRangeLabelRu(dataset.compareRange)}`);
+  }
+
+  return {
+    overallStatus,
+    headline,
+    subline: sublineParts.join(' · '),
+    issues: issues.slice(0, 4),
+    improvements: improvements.slice(0, 4),
+    warningShiftsCount: warningShifts.length,
+  };
+}
+
+export function buildShiftDebrief(
+  allPopulatedShifts: ComputedShiftRow[],
+  targetShiftId: string | null,
+  imbalanceGreenMaxM3: number
+): ShiftDebrief | null {
+  if (allPopulatedShifts.length === 0) return null;
+
+  let idx = targetShiftId
+    ? allPopulatedShifts.findIndex((s) => s.id === targetShiftId)
+    : allPopulatedShifts.length - 1;
+  if (idx < 0) idx = allPopulatedShifts.length - 1;
+
+  const shift = allPopulatedShifts[idx];
+  const prevShiftId = idx > 0 ? allPopulatedShifts[idx - 1].id : null;
+  const nextShiftId = idx < allPopulatedShifts.length - 1 ? allPopulatedShifts[idx + 1].id : null;
+
+  // Comparable shifts of the SAME type (day vs day, night vs night) prior to this shift (up to last 14)
+  const isDay = shift.entry.shiftKind === 'day';
+  const sameKindPrior = allPopulatedShifts
+    .slice(0, idx)
+    .filter((s) => (isDay ? s.entry.shiftKind === 'day' : s.entry.shiftKind !== 'day'))
+    .slice(-14);
+
+  // Fallback to all other same-kind shifts if target is the earliest one
+  const sameKindPool =
+    sameKindPrior.length >= 2
+      ? sameKindPrior
+      : allPopulatedShifts
+          .filter(
+            (s) =>
+              s.id !== shift.id &&
+              (isDay ? s.entry.shiftKind === 'day' : s.entry.shiftKind !== 'day')
+          )
+          .slice(-14);
+
+  let baseline: ShiftBaselineComparison | null = null;
+  if (sameKindPool.length > 0) {
+    const n = sameKindPool.length;
+    const sumSold = sameKindPool.reduce((a, s) => a + s.soldTotalM3, 0);
+    const sumVehicles = sameKindPool.reduce((a, s) => a + (s.entry.vehiclesCount ?? 0), 0);
+    const sumElec = sameKindPool.reduce((a, s) => a + s.elecConsumedKwh, 0);
+    const sumGasIn = sameKindPool.reduce((a, s) => a + s.gasInShiftM3, 0);
+    const sumKuMin = sameKindPool.reduce((a, s) => a + (s.kuTotalShiftMin ?? 0), 0);
+    const sumImb = sumGasIn - sumSold;
+    const sumKuH = sumKuMin / 60;
+
+    baseline = {
+      sampleSize: n,
+      label: isDay ? `ср. дневная (${n} см.)` : `ср. ночная (${n} см.)`,
+      avgSoldM3: sumSold / n,
+      avgVehicles: sumVehicles / n,
+      avgFillM3: sumVehicles > 0 ? sumSold / sumVehicles : 0,
+      avgUre: sumSold > 0 ? sumElec / sumSold : 0,
+      avgImbalanceM3: sumImb / n,
+      avgImbalancePct: sumSold > 0 ? (sumImb / sumSold) * 100 : 0,
+      avgKuHours: sumKuH / n,
+      avgProductivityM3PerH: sumKuH > 0 ? sumSold / sumKuH : 0,
+    };
+  }
+
+  const shiftVehicles = shift.entry.vehiclesCount ?? 0;
+  const shiftImbPct = shift.imbalancePct * 100;
+  const ku1H = (shift.ku1DeltaMin ?? 0) / 60;
+  const ku2H = (shift.ku2DeltaMin ?? 0) / 60;
+  const ku3H = (shift.ku3DeltaMin ?? 0) / 60;
+  const kuTotalHours = (shift.kuTotalShiftMin ?? 0) / 60;
+
+  const kuSharesRaw = [
+    { name: 'СКУ-1', hours: ku1H, colorLight: '#3A414B', colorDark: '#8B95A5' },
+    { name: 'СКУ-2', hours: ku2H, colorLight: '#2E8B3C', colorDark: '#46B958' },
+    { name: 'СКУ-3', hours: ku3H, colorLight: '#E6C800', colorDark: '#E6C800' },
+  ].map((k) => ({
+    ...k,
+    sharePct: kuTotalHours > 0 ? (k.hours / kuTotalHours) * 100 : 0,
+  }));
+
+  const sortedKu = [...kuSharesRaw].sort((a, b) => b.sharePct - a.sharePct);
+  const kuSpreadPct =
+    kuTotalHours > 0 ? sortedKu[0].sharePct - sortedKu[sortedKu.length - 1].sharePct : 0;
+
+  const totalPay = shift.soldTotalM3;
+  const payments = [
+    {
+      key: 'cash' as const,
+      label: 'Наличные',
+      soldM3: shift.entry.soldCashM3 ?? 0,
+      colorLight: '#E6C800',
+      colorDark: '#E6C800',
+    },
+    {
+      key: 'bank' as const,
+      label: 'Банк. карты',
+      soldM3: shift.entry.soldBankM3 ?? 0,
+      colorLight: '#2E8B3C',
+      colorDark: '#46B958',
+    },
+    {
+      key: 'statement' as const,
+      label: 'Ведомость',
+      soldM3: shift.entry.soldStatementM3 ?? 0,
+      colorLight: '#2563EB',
+      colorDark: '#60A5FA',
+    },
+    {
+      key: 'fuelCard' as const,
+      label: 'Топливные карты',
+      soldM3: shift.entry.soldFuelCardM3 ?? 0,
+      colorLight: '#64748B',
+      colorDark: '#94A3B8',
+    },
+  ].map((p) => ({
+    ...p,
+    sharePct: totalPay > 0 ? (p.soldM3 / totalPay) * 100 : 0,
+  }));
+
+  const pctDiff = (curr: number, base: number | undefined): number | null =>
+    base !== undefined && base > 1e-6 ? ((curr - base) / base) * 100 : null;
+
+  const soldPct = pctDiff(shift.soldTotalM3, baseline?.avgSoldM3);
+  const vehiclesPct = pctDiff(shiftVehicles, baseline?.avgVehicles);
+  const urePct =
+    shift.ureKwhPerM3 > 0 && baseline && baseline.avgUre > 0
+      ? ((shift.ureKwhPerM3 - baseline.avgUre) / baseline.avgUre) * 100
+      : null;
+  const ureAbs =
+    shift.ureKwhPerM3 > 0 && baseline && baseline.avgUre > 0
+      ? shift.ureKwhPerM3 - baseline.avgUre
+      : null;
+  const imbalanceAbsM3 = baseline ? shift.imbalanceM3 - baseline.avgImbalanceM3 : null;
+  const productivityPct = pctDiff(shift.productivityM3PerH, baseline?.avgProductivityM3PerH);
+
+  const goodPoints: DiagnosticItem[] = [];
+  const attentionPoints: DiagnosticItem[] = [];
+
+  // Imbalance check
+  if (shift.gasInShiftM3 > 0 || shift.soldTotalM3 > 0) {
+    if (shift.imbalanceSignal === 'green') {
+      goodPoints.push({
+        id: 'shift-imb-ok',
+        severity: 'good',
+        title: `Расбаланс в зелёной зоне (${fmtNumRu(shiftImbPct, 1)}%)`,
+        detail: `${fmtSignedIntSpaced(shift.imbalanceM3)} м³ при пороге нормы ≤ ${fmtIntSpaced(imbalanceGreenMaxM3)} м³.`,
+        metricTag: 'imbalance',
+      });
+    } else {
+      attentionPoints.push({
+        id: 'shift-imb-bad',
+        severity: 'issue',
+        title: `Расбаланс вышел из нормы (${fmtSignedIntSpaced(shift.imbalanceM3)} м³)`,
+        detail: `${fmtNumRu(shiftImbPct, 1)}% — выше порога ${fmtIntSpaced(imbalanceGreenMaxM3)} м³. Проверьте УЗГ и плотность.`,
+        metricTag: 'imbalance',
+      });
+    }
+  }
+
+  // Realization vs typical shift
+  if (soldPct !== null && baseline) {
+    if (soldPct >= 3) {
+      goodPoints.push({
+        id: 'shift-sold-high',
+        severity: 'good',
+        title: `Реализация выше средней на ${fmtSignedPctRu(soldPct, 1)}`,
+        detail: `${fmtIntSpaced(shift.soldTotalM3)} м³ против обычных ${fmtIntSpaced(baseline.avgSoldM3)} м³ (${baseline.label}).`,
+        metricTag: 'realization',
+      });
+    } else if (soldPct <= -10) {
+      attentionPoints.push({
+        id: 'shift-sold-low',
+        severity: 'warn',
+        title: `Реализация ниже средней на ${fmtSignedPctRu(soldPct, 1)}`,
+        detail: `${fmtIntSpaced(shift.soldTotalM3)} м³ против обычных ${fmtIntSpaced(baseline.avgSoldM3)} м³.`,
+        metricTag: 'realization',
+      });
+    } else {
+      goodPoints.push({
+        id: 'shift-sold-steady',
+        severity: 'good',
+        title: 'Реализация на привычном уровне',
+        detail: `${fmtIntSpaced(shift.soldTotalM3)} м³ (средняя: ${fmtIntSpaced(baseline.avgSoldM3)} м³).`,
+        metricTag: 'realization',
+      });
+    }
+  }
+
+  // URE vs typical shift
+  if (urePct !== null && baseline) {
+    if (urePct <= -2) {
+      goodPoints.push({
+        id: 'shift-ure-good',
+        severity: 'good',
+        title: `Экономичный расход электроэнергии (${fmtSignedPctRu(urePct, 1)})`,
+        detail: `УРЭ ${fmtNumRu(shift.ureKwhPerM3, 3)} против ср. ${fmtNumRu(baseline.avgUre, 3)} кВт·ч/м³.`,
+        metricTag: 'ure',
+      });
+    } else if (urePct >= 5) {
+      attentionPoints.push({
+        id: 'shift-ure-bad',
+        severity: urePct >= 10 ? 'issue' : 'warn',
+        title: `Повышенный УРЭ (${fmtSignedPctRu(urePct, 1)} к норме)`,
+        detail: `${fmtNumRu(shift.ureKwhPerM3, 3)} против обычных ${fmtNumRu(baseline.avgUre, 3)} кВт·ч/м³.`,
+        metricTag: 'ure',
+      });
+    }
+  }
+
+  // Compressor distribution on this shift
+  if (kuTotalHours > 0) {
+    const activeKus = kuSharesRaw.filter((k) => k.hours > 0.05);
+    if (activeKus.length === 1 && kuTotalHours >= 4) {
+      attentionPoints.push({
+        id: 'shift-ku-single',
+        severity: 'warn',
+        title: `Вся нагрузка пришлась на ${activeKus[0].name}`,
+        detail: `Отработал ${fmtNumRu(activeKus[0].hours, 1)} ч в одиночку — при следующей смене переключите на другие СКУ.`,
+        metricTag: 'ku',
+      });
+    } else if (kuSpreadPct > 35 && activeKus.length >= 2) {
+      attentionPoints.push({
+        id: 'shift-ku-skew',
+        severity: 'warn',
+        title: `Перекос наработки на ${sortedKu[0].name} (${Math.round(sortedKu[0].sharePct)}%)`,
+        detail: `СКУ-1: ${fmtNumRu(ku1H, 1)} ч · СКУ-2: ${fmtNumRu(ku2H, 1)} ч · СКУ-3: ${fmtNumRu(ku3H, 1)} ч.`,
+        metricTag: 'ku',
+      });
+    } else {
+      goodPoints.push({
+        id: 'shift-ku-ok',
+        severity: 'good',
+        title: 'Сбалансированная работа СКУ',
+        detail: `Суммарно ${fmtNumRu(kuTotalHours, 1)} ч (${fmtIntSpaced(shift.productivityM3PerH)} м³/ч).`,
+        metricTag: 'ku',
+      });
+    }
+  }
+
+  // Missing readings or meter warnings from formulaEngine
+  for (let wIdx = 0; wIdx < shift.warnings.length; wIdx++) {
+    const w = shift.warnings[wIdx];
+    attentionPoints.push({
+      id: `shift-warn-${wIdx}`,
+      severity: 'issue',
+      title: 'Проверьте показание в журнале',
+      detail: w.message,
+      metricTag: 'realization',
+    });
+  }
+
+  // Missing key fields notice
+  const missingFields: string[] = [];
+  if (!shift.entry.machinist.trim()) missingFields.push('машинист');
+  if (!shift.entry.filler.trim()) missingFields.push('наполнитель');
+  if (shift.gasInShiftM3 <= 0 && shift.soldTotalM3 > 0) missingFields.push('УЗГ');
+  if (shift.elecConsumedKwh <= 0 && shift.soldTotalM3 > 0) missingFields.push('электросчётчик');
+  if (missingFields.length > 0) {
+    attentionPoints.push({
+      id: 'shift-missing',
+      severity: 'warn',
+      title: `Не заполнены поля: ${missingFields.join(', ')}`,
+      detail: 'Дополните строку в журнале показателей для точного расчёта баланса и УРЭ.',
+      metricTag: 'realization',
+    });
+  }
+
+  const hasIssue = attentionPoints.some((a) => a.severity === 'issue');
+  const verdict: 'ok' | 'warn' | 'alert' = hasIssue
+    ? 'alert'
+    : attentionPoints.length > 0
+      ? 'warn'
+      : 'ok';
+
+  const verdictTitle =
+    verdict === 'ok'
+      ? 'Смена прошла ровно, без отклонений'
+      : verdict === 'warn'
+        ? `Есть ${attentionPoints.length} ${attentionPoints.length === 1 ? 'замечание' : 'замечания'} по смене`
+        : 'Есть отклонения, требующие внимания';
+
+  const personnelText = [shift.entry.machinist, shift.entry.filler].filter(Boolean).join(' / ');
+  const verdictSummary = personnelText
+    ? `${shift.dateRu} · ${shift.shiftLabel} · ${personnelText}`
+    : `${shift.dateRu} · ${shift.shiftLabel}`;
+
+  // Nearby 8 shifts ending at or around this shift
+  const startNearby = Math.max(0, idx - 7);
+  const nearbyShifts = allPopulatedShifts.slice(startNearby, idx + 1);
+
+  return {
+    shift,
+    shiftIndex: idx,
+    totalShifts: allPopulatedShifts.length,
+    prevShiftId,
+    nextShiftId,
+    isLatest: idx === allPopulatedShifts.length - 1,
+    verdict,
+    verdictTitle,
+    verdictSummary,
+    baseline,
+    deltas: {
+      soldPct,
+      vehiclesPct,
+      urePct,
+      ureAbs,
+      imbalanceAbsM3,
+      productivityPct,
+    },
+    kuShares: kuSharesRaw,
+    kuTotalHours,
+    kuSpreadPct,
+    payments,
+    goodPoints: goodPoints.slice(0, 4),
+    attentionPoints: attentionPoints.slice(0, 4),
+    nearbyShifts,
+  };
+}
+

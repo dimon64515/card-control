@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, GraduationCap, Plus, Trash2, X } from 'lucide-react';
 import {
   ScheduleEmployee,
   ScheduleGroup,
@@ -100,7 +100,7 @@ export function RosterDrawer({
     });
   };
 
-  const handleAddEmp = (groupId: string) => {
+  const handleAddEmp = (groupId: string, asTrainee = false) => {
     setValidationError(null);
     const groupMembers = draftEmployees.filter((e) => e.groupId === groupId);
     const defaultPos =
@@ -122,6 +122,7 @@ export function RosterDrawer({
       fullName: '',
       position: defaultPos,
       topRowLabel: 'Всего',
+      isTrainee: asTrainee ? true : undefined,
     };
     focusEmpIdRef.current = newId;
     setDraftEmployees((prev) => [...prev, newEmp]);
@@ -172,7 +173,7 @@ export function RosterDrawer({
         onClick={onClose}
         aria-hidden="true"
       />
-      <div className="relative z-10 w-full max-w-xl bg-white dark:bg-[#1B1F24] border-l border-[#D4DAE1] dark:border-[#3A414B] h-full flex flex-col shadow-2xl">
+      <div className="relative z-10 w-full max-w-2xl bg-white dark:bg-[#1B1F24] border-l border-[#D4DAE1] dark:border-[#3A414B] h-full flex flex-col shadow-2xl">
         {/* Drawer Header */}
         <div className="px-5 py-4 border-b border-[#D4DAE1] dark:border-[#3A414B] flex items-center justify-between gap-4 shrink-0">
           <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
@@ -306,7 +307,16 @@ export function RosterDrawer({
                       </select>
                       <button
                         type="button"
-                        onClick={() => handleAddEmp(group.id)}
+                        onClick={() => handleAddEmp(group.id, true)}
+                        title="Добавить стажёра (только 8ч днём, не меняет основной суточный/сменный график)"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-[#E0F2FE] dark:bg-[#142C3E] text-[#0369A1] dark:text-[#7DD3FC] border border-[#BAE6FD] dark:border-[#1E4B6B] hover:bg-[#0284C7] hover:text-white rounded transition-colors"
+                      >
+                        <GraduationCap className="w-3 h-3" />
+                        + Стажёр
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleAddEmp(group.id, false)}
                         className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-[#ECEFF2] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] hover:bg-[#E6C800] hover:text-[#121417] rounded transition-colors"
                       >
                         <Plus className="w-3 h-3" />
@@ -319,7 +329,7 @@ export function RosterDrawer({
                     {members.map((emp, idx) => (
                       <div
                         key={emp.id}
-                        className="grid grid-cols-[52px_1fr_1fr_auto] gap-2 items-center"
+                        className="grid grid-cols-[50px_1fr_1fr_auto_auto] gap-2 items-center"
                       >
                         <input
                           type="text"
@@ -358,6 +368,27 @@ export function RosterDrawer({
                           aria-label="Должность"
                           className="px-2.5 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#121417] border border-[#D4DAE1] dark:border-[#3A414B] rounded text-[#121417] dark:text-[#F3F5F7]"
                         />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleUpdateEmp(emp.id, {
+                              isTrainee: emp.isTrainee ? undefined : true,
+                            })
+                          }
+                          title={
+                            emp.isTrainee
+                              ? 'Стажёр: исключён из автоподбора суточных/сменных выходов (только 8ч днём). Нажмите, чтобы перевести в основной состав.'
+                              : 'Отметить как стажёра (не сбивает основной суточный/сменный график)'
+                          }
+                          className={`inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded border transition-colors whitespace-nowrap ${
+                            emp.isTrainee
+                              ? 'bg-[#0284C7] text-white border-[#0284C7]'
+                              : 'bg-[#F4F5F7] dark:bg-[#121417] text-[#5B6470] dark:text-[#A7B0BA] border-[#D4DAE1] dark:border-[#3A414B] hover:border-[#0284C7] hover:text-[#0369A1] dark:hover:text-[#7DD3FC]'
+                          }`}
+                        >
+                          <GraduationCap className="w-3 h-3" />
+                          Стажёр
+                        </button>
                         <div className="flex items-center gap-0.5">
                           <button
                             type="button"

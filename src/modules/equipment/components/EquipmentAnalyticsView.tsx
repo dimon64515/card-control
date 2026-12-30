@@ -1,10 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Area,
   Bar,
   BarChart,
   CartesianGrid,
-  Cell,
   ComposedChart,
   Line,
   ReferenceLine,
@@ -14,18 +13,24 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  AlertTriangle,
   ArrowDownRight,
+  ArrowRight,
   ArrowUpRight,
   Calendar,
+  CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  GitCompareArrows,
+  ChevronUp,
   Minus,
+  SlidersHorizontal,
+  X,
 } from 'lucide-react';
-import { ComputedEquipmentRow, ComputedShiftRow } from '../types';
+import { ComputedEquipmentRow, EquipmentDensityControlState } from '../types';
 import {
   addDaysIso,
-  formatDurationHMS,
+  formatMeterHM,
   formatMonthLabelRu,
   formatRuNum,
   isoToRuDate,
@@ -33,18 +38,30 @@ import {
 import {
   AnalyticsPoint,
   buildAnalyticsDataset,
+  buildPeriodDiagnostics,
+  buildShiftDebrief,
   ChartGranularity,
   CompareMode,
   DateRange,
   diffDaysIso,
   formatRangeLabelRu,
   getMonthBoundsIso,
+  getPopulatedShifts,
   MetricDelta,
   PeriodPreset,
   ShiftFilterMode,
 } from '../analyticsEngine';
+import {
+  classifyDensityTrafficLight,
+  computeDensityMetrics,
+  computeMeasurementRows,
+  createDefaultDensityControlState,
+  DEFAULT_DENSITY_CONTROL_SETTINGS,
+} from '../densityEngine';
 import { useTheme } from '../../../lib/theme';
 import { HeaderPortal } from '../../../lib/headerPortal';
+import { ShiftDebriefPanel } from './ShiftDebriefPanel';
+import { SpeedometerGauge } from './SpeedometerGauge';
 
 interface EquipmentAnalyticsViewProps {
   computedRows: ComputedEquipmentRow[];
@@ -53,7 +70,13 @@ interface EquipmentAnalyticsViewProps {
   onSelectMonth: (month: string) => void;
   todayIso?: string;
   imbalanceGreenMaxM3?: number;
+  densityControl?: EquipmentDensityControlState;
+  onOpenJournal?: () => void;
+  onOpenDensity?: () => void;
 }
+
+type ViewScope = 'shift' | 'period';
+type RealizationChartMode = 'bar' | 'line' | 'weekday';
 
 function getLocalTodayIso(): string {
   const now = new Date();
@@ -79,6 +102,15 @@ function formatSignedNum(val: number, decimals = 0): string {
   return `${sign}${val.toFixed(decimals).replace('.', ',')}`;
 }
 
+function makeSimpleDelta(curr: number, prev: number | null | undefined): MetricDelta {
+  if (prev === null || prev === undefined) {
+    return { abs: 0, pct: null, hasPrev: false };
+  }
+  const abs = curr - prev;
+  const pct = prev !== 0 ? (abs / Math.abs(prev)) * 100 : null;
+  return { abs, pct, hasPrev: true };
+}
+
 interface MiniSparklineProps {
   values: number[];
   stroke: string;
@@ -87,11 +119,11 @@ interface MiniSparklineProps {
 
 const MiniSparkline: React.FC<MiniSparklineProps> = ({ values, stroke, fill }) => {
   if (values.length < 2) {
-    return <div className="h-7" aria-hidden="true" />;
+    return <div className="h-6" aria-hidden="true" />;
   }
   const width = 120;
-  const height = 28;
-  const padY = 3;
+  const height = 24;
+  const padY = 2.5;
   const min = Math.min(...values);
   const max = Math.max(...values);
   const span = max - min || 1;
@@ -111,7 +143,7 @@ const MiniSparkline: React.FC<MiniSparklineProps> = ({ values, stroke, fill }) =
     <svg
       viewBox={`0 0 ${width} ${height}`}
       preserveAspectRatio="none"
-      className="w-full h-7 overflow-visible"
+      className="w-full h-6 overflow-visible"
       aria-hidden="true"
     >
       <path d={areaPath} fill={fill} />
@@ -132,7 +164,6 @@ interface DeltaDisplayProps {
   higherIsBetter: boolean;
   unit?: string;
   absDecimals?: number;
-  showAbs?: boolean;
   isPercentagePoints?: boolean;
 }
 
@@ -141,7 +172,6 @@ const DeltaDisplay: React.FC<DeltaDisplayProps> = ({
   higherIsBetter,
   unit = '',
   absDecimals = 0,
-  showAbs = false,
   isPercentagePoints = false,
 }) => {
   if (!delta.hasPrev) return null;
@@ -163,7 +193,7 @@ const DeltaDisplay: React.FC<DeltaDisplayProps> = ({
   const Icon = isNeutral ? Minus : delta.abs > 0 ? ArrowUpRight : ArrowDownRight;
 
   return (
-    <div className={`inline-flex items-center gap-1 text-[11px] font-mono tabular-nums font-medium ${toneClass}`}>
+    <span className={`inline-flex items-center gap-0.5 text-[11px] font-mono tabular-nums font-semibold ${toneClass}`}>
       <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
       <span>
         {isPercentagePoints
@@ -172,13 +202,7 @@ const DeltaDisplay: React.FC<DeltaDisplayProps> = ({
             ? formatSignedPct(delta.pct, 1)
             : `${formatSignedNum(delta.abs, absDecimals)}${unit ? ` ${unit}` : ''}`}
       </span>
-      {showAbs && !isPercentagePoints && delta.pct !== null && (
-        <span className="text-[#5B6470] dark:text-[#A7B0BA] font-normal">
-          ({formatSignedNum(delta.abs, absDecimals)}
-          {unit ? ` ${unit}` : ''})
-        </span>
-      )}
-    </div>
+    </span>
   );
 };
 
@@ -194,10 +218,10 @@ interface TooltipCardProps {
 }
 
 const ChartTooltipCard: React.FC<TooltipCardProps> = ({ title, subtitle, rows }) => (
-  <div className="bg-white dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-3 py-2.5 shadow-lg text-xs min-w-[190px]">
+  <div className="bg-white dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-3 py-2 shadow-lg text-xs min-w-[180px]">
     <div className="font-semibold text-[#121417] dark:text-[#F3F5F7] mb-0.5">{title}</div>
     {subtitle && (
-      <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] mb-1.5">{subtitle}</div>
+      <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] mb-1">{subtitle}</div>
     )}
     <div className="space-y-1 pt-1 border-t border-[#E6EAEF] dark:border-[#323943]">
       {rows.map((r, i) => (
@@ -238,86 +262,87 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
   onSelectMonth,
   todayIso: todayIsoProp,
   imbalanceGreenMaxM3 = -250,
+  densityControl,
+  onOpenJournal,
+  onOpenDensity,
 }) => {
   const { isDark } = useTheme();
   const todayIso = todayIsoProp || getLocalTodayIso();
+  const detailsSectionRef = useRef<HTMLDivElement>(null);
 
-  // Discover populated date bounds in the journal
+  const allPopulatedShifts = useMemo(() => getPopulatedShifts(computedRows), [computedRows]);
+
   const dataBounds = useMemo(() => {
-    let minIso: string | null = null;
-    let maxIso: string | null = null;
-    for (const r of computedRows) {
-      if (r.rowType !== 'shift') continue;
-      const s = r as ComputedShiftRow;
-      const populated =
-        s.soldTotalM3 > 0 ||
-        s.gasInShiftM3 > 0 ||
-        s.elecConsumedKwh > 0 ||
-        (s.kuTotalShiftMin ?? 0) > 0;
-      if (!populated) continue;
-      if (!minIso || s.isoDate < minIso) minIso = s.isoDate;
-      if (!maxIso || s.isoDate > maxIso) maxIso = s.isoDate;
+    if (allPopulatedShifts.length === 0) return { minIso: null, maxIso: null };
+    let minIso = allPopulatedShifts[0].isoDate;
+    let maxIso = allPopulatedShifts[0].isoDate;
+    for (const s of allPopulatedShifts) {
+      if (s.isoDate < minIso) minIso = s.isoDate;
+      if (s.isoDate > maxIso) maxIso = s.isoDate;
     }
     return { minIso, maxIso };
-  }, [computedRows]);
+  }, [allPopulatedShifts]);
 
-  // Anchor date for rolling presets (7d/14d/30d): today if journal has data on/after today, else latest populated day
   const rollingAnchorIso = useMemo(() => {
     if (!dataBounds.maxIso) return todayIso;
     return todayIso <= dataBounds.maxIso ? todayIso : dataBounds.maxIso;
   }, [dataBounds.maxIso, todayIso]);
 
-  // Initial range: selectedMonth if specific, otherwise latest populated month (or rolling 30d)
-  const computeInitialRange = (): { preset: PeriodPreset; range: DateRange } => {
+  const initialConfig = useMemo<{ preset: PeriodPreset; range: DateRange }>(() => {
     if (selectedMonth !== 'ALL' && /^\d{4}-\d{2}$/.test(selectedMonth)) {
       return { preset: 'month', range: getMonthBoundsIso(selectedMonth) };
     }
     if (dataBounds.maxIso) {
-      const latestMonth = dataBounds.maxIso.slice(0, 7);
-      return { preset: 'month', range: getMonthBoundsIso(latestMonth) };
+      return {
+        preset: '7d',
+        range: { startIso: addDaysIso(rollingAnchorIso, -6), endIso: rollingAnchorIso },
+      };
     }
     return {
-      preset: '30d',
-      range: { startIso: addDaysIso(todayIso, -29), endIso: todayIso },
+      preset: '7d',
+      range: { startIso: addDaysIso(todayIso, -6), endIso: todayIso },
     };
-  };
+  }, []);
 
-  const initial = useMemo(computeInitialRange, []);
-  const [activePreset, setActivePreset] = useState<PeriodPreset>(initial.preset);
-  const [dateRange, setDateRange] = useState<DateRange>(initial.range);
+  const [viewScope, setViewScope] = useState<ViewScope>('period');
+  const [selectedShiftId, setSelectedShiftId] = useState<string | null>(null);
+
+  const [activePreset, setActivePreset] = useState<PeriodPreset>(initialConfig.preset);
+  const [dateRange, setDateRange] = useState<DateRange>(initialConfig.range);
   const [compareMode, setCompareMode] = useState<CompareMode>('prev_period');
   const [customCompareRange, setCustomCompareRange] = useState<DateRange>(() => {
-    const span = Math.max(0, diffDaysIso(initial.range.startIso, initial.range.endIso));
-    const end = addDaysIso(initial.range.startIso, -1);
+    const span = Math.max(0, diffDaysIso(initialConfig.range.startIso, initialConfig.range.endIso));
+    const end = addDaysIso(initialConfig.range.startIso, -1);
     return { startIso: addDaysIso(end, -span), endIso: end };
   });
   const [shiftFilter, setShiftFilter] = useState<ShiftFilterMode>('all');
   const [granularity, setGranularity] = useState<ChartGranularity>('auto');
+  const [filtersOpen, setFiltersOpen] = useState<boolean>(false);
 
-  // Local chart display toggles
-  const [realizationChartType, setRealizationChartType] = useState<'bar' | 'line'>('bar');
-  const [showTrendLine, setShowTrendLine] = useState<boolean>(true);
-  const [imbalanceUnit, setImbalanceUnit] = useState<'pct' | 'm3'>('pct');
-  const [kuChartMode, setKuChartMode] = useState<'hours' | 'productivity'>('hours');
-  const [secondaryChartMode, setSecondaryChartMode] = useState<'weekday' | 'traffic'>('weekday');
+  const [realizationChartMode, setRealizationChartMode] = useState<RealizationChartMode>('bar');
+  const [detailsOpen, setDetailsOpen] = useState<boolean>(false);
+  const [shiftsTableFilter, setShiftsTableFilter] = useState<'all' | 'issues'>('all');
 
-  const didHydrateInitialBoundsRef = React.useRef<boolean>(Boolean(dataBounds.maxIso));
-
-  // Keep range synced if journal hydrated asynchronously after initial mount
+  const didHydrateBoundsRef = useRef<boolean>(Boolean(dataBounds.maxIso));
   useEffect(() => {
-    if (!dataBounds.maxIso || didHydrateInitialBoundsRef.current) return;
-    didHydrateInitialBoundsRef.current = true;
-    const latestMonth = dataBounds.maxIso.slice(0, 7);
-    const bounds = getMonthBoundsIso(latestMonth);
-    setActivePreset('month');
-    setDateRange(bounds);
-    const span = Math.max(0, diffDaysIso(bounds.startIso, bounds.endIso));
-    const compEnd = addDaysIso(bounds.startIso, -1);
-    setCustomCompareRange({ startIso: addDaysIso(compEnd, -span), endIso: compEnd });
-  }, [dataBounds.maxIso]);
+    if (!dataBounds.maxIso || didHydrateBoundsRef.current) return;
+    didHydrateBoundsRef.current = true;
+    const anchor = todayIso <= dataBounds.maxIso ? todayIso : dataBounds.maxIso;
+    if (selectedMonth !== 'ALL' && /^\d{4}-\d{2}$/.test(selectedMonth)) {
+      const b = getMonthBoundsIso(selectedMonth);
+      setActivePreset('month');
+      setDateRange(b);
+    } else {
+      const range = { startIso: addDaysIso(anchor, -6), endIso: anchor };
+      setActivePreset('7d');
+      setDateRange(range);
+      const compEnd = addDaysIso(range.startIso, -1);
+      setCustomCompareRange({ startIso: addDaysIso(compEnd, -6), endIso: compEnd });
+    }
+  }, [dataBounds.maxIso, selectedMonth, todayIso]);
 
-  // Preset handlers
   const applyPreset = (preset: PeriodPreset) => {
+    setViewScope('period');
     setActivePreset(preset);
     if (preset === 'today') {
       setDateRange({ startIso: todayIso, endIso: todayIso });
@@ -347,19 +372,8 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
     }
   };
 
-  // ±1 day shift (shifts current date or entire window by deltaDays)
-  const shiftByDays = (deltaDays: number) => {
-    setActivePreset('custom');
-    setDateRange((prev) => ({
-      startIso: addDaysIso(prev.startIso, deltaDays),
-      endIso: addDaysIso(prev.endIso, deltaDays),
-    }));
-  };
-
-  // Shift entire window by its own duration (e.g. previous/next 7-day or month block)
   const shiftByPeriod = (direction: -1 | 1) => {
     const span = Math.max(0, diffDaysIso(dateRange.startIso, dateRange.endIso)) + 1;
-    // If currently a full calendar month, jump by whole calendar month
     const startM = dateRange.startIso.slice(0, 7);
     const endM = dateRange.endIso.slice(0, 7);
     if (startM === endM) {
@@ -387,44 +401,18 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
       onSelectMonth('ALL');
       return;
     }
+    setViewScope('period');
     setActivePreset('month');
     setDateRange(getMonthBoundsIso(monthKey));
     onSelectMonth(monthKey);
   };
 
-  const handleStartDateChange = (nextStart: string) => {
-    if (!nextStart) return;
-    setActivePreset('custom');
-    setDateRange((prev) => ({
-      startIso: nextStart,
-      endIso: nextStart > prev.endIso ? nextStart : prev.endIso,
-    }));
+  const openShiftDebrief = (shiftId?: string | null) => {
+    setSelectedShiftId(shiftId ?? null);
+    setViewScope('shift');
+    setFiltersOpen(false);
   };
 
-  const handleEndDateChange = (nextEnd: string) => {
-    if (!nextEnd) return;
-    setActivePreset('custom');
-    setDateRange((prev) => ({
-      startIso: nextEnd < prev.startIso ? nextEnd : prev.startIso,
-      endIso: nextEnd,
-    }));
-  };
-
-  const handleJumpToLatestDay = () => {
-    if (!dataBounds.maxIso) return;
-    setActivePreset('custom');
-    setDateRange({ startIso: dataBounds.maxIso, endIso: dataBounds.maxIso });
-  };
-
-  const handleJumpToLatestMonth = () => {
-    if (!dataBounds.maxIso) return;
-    const mKey = dataBounds.maxIso.slice(0, 7);
-    setActivePreset('month');
-    setDateRange(getMonthBoundsIso(mKey));
-    if (availableMonths.includes(mKey)) onSelectMonth(mKey);
-  };
-
-  // Compute full analytics dataset
   const dataset = useMemo(
     () =>
       buildAnalyticsDataset({
@@ -447,22 +435,42 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
     ]
   );
 
+  const periodShifts = useMemo(() => {
+    return allPopulatedShifts.filter((s) => {
+      if (s.isoDate < dateRange.startIso || s.isoDate > dateRange.endIso) return false;
+      if (shiftFilter === 'day') return s.entry.shiftKind === 'day';
+      if (shiftFilter === 'night') return s.entry.shiftKind !== 'day';
+      return true;
+    });
+  }, [allPopulatedShifts, dateRange, shiftFilter]);
+
+  const diagnostics = useMemo(
+    () => buildPeriodDiagnostics(dataset, periodShifts, imbalanceGreenMaxM3),
+    [dataset, periodShifts, imbalanceGreenMaxM3]
+  );
+
+  const latestShiftDebrief = useMemo(
+    () => buildShiftDebrief(allPopulatedShifts, null, imbalanceGreenMaxM3),
+    [allPopulatedShifts, imbalanceGreenMaxM3]
+  );
+
+  const activeShiftDebrief = useMemo(
+    () =>
+      viewScope === 'shift'
+        ? buildShiftDebrief(allPopulatedShifts, selectedShiftId, imbalanceGreenMaxM3)
+        : latestShiftDebrief,
+    [viewScope, allPopulatedShifts, selectedShiftId, imbalanceGreenMaxM3, latestShiftDebrief]
+  );
+
   const hasData = dataset.points.length > 0 && dataset.current.shiftsCount > 0;
   const hasComparison = Boolean(dataset.previous && dataset.compareRange);
-  const spanDays = Math.max(0, diffDaysIso(dateRange.startIso, dateRange.endIso)) + 1;
-  const showWeekdayDefault = dataset.current.activeDays >= 7;
-  const activeSecondaryMode =
-    secondaryChartMode === 'weekday' && !showWeekdayDefault ? 'traffic' : secondaryChartMode;
 
-  // Derived month select value if range exactly matches an available month
   const matchedMonthKey = useMemo(() => {
     const startM = dateRange.startIso.slice(0, 7);
     const endM = dateRange.endIso.slice(0, 7);
     if (startM === endM && availableMonths.includes(startM)) {
       const b = getMonthBoundsIso(startM);
-      if (dateRange.startIso === b.startIso && dateRange.endIso === b.endIso) {
-        return startM;
-      }
+      if (dateRange.startIso === b.startIso && dateRange.endIso === b.endIso) return startM;
     }
     if (
       dataBounds.minIso &&
@@ -475,39 +483,243 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
     return '';
   }, [dateRange, availableMonths, dataBounds]);
 
-  // Chart theme tokens
+  const activeFilterSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (shiftFilter === 'day') parts.push('День');
+    if (shiftFilter === 'night') parts.push('Ночь');
+    if (compareMode === 'none') parts.push('без сравн.');
+    else if (compareMode === 'prev_month') parts.push('к пред. мес.');
+    else if (compareMode === 'custom') parts.push('своё сравн.');
+    if (granularity !== 'auto') {
+      parts.push(
+        granularity === 'shift' ? 'смены' : granularity === 'day' ? 'сутки' : 'недели'
+      );
+    }
+    return parts.join(' · ');
+  }, [shiftFilter, compareMode, granularity]);
+
+  // Chart colors
   const chartGrid = isDark ? '#2B313A' : '#E5E9EF';
   const chartAxis = isDark ? '#9BA5B1' : '#5B6470';
   const lemonFill = '#E6C800';
   const trendStroke = isDark ? '#60A5FA' : '#1D4ED8';
   const compareStroke = isDark ? '#94A3B8' : '#64748B';
   const nominalColor = isDark ? '#46B958' : '#2E8B3C';
-  const dangerColor = isDark ? '#F87171' : '#DC2626';
-  const ureStroke = isDark ? '#F59E0B' : '#B45309';
   const ku1Color = isDark ? '#8B95A5' : '#3A414B';
   const ku2Color = nominalColor;
   const ku3Color = lemonFill;
 
-  // Tight URE Y-axis domain so small fluctuations are clearly visible
-  const ureDomain = useMemo<[number, number]>(() => {
-    const vals: number[] = [];
-    for (const p of dataset.points) {
-      if (p.ure > 0) vals.push(p.ure);
-      if (hasComparison && p.compUre && p.compUre > 0) vals.push(p.compUre);
-    }
-    if (vals.length === 0) return [0, 0.4];
-    const min = Math.min(...vals);
-    const max = Math.max(...vals);
-    const pad = Math.max((max - min) * 0.18, 0.015);
-    return [Math.max(0, Number((min - pad).toFixed(3))), Number((max + pad).toFixed(3))];
-  }, [dataset.points, hasComparison]);
+  // Compressors КУ-1, КУ-2, КУ-3 detailed period summary (hours, share, delta, latest meter, idle days)
+  const kuDetails = useMemo(() => {
+    const anchorIso =
+      periodShifts.length > 0 ? periodShifts[periodShifts.length - 1].isoDate : dateRange.endIso;
+    const shiftsUpToEnd = allPopulatedShifts.filter((s) => s.isoDate <= anchorIso);
 
-  const bucketUnitLabel =
-    dataset.effectiveGranularity === 'shift'
-      ? 'за смену'
-      : dataset.effectiveGranularity === 'week'
-        ? 'за неделю'
-        : 'за сутки';
+    const findLatestMeter = (key: 'ku1ReadingMin' | 'ku2ReadingMin' | 'ku3ReadingMin') => {
+      for (let i = shiftsUpToEnd.length - 1; i >= 0; i--) {
+        const v = shiftsUpToEnd[i].entry[key];
+        if (v !== null && v !== undefined && Number.isFinite(v)) return v;
+      }
+      return null;
+    };
+
+    const findIdleDays = (key: 'ku1DeltaMin' | 'ku2DeltaMin' | 'ku3DeltaMin') => {
+      for (let i = shiftsUpToEnd.length - 1; i >= 0; i--) {
+        if ((shiftsUpToEnd[i][key] ?? 0) > 0) {
+          return Math.max(0, diffDaysIso(shiftsUpToEnd[i].isoDate, anchorIso));
+        }
+      }
+      return null;
+    };
+
+    const total = dataset.current.kuTotalMin;
+    const raw = [
+      {
+        id: 'ku1',
+        name: 'КУ-1',
+        min: dataset.current.ku1Min,
+        prevMin: dataset.previous?.ku1Min ?? null,
+        meterMin: findLatestMeter('ku1ReadingMin'),
+        idleDays: findIdleDays('ku1DeltaMin'),
+        color: ku1Color,
+      },
+      {
+        id: 'ku2',
+        name: 'КУ-2',
+        min: dataset.current.ku2Min,
+        prevMin: dataset.previous?.ku2Min ?? null,
+        meterMin: findLatestMeter('ku2ReadingMin'),
+        idleDays: findIdleDays('ku2DeltaMin'),
+        color: ku2Color,
+      },
+      {
+        id: 'ku3',
+        name: 'КУ-3',
+        min: dataset.current.ku3Min,
+        prevMin: dataset.previous?.ku3Min ?? null,
+        meterMin: findLatestMeter('ku3ReadingMin'),
+        idleDays: findIdleDays('ku3DeltaMin'),
+        color: ku3Color,
+      },
+    ];
+
+    return raw.map((item) => ({
+      ...item,
+      hours: item.min / 60,
+      sharePct: total > 0 ? (item.min / total) * 100 : 0,
+      delta: makeSimpleDelta(item.min, item.prevMin),
+    }));
+  }, [allPopulatedShifts, periodShifts, dateRange.endIso, dataset, ku1Color, ku2Color, ku3Color]);
+
+  // Density control metrics for active period + latest manual measurement
+  const densitySummary = useMemo(() => {
+    const state = densityControl || createDefaultDensityControlState();
+    const settings = state.settings || DEFAULT_DENSITY_CONTROL_SETTINGS;
+    const periodMetrics = computeDensityMetrics(
+      {
+        uzgStartM3: dataset.current.gasInM3 > 0 ? 0 : null,
+        uzgEndM3: dataset.current.gasInM3 > 0 ? dataset.current.gasInM3 : null,
+        soldM3: dataset.current.soldM3 > 0 ? dataset.current.soldM3 : null,
+        dispenserDensity: state.currentDispenserDensity,
+      },
+      settings
+    );
+    const measurements = computeMeasurementRows(state);
+    const latestMeasurement =
+      measurements.length > 0 ? measurements[measurements.length - 1] : null;
+
+    return {
+      state,
+      settings,
+      periodMetrics,
+      measurementsCount: measurements.length,
+      latestMeasurement,
+    };
+  }, [densityControl, dataset.current.gasInM3, dataset.current.soldM3]);
+
+  // Latest UZG meter reading in active period (or up to period end)
+  const latestUzgMeter = useMemo(() => {
+    const anchorIso =
+      periodShifts.length > 0 ? periodShifts[periodShifts.length - 1].isoDate : dateRange.endIso;
+    for (let i = allPopulatedShifts.length - 1; i >= 0; i--) {
+      const s = allPopulatedShifts[i];
+      if (s.isoDate <= anchorIso && s.entry.uzgDirectM3 !== null && s.entry.uzgDirectM3 > 0) {
+        return s.entry.uzgDirectM3;
+      }
+    }
+    return null;
+  }, [allPopulatedShifts, periodShifts, dateRange.endIso]);
+
+  const gasInDelta = useMemo(
+    () => makeSimpleDelta(dataset.current.gasInM3, dataset.previous?.gasInM3 ?? null),
+    [dataset.current.gasInM3, dataset.previous]
+  );
+
+  const avgDailyGasIn = useMemo(
+    () =>
+      dataset.current.activeDays > 0
+        ? dataset.current.gasInM3 / dataset.current.activeDays
+        : 0,
+    [dataset.current.gasInM3, dataset.current.activeDays]
+  );
+
+  const sparkGasIn = useMemo(() => dataset.points.map((p) => p.gasInM3), [dataset.points]);
+
+  // Speedometer 1: Gas Imbalance
+  const imbScale = useMemo(() => {
+    const s = densitySummary.settings;
+    const min = -12;
+    const max = 4;
+    const greenMin = Math.min(s.greenMinPct, s.greenMaxPct);
+    const greenMax = Math.max(s.greenMinPct, s.greenMaxPct);
+    const yellowMargin = Math.max(1, s.yellowMarginPct);
+
+    const zones = [
+      { from: min, to: greenMin - yellowMargin, colorLight: '#DC2626', colorDark: '#F87171' },
+      { from: greenMin - yellowMargin, to: greenMin, colorLight: '#D97706', colorDark: '#E6C800' },
+      { from: greenMin, to: greenMax, colorLight: '#2E8B3C', colorDark: '#46B958' },
+      { from: greenMax, to: greenMax + yellowMargin, colorLight: '#D97706', colorDark: '#E6C800' },
+      { from: greenMax + yellowMargin, to: max, colorLight: '#DC2626', colorDark: '#F87171' },
+    ];
+
+    const light = classifyDensityTrafficLight(dataset.current.imbalancePct, s);
+    let tone: 'good' | 'warn' | 'bad' | 'neutral' = 'good';
+    let label = 'В норме';
+
+    if (dataset.current.soldM3 <= 0) {
+      tone = 'neutral';
+      label = 'Нет данных';
+    } else if (dataset.current.redImbalanceDays > 0) {
+      tone = 'bad';
+      label = `Вне нормы ${dataset.current.redImbalanceDays}/${dataset.current.activeDays} дн.`;
+    } else if (light === 'green') {
+      tone = 'good';
+      label = 'В коридоре';
+    } else if (light === 'yellow') {
+      tone = 'warn';
+      label = 'На границе';
+    } else if (dataset.current.imbalanceSignal === 'red') {
+      tone = 'bad';
+      label = 'Превышение';
+    } else {
+      tone = 'warn';
+      label = 'Вне коридора';
+    }
+
+    return { min, max, greenMin, greenMax, zones, tone, label };
+  }, [densitySummary.settings, dataset.current]);
+
+  // Speedometer 2: URE (Specific Energy Consumption)
+  const ureScale = useMemo(() => {
+    const curr = dataset.current.ureKwhPerM3;
+    const prev =
+      hasComparison && dataset.previous && dataset.previous.ureKwhPerM3 > 0
+        ? dataset.previous.ureKwhPerM3
+        : null;
+    const base = prev ?? 0.23;
+    const min = Math.max(0.08, Number((base * 0.65).toFixed(2)));
+    const max = Math.max(
+      Number((base * 1.4).toFixed(2)),
+      curr > 0 ? Number((curr * 1.15).toFixed(2)) : 0.34
+    );
+    const greenEnd = Number((base * 1.03).toFixed(3));
+    const warnEnd = Number((base * 1.12).toFixed(3));
+
+    const zones = [
+      { from: min, to: greenEnd, colorLight: '#2E8B3C', colorDark: '#46B958' },
+      { from: greenEnd, to: warnEnd, colorLight: '#D97706', colorDark: '#E6C800' },
+      { from: warnEnd, to: max, colorLight: '#DC2626', colorDark: '#F87171' },
+    ];
+
+    let tone: 'good' | 'warn' | 'bad' | 'neutral' = 'neutral';
+    let label = 'Нет данных';
+    if (curr > 0) {
+      if (curr <= greenEnd) {
+        tone = 'good';
+        label =
+          dataset.deltas.ureKwhPerM3.hasPrev &&
+          dataset.deltas.ureKwhPerM3.pct !== null &&
+          dataset.deltas.ureKwhPerM3.pct <= -2
+            ? 'Экономичнее'
+            : 'В норме';
+      } else if (curr <= warnEnd) {
+        tone = 'warn';
+        label = 'Выше базы';
+      } else {
+        tone = 'bad';
+        label = 'Перерасход';
+      }
+    }
+
+    return { min, max, zones, tone, label, prev };
+  }, [dataset.current.ureKwhPerM3, dataset.previous, dataset.deltas.ureKwhPerM3, hasComparison]);
+
+  // Day vs Night shares
+  const totalShiftSplitSold = dataset.current.daySoldM3 + dataset.current.nightSoldM3;
+  const daySharePct =
+    totalShiftSplitSold > 0 ? (dataset.current.daySoldM3 / totalShiftSplitSold) * 100 : 0;
+  const nightSharePct =
+    totalShiftSplitSold > 0 ? (dataset.current.nightSoldM3 / totalShiftSplitSold) * 100 : 0;
 
   const avgBucketSoldM3 = useMemo(() => {
     if (dataset.points.length === 0) return 0;
@@ -515,283 +727,380 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
     return Math.round(sum / dataset.points.length);
   }, [dataset.points]);
 
-  const imbalanceThresholdForChart =
-    dataset.effectiveGranularity === 'week' ? imbalanceGreenMaxM3 * 7 : imbalanceGreenMaxM3;
-
-  // Sparkline series
-  const sparkSold = useMemo(() => dataset.points.map((p) => p.soldM3), [dataset.points]);
-  const sparkVehicles = useMemo(() => dataset.points.map((p) => p.vehicles), [dataset.points]);
-  const sparkUre = useMemo(
-    () => dataset.points.filter((p) => p.ure > 0).map((p) => p.ure),
-    [dataset.points]
-  );
-  const sparkImb = useMemo(() => dataset.points.map((p) => p.imbalancePct), [dataset.points]);
-  const sparkProd = useMemo(
-    () => dataset.points.filter((p) => p.productivityM3PerH > 0).map((p) => p.productivityM3PerH),
-    [dataset.points]
+  // Period shifts table rows
+  const issueShiftsCount = useMemo(
+    () =>
+      periodShifts.filter((s) => s.imbalanceSignal === 'red' || s.warnings.length > 0).length,
+    [periodShifts]
   );
 
-  // Shift split shares
-  const totalShiftSplitSold = dataset.current.daySoldM3 + dataset.current.nightSoldM3;
-  const daySharePct =
-    totalShiftSplitSold > 0 ? (dataset.current.daySoldM3 / totalShiftSplitSold) * 100 : 0;
-  const nightSharePct =
-    totalShiftSplitSold > 0 ? (dataset.current.nightSoldM3 / totalShiftSplitSold) * 100 : 0;
+  const visiblePeriodShifts = useMemo(() => {
+    const reversed = [...periodShifts].reverse();
+    if (shiftsTableFilter === 'issues') {
+      return reversed.filter((s) => s.imbalanceSignal === 'red' || s.warnings.length > 0);
+    }
+    return reversed;
+  }, [periodShifts, shiftsTableFilter]);
 
-  // KU shares
-  const kuShares = useMemo(() => {
-    const total = dataset.current.kuTotalMin;
-    const prevTotal = dataset.previous?.kuTotalMin ?? 0;
-    const items = [
-      {
-        name: 'СКУ-1',
-        min: dataset.current.ku1Min,
-        prevMin: dataset.previous?.ku1Min ?? null,
-        color: ku1Color,
-      },
-      {
-        name: 'СКУ-2',
-        min: dataset.current.ku2Min,
-        prevMin: dataset.previous?.ku2Min ?? null,
-        color: ku2Color,
-      },
-      {
-        name: 'СКУ-3',
-        min: dataset.current.ku3Min,
-        prevMin: dataset.previous?.ku3Min ?? null,
-        color: ku3Color,
-      },
-    ];
-    return items.map((it) => ({
-      ...it,
-      hours: it.min / 60,
-      sharePct: total > 0 ? (it.min / total) * 100 : 0,
-      deltaHours:
-        hasComparison && it.prevMin !== null && prevTotal > 0
-          ? (it.min - it.prevMin) / 60
-          : null,
-    }));
-  }, [dataset.current, dataset.previous, hasComparison, ku1Color, ku2Color, ku3Color]);
+  const resetFilters = () => {
+    setCompareMode('prev_period');
+    setShiftFilter('all');
+    setGranularity('auto');
+  };
 
-  const presetButtons: { id: PeriodPreset; label: string }[] = [
-    { id: 'today', label: 'Сегодня' },
-    { id: 'yesterday', label: 'Вчера' },
-    { id: '7d', label: '7 дн' },
-    { id: '14d', label: '14 дн' },
-    { id: '30d', label: '30 дн' },
-    { id: 'month', label: 'Месяц' },
-    { id: 'all', label: 'Весь период' },
-  ];
+  const openDetailsSection = (onlyIssues = false) => {
+    if (onlyIssues) setShiftsTableFilter('issues');
+    setDetailsOpen(true);
+    setTimeout(() => {
+      detailsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 50);
+  };
 
-  const compareButtons: { id: CompareMode; label: string }[] = [
-    { id: 'none', label: 'Выкл' },
-    { id: 'prev_period', label: 'Пред. период' },
-    { id: 'prev_month', label: 'Пред. месяц' },
-    { id: 'custom', label: 'Свой' },
-  ];
+  const statusTone =
+    diagnostics.overallStatus === 'ok'
+      ? 'text-[#2E8B3C] dark:text-[#46B958]'
+      : diagnostics.overallStatus === 'warn'
+        ? 'text-[#B8860B] dark:text-[#E6C800]'
+        : 'text-[#DC2626] dark:text-[#F87171]';
+
+  const densityLight = densitySummary.periodMetrics.trafficLight;
+  const densityTone =
+    densityLight === 'green'
+      ? 'text-[#2E8B3C] dark:text-[#46B958]'
+      : densityLight === 'yellow'
+        ? 'text-[#B8860B] dark:text-[#E6C800]'
+        : densityLight === 'red'
+          ? 'text-[#DC2626] dark:text-[#F87171]'
+          : 'text-[#5B6470] dark:text-[#A7B0BA]';
+
+  const densityStatusText =
+    densityLight === 'green'
+      ? 'В коридоре'
+      : densityLight === 'yellow'
+        ? 'На границе'
+        : densityLight === 'red'
+          ? 'Вне нормы'
+          : 'Нет расчёта';
+
+  const primaryRibbonSignal = diagnostics.issues[0] ?? diagnostics.improvements[0] ?? null;
 
   return (
-    <div className="space-y-4">
-      {/* Row 1: Quick Period Presets + ±1 Day Steppers + Date Range Inputs + Month Jump in Header */}
+    <div className="space-y-3">
+      {/* Clean Single-Row Header Bar */}
       <HeaderPortal>
-        <div className="flex flex-wrap items-center gap-2">
-            {/* Quick Period Presets */}
-            <div
-              role="group"
-              aria-label="Быстрый выбор периода"
-              className="inline-flex items-center gap-0.5 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg overflow-x-auto max-w-full"
-            >
-              {presetButtons.map((btn) => {
-                const isActive = activePreset === btn.id;
-                return (
-                  <button
-                    key={btn.id}
-                    type="button"
-                    onClick={() => applyPreset(btn.id)}
-                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                      isActive
-                        ? 'bg-[#E6C800] text-[#121417] font-semibold shadow-xs'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-                    }`}
-                  >
-                    {btn.label}
-                  </button>
-                );
-              })}
+        <div
+          role="group"
+          aria-label="Режим просмотра сводки"
+          className="inline-flex items-center gap-0.5 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg shrink-0"
+        >
+          <button
+            type="button"
+            onClick={() => openShiftDebrief(selectedShiftId)}
+            className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              viewScope === 'shift'
+                ? 'bg-[#E6C800] text-[#121417] font-semibold shadow-xs'
+                : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+            }`}
+          >
+            Смена
+          </button>
+          <button
+            type="button"
+            onClick={() => applyPreset('7d')}
+            className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              viewScope === 'period' && activePreset === '7d'
+                ? 'bg-[#E6C800] text-[#121417] font-semibold shadow-xs'
+                : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+            }`}
+          >
+            7 дней
+          </button>
+          <button
+            type="button"
+            onClick={() => applyPreset('month')}
+            className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              viewScope === 'period' && activePreset === 'month'
+                ? 'bg-[#E6C800] text-[#121417] font-semibold shadow-xs'
+                : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+            }`}
+          >
+            Месяц
+          </button>
+          <button
+            type="button"
+            onClick={() => applyPreset('all')}
+            className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              viewScope === 'period' && activePreset === 'all'
+                ? 'bg-[#E6C800] text-[#121417] font-semibold shadow-xs'
+                : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+            }`}
+          >
+            Все
+          </button>
+        </div>
+
+        {viewScope === 'shift' && activeShiftDebrief ? (
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="inline-flex items-center bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
+              <button
+                type="button"
+                disabled={!activeShiftDebrief.prevShiftId}
+                onClick={() =>
+                  activeShiftDebrief.prevShiftId && setSelectedShiftId(activeShiftDebrief.prevShiftId)
+                }
+                title="Предыдущая смена"
+                aria-label="Предыдущая смена"
+                className="p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E] disabled:opacity-35 transition-colors"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <span className="px-2.5 text-xs font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap">
+                {activeShiftDebrief.shift.dateRu} · {activeShiftDebrief.shift.shiftLabel}
+              </span>
+              <button
+                type="button"
+                disabled={!activeShiftDebrief.nextShiftId}
+                onClick={() =>
+                  activeShiftDebrief.nextShiftId && setSelectedShiftId(activeShiftDebrief.nextShiftId)
+                }
+                title="Следующая смена"
+                aria-label="Следующая смена"
+                className="p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E] disabled:opacity-35 transition-colors"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
             </div>
 
-            {/* ±1 Day Quick Steppers */}
-            <div
-              role="group"
-              aria-label="Сдвиг на день"
-              className="inline-flex items-center bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden shrink-0"
-            >
+            {!activeShiftDebrief.isLatest && (
               <button
                 type="button"
-                onClick={() => shiftByDays(-1)}
-                title="Сдвинуть выбранный период на 1 день назад"
-                className="inline-flex items-center gap-0.5 px-2 py-1.5 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E] transition-colors whitespace-nowrap"
+                onClick={() => setSelectedShiftId(null)}
+                className="px-2.5 py-1.5 text-xs font-semibold text-[#121417] dark:text-[#E6C800] hover:underline whitespace-nowrap shrink-0"
               >
-                <ChevronLeft className="w-3.5 h-3.5" />
-                <span>−1 д</span>
+                К последней
               </button>
-              <span className="w-px h-4 bg-[#D4DAE1] dark:bg-[#3A414B]" aria-hidden="true" />
+            )}
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="inline-flex items-center bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
               <button
                 type="button"
-                onClick={() => shiftByDays(1)}
-                title="Сдвинуть выбранный период на 1 день вперёд"
-                className="inline-flex items-center gap-0.5 px-2 py-1.5 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E] transition-colors whitespace-nowrap"
+                onClick={() => shiftByPeriod(-1)}
+                title="Предыдущий период"
+                aria-label="Предыдущий период"
+                className="p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E] transition-colors"
               >
-                <span>+1 д</span>
-                <ChevronRight className="w-3.5 h-3.5" />
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setFiltersOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-mono tabular-nums font-medium text-[#121417] dark:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E] transition-colors whitespace-nowrap"
+              >
+                <Calendar className="w-3.5 h-3.5 text-[#5B6470] dark:text-[#A7B0BA] shrink-0" />
+                <span>{formatRangeLabelRu(dateRange)}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => shiftByPeriod(1)}
+                title="Следующий период"
+                aria-label="Следующий период"
+                className="p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E] transition-colors"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setFiltersOpen((v) => !v)}
+              aria-expanded={filtersOpen}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                filtersOpen || activeFilterSummary
+                  ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] border-[#121417] dark:border-[#E6C800]'
+                  : 'bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border-[#D4DAE1] dark:border-[#3A414B] hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E]'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+              <span>Фильтры</span>
+              {activeFilterSummary && (
+                <span className="hidden xl:inline text-[11px] text-[#E6C800] font-normal">
+                  · {activeFilterSummary}
+                </span>
+              )}
+            </button>
+          </div>
+        )}
+      </HeaderPortal>
+
+      {/* Collapsible Filters Drawer */}
+      {viewScope === 'period' && filtersOpen && (
+        <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#ECEFF2] dark:border-[#2A3038]">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                Настройка периода и фильтров
+              </span>
+              <div className="inline-flex items-center gap-1">
+                {(
+                  [
+                    { id: 'today', label: 'Сегодня' },
+                    { id: 'yesterday', label: 'Вчера' },
+                    { id: '14d', label: '14 дн' },
+                    { id: '30d', label: '30 дн' },
+                    { id: 'prev_month', label: 'Пред. месяц' },
+                  ] as { id: PeriodPreset; label: string }[]
+                ).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => applyPreset(p.id)}
+                    className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                      activePreset === p.id
+                        ? 'bg-[#E6C800] text-[#121417] font-semibold'
+                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {activeFilterSummary && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="text-[11px] font-medium text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] underline whitespace-nowrap"
+                >
+                  Сбросить фильтры
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setFiltersOpen(false)}
+                aria-label="Скрыть фильтры"
+                className="p-1 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] rounded"
+              >
+                <X className="w-4 h-4" />
               </button>
             </div>
           </div>
 
-          {/* Right side: Explicit Date Inputs + Period Block Stepper + Month Dropdown */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center gap-1.5 bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-2 py-1">
-              <Calendar className="w-3.5 h-3.5 text-[#5B6470] dark:text-[#A7B0BA] shrink-0" />
-              <input
-                type="date"
-                aria-label="Дата начала периода"
-                value={dateRange.startIso}
-                onChange={(e) => handleStartDateChange(e.target.value)}
-                className="bg-transparent text-xs font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] focus:outline-none w-[114px]"
-              />
-              <span className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">—</span>
-              <input
-                type="date"
-                aria-label="Дата окончания периода"
-                value={dateRange.endIso}
-                onChange={(e) => handleEndDateChange(e.target.value)}
-                className="bg-transparent text-xs font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] focus:outline-none w-[114px]"
-              />
-            </div>
-
-            {spanDays > 1 && (
-              <div
-                role="group"
-                aria-label="Сдвиг на целый период"
-                className="inline-flex items-center bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden shrink-0"
-              >
-                <button
-                  type="button"
-                  onClick={() => shiftByPeriod(-1)}
-                  title="Предыдущий аналогичный период"
-                  aria-label="Предыдущий период"
-                  className="p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E] transition-colors"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                </button>
-                <span className="w-px h-4 bg-[#D4DAE1] dark:bg-[#3A414B]" aria-hidden="true" />
-                <button
-                  type="button"
-                  onClick={() => shiftByPeriod(1)}
-                  title="Следующий аналогичный период"
-                  aria-label="Следующий период"
-                  className="p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E] transition-colors"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">Даты:</span>
+              <div className="inline-flex items-center gap-1.5 bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md px-2 py-1">
+                <input
+                  type="date"
+                  aria-label="Дата начала"
+                  value={dateRange.startIso}
+                  onChange={(e) => {
+                    if (!e.target.value) return;
+                    setActivePreset('custom');
+                    setDateRange((prev) => ({
+                      startIso: e.target.value,
+                      endIso: e.target.value > prev.endIso ? e.target.value : prev.endIso,
+                    }));
+                  }}
+                  className="bg-transparent text-xs font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] focus:outline-none w-[112px]"
+                />
+                <span className="text-[#5B6470]">—</span>
+                <input
+                  type="date"
+                  aria-label="Дата окончания"
+                  value={dateRange.endIso}
+                  onChange={(e) => {
+                    if (!e.target.value) return;
+                    setActivePreset('custom');
+                    setDateRange((prev) => ({
+                      startIso: e.target.value < prev.startIso ? e.target.value : prev.startIso,
+                      endIso: e.target.value,
+                    }));
+                  }}
+                  className="bg-transparent text-xs font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] focus:outline-none w-[112px]"
+                />
               </div>
-            )}
 
-            {availableMonths.length > 0 && (
-              <select
-                aria-label="Быстрый выбор месяца"
-                value={matchedMonthKey}
-                onChange={(e) => {
-                  if (e.target.value) handleMonthDropdownChange(e.target.value);
-                }}
-                className="px-2.5 py-1.5 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg"
-              >
-                <option value="" disabled>
-                  Месяц…
-                </option>
-                {availableMonths.map((m) => (
-                  <option key={m} value={m}>
-                    {formatMonthLabelRu(m)}
+              {availableMonths.length > 0 && (
+                <select
+                  aria-label="Выбрать месяц"
+                  value={matchedMonthKey}
+                  onChange={(e) => e.target.value && handleMonthDropdownChange(e.target.value)}
+                  className="px-2 py-1 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md"
+                >
+                  <option value="" disabled>
+                    Выбрать месяц…
                   </option>
-                ))}
-                <option value="ALL">Весь журнал</option>
-              </select>
-            )}
-        </div>
-      </HeaderPortal>
-
-      {/* Row 2: Comparison Controls + Shift Filter + Granularity */}
-      <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-2 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="inline-flex items-center gap-1.5 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-              <GitCompareArrows className="w-3.5 h-3.5 shrink-0" />
-              <span className="font-medium">Сравнение:</span>
+                  {availableMonths.map((m) => (
+                    <option key={m} value={m}>
+                      {formatMonthLabelRu(m)}
+                    </option>
+                  ))}
+                  <option value="ALL">Весь журнал</option>
+                </select>
+              )}
             </div>
 
-            <div
-              role="group"
-              aria-label="Режим сравнения периодов"
-              className="inline-flex items-center gap-0.5 p-0.5 bg-[#ECEFF2] dark:bg-[#121417] rounded-md"
-            >
-              {compareButtons.map((btn) => {
-                const isActive = compareMode === btn.id;
-                return (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">Сравнение:</span>
+              <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#ECEFF2] dark:bg-[#121417] rounded-md">
+                {(
+                  [
+                    { id: 'prev_period', label: 'Пред. период' },
+                    { id: 'prev_month', label: 'Пред. месяц' },
+                    { id: 'custom', label: 'Свой' },
+                    { id: 'none', label: 'Выкл' },
+                  ] as { id: CompareMode; label: string }[]
+                ).map((btn) => (
                   <button
                     key={btn.id}
                     type="button"
                     onClick={() => setCompareMode(btn.id)}
-                    className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                      isActive
+                    className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                      compareMode === btn.id
                         ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                        : 'text-[#5B6470] dark:text-[#A7B0BA]'
                     }`}
                   >
                     {btn.label}
                   </button>
-                );
-              })}
+                ))}
+              </div>
+
+              {compareMode === 'custom' && (
+                <div className="inline-flex items-center gap-1 bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md px-2 py-0.5">
+                  <input
+                    type="date"
+                    aria-label="Начало сравнения"
+                    value={customCompareRange.startIso}
+                    onChange={(e) =>
+                      setCustomCompareRange((prev) => ({
+                        startIso: e.target.value,
+                        endIso: e.target.value > prev.endIso ? e.target.value : prev.endIso,
+                      }))
+                    }
+                    className="bg-transparent text-[11px] font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] focus:outline-none w-[106px]"
+                  />
+                  <span className="text-[11px] text-[#5B6470]">—</span>
+                  <input
+                    type="date"
+                    aria-label="Конец сравнения"
+                    value={customCompareRange.endIso}
+                    onChange={(e) =>
+                      setCustomCompareRange((prev) => ({
+                        startIso: e.target.value < prev.startIso ? e.target.value : prev.startIso,
+                        endIso: e.target.value,
+                      }))
+                    }
+                    className="bg-transparent text-[11px] font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] focus:outline-none w-[106px]"
+                  />
+                </div>
+              )}
             </div>
 
-            {compareMode === 'custom' && (
-              <div className="inline-flex items-center gap-1.5 bg-white dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md px-2 py-0.5">
-                <input
-                  type="date"
-                  aria-label="Начало периода сравнения"
-                  value={customCompareRange.startIso}
-                  onChange={(e) =>
-                    setCustomCompareRange((prev) => ({
-                      startIso: e.target.value,
-                      endIso: e.target.value > prev.endIso ? e.target.value : prev.endIso,
-                    }))
-                  }
-                  className="bg-transparent text-[11px] font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] focus:outline-none w-[108px]"
-                />
-                <span className="text-[11px] text-[#5B6470]">—</span>
-                <input
-                  type="date"
-                  aria-label="Конец периода сравнения"
-                  value={customCompareRange.endIso}
-                  onChange={(e) =>
-                    setCustomCompareRange((prev) => ({
-                      startIso: e.target.value < prev.startIso ? e.target.value : prev.startIso,
-                      endIso: e.target.value,
-                    }))
-                  }
-                  className="bg-transparent text-[11px] font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] focus:outline-none w-[108px]"
-                />
-              </div>
-            )}
-
-            {dataset.compareRange && compareMode !== 'none' && (
-              <span className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
-                vs {formatRangeLabelRu(dataset.compareRange)}
-                {!hasComparison && ' (нет данных)'}
-              </span>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            {/* Shift Filter */}
             <div className="inline-flex items-center gap-1.5">
               <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">Смены:</span>
               <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#ECEFF2] dark:bg-[#121417] rounded-md">
@@ -806,10 +1115,10 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                     key={item.id}
                     type="button"
                     onClick={() => setShiftFilter(item.id)}
-                    className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                    className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
                       shiftFilter === item.id
                         ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                        : 'text-[#5B6470] dark:text-[#A7B0BA]'
                     }`}
                   >
                     {item.label}
@@ -818,7 +1127,6 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
               </div>
             </div>
 
-            {/* Granularity Filter */}
             <div className="inline-flex items-center gap-1.5">
               <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">Шаг:</span>
               <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#ECEFF2] dark:bg-[#121417] rounded-md">
@@ -834,10 +1142,10 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                     key={item.id}
                     type="button"
                     onClick={() => setGranularity(item.id)}
-                    className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                    className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
                       granularity === item.id
                         ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                        : 'text-[#5B6470] dark:text-[#A7B0BA]'
                     }`}
                   >
                     {item.label}
@@ -845,536 +1153,744 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                 ))}
               </div>
             </div>
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* Empty State with 1-Click Recovery to Populated Dates */}
-      {!hasData ? (
+      {/* VIEW A: Single-Shift Debrief Cockpit */}
+      {viewScope === 'shift' ? (
+        activeShiftDebrief ? (
+          <ShiftDebriefPanel
+            debrief={activeShiftDebrief}
+            imbalanceGreenMaxM3={imbalanceGreenMaxM3}
+            densityControl={densityControl}
+            onSelectShift={(id) => setSelectedShiftId(id)}
+            onOpenJournal={onOpenJournal}
+            onOpenDensity={onOpenDensity}
+          />
+        ) : (
+          <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-10 text-center space-y-2">
+            <p className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
+              В журнале пока нет заполненных смен
+            </p>
+            <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+              Заполните показания смены в «Журнале показателей», чтобы здесь появился автоматический разбор.
+            </p>
+          </div>
+        )
+      ) : !hasData ? (
+        /* Empty State */
         <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-10 text-center space-y-3">
           <p className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
-            За период {formatRangeLabelRu(dateRange)} пока нет заполненных показаний
+            За период {formatRangeLabelRu(dateRange)} нет заполненных показаний
           </p>
           <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA] max-w-md mx-auto">
             {dataBounds.minIso && dataBounds.maxIso
-              ? `В журнале есть данные за период ${isoToRuDate(dataBounds.minIso)} – ${isoToRuDate(dataBounds.maxIso)}. Выберите нужные даты или перейдите к последнему заполненному дню.`
-              : 'Заполните смены в журнале показателей или импортируйте данные из Excel.'}
+              ? `Данные в журнале есть с ${isoToRuDate(dataBounds.minIso)} по ${isoToRuDate(dataBounds.maxIso)}. Перейдите к последним 7 дням или к последней смене.`
+              : 'Заполните смены в журнале показателей или импортируйте книгу Excel.'}
           </p>
           {dataBounds.maxIso && (
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
               <button
                 type="button"
-                onClick={handleJumpToLatestDay}
+                onClick={() => applyPreset('7d')}
                 className="px-3.5 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors whitespace-nowrap"
               >
-                Последний день ({isoToRuDate(dataBounds.maxIso)})
+                Последние 7 дней
               </button>
               <button
                 type="button"
-                onClick={handleJumpToLatestMonth}
+                onClick={() => openShiftDebrief(null)}
                 className="px-3.5 py-1.5 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E] transition-colors whitespace-nowrap"
               >
-                Весь {formatMonthLabelRu(dataBounds.maxIso.slice(0, 7))}
+                Последняя смена ({isoToRuDate(dataBounds.maxIso)})
               </button>
             </div>
           )}
         </div>
       ) : (
+        /* VIEW B: 1-SCREEN NO-SCROLL EXECUTIVE COCKPIT */
         <>
-          {/* Active Period Summary & Deterministic At-a-Glance Highlights */}
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-1 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                {formatRangeLabelRu(dateRange)}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums">
-                {dataset.current.activeDays} сут. / {dataset.current.shiftsCount} см.
-              </span>
-              {dataset.highlights.peakDay && dataset.current.activeDays > 1 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    Пик:{' '}
-                    <span className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] font-medium">
-                      {dataset.highlights.peakDay.dateRu} ({formatSpacedInt(dataset.highlights.peakDay.soldM3)} м³)
-                    </span>
-                  </span>
-                </>
-              )}
-              {dataset.highlights.minDay && dataset.current.activeDays > 1 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    Мин.:{' '}
-                    <span className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] font-medium">
-                      {dataset.highlights.minDay.dateRu} ({formatSpacedInt(dataset.highlights.minDay.soldM3)} м³)
-                    </span>
-                  </span>
-                </>
-              )}
-            </div>
+          {/* Compact 1-Line Verdict & Quick Jump Ribbon */}
+          <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-2 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                {diagnostics.overallStatus === 'ok' ? (
+                  <CheckCircle2 className={`w-4 h-4 shrink-0 ${statusTone}`} aria-hidden="true" />
+                ) : (
+                  <AlertTriangle className={`w-4 h-4 shrink-0 ${statusTone}`} aria-hidden="true" />
+                )}
+                <span className="text-xs font-bold text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap">
+                  {diagnostics.headline}
+                </span>
+              </div>
 
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span>
-                Расбаланс вне нормы:{' '}
-                <span
-                  className={`font-mono tabular-nums font-semibold ${
-                    dataset.current.redImbalanceDays > 0
-                      ? 'text-[#DC2626] dark:text-[#F87171]'
-                      : 'text-[#2E8B3C] dark:text-[#46B958]'
+              <span className="text-[#D4DAE1] dark:text-[#3A414B] hidden sm:inline" aria-hidden="true">
+                |
+              </span>
+
+              {primaryRibbonSignal ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (primaryRibbonSignal.targetShiftId) {
+                      openShiftDebrief(primaryRibbonSignal.targetShiftId);
+                    } else {
+                      openDetailsSection(primaryRibbonSignal.severity !== 'good');
+                    }
+                  }}
+                  className={`text-xs truncate max-w-[460px] text-left hover:underline ${
+                    primaryRibbonSignal.severity === 'issue'
+                      ? 'text-[#DC2626] dark:text-[#F87171] font-medium'
+                      : primaryRibbonSignal.severity === 'warn'
+                        ? 'text-[#B8860B] dark:text-[#E6C800] font-medium'
+                        : 'text-[#2E8B3C] dark:text-[#46B958] font-medium'
                   }`}
                 >
-                  {dataset.current.redImbalanceDays} из {dataset.current.activeDays} сут.
+                  {primaryRibbonSignal.title} — {primaryRibbonSignal.detail}
+                </button>
+              ) : (
+                <span className="text-xs font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                  {diagnostics.subline}
                 </span>
-              </span>
-              {dataset.highlights.maxKuShare && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    СКУ:{' '}
-                    <span
-                      className={`font-mono tabular-nums font-medium ${
-                        dataset.highlights.kuSpreadPct > 18
-                          ? 'text-[#B8860B] dark:text-[#E6C800]'
-                          : 'text-[#121417] dark:text-[#F3F5F7]'
-                      }`}
-                    >
-                      {dataset.highlights.maxKuShare.name} ({dataset.highlights.maxKuShare.sharePct.toFixed(0)}%, разброс {dataset.highlights.kuSpreadPct.toFixed(0)}%)
-                    </span>
-                  </span>
-                </>
               )}
             </div>
-          </div>
 
-          {/* 5-Column Executive KPI Strip with Inline Sparklines & Period Comparison Deltas */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3">
-            {/* KPI 1: Gas Realization */}
-            <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 flex flex-col justify-between gap-2">
-              <div className="space-y-1">
-                <div className="flex items-center justify-between gap-2 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-                  <span>Реализация газа</span>
-                  {dataset.current.activeDays > 1 && (
-                    <span className="font-mono tabular-nums text-[11px]">
-                      {formatSpacedInt(dataset.current.avgDailySoldM3)} м³/сут
-                    </span>
-                  )}
-                </div>
-                <div className="text-xl font-bold font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
-                  {formatSpacedInt(dataset.current.soldM3)}{' '}
-                  <span className="text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA]">м³</span>
-                </div>
-                <div className="min-h-[18px] flex items-center justify-between gap-2">
-                  <DeltaDisplay
-                    delta={dataset.deltas.soldM3}
-                    higherIsBetter={true}
-                    unit="м³"
-                    showAbs={false}
-                  />
-                  {hasComparison && dataset.previous && (
-                    <span className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
-                      пред. {formatSpacedInt(dataset.previous.soldM3)}
-                    </span>
-                  )}
-                </div>
-              </div>
-              <MiniSparkline
-                values={sparkSold}
-                stroke={isDark ? '#E6C800' : '#B89D00'}
-                fill={isDark ? 'rgba(230,200,0,0.12)' : 'rgba(230,200,0,0.18)'}
-              />
+            <div className="flex items-center gap-3 shrink-0">
+              {diagnostics.issues.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => openDetailsSection(true)}
+                  className="text-[11px] font-mono tabular-nums font-semibold text-[#DC2626] dark:text-[#F87171] hover:underline whitespace-nowrap"
+                >
+                  Ещё +{diagnostics.issues.length - 1}
+                </button>
+              )}
+
+              {latestShiftDebrief && (
+                <button
+                  type="button"
+                  onClick={() => openShiftDebrief(latestShiftDebrief.shift.id)}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#121417] dark:text-[#E6C800] hover:underline whitespace-nowrap shrink-0"
+                >
+                  <span className="hidden md:inline font-normal text-[#5B6470] dark:text-[#A7B0BA]">
+                    Последняя:
+                  </span>
+                  <span className="font-mono tabular-nums">
+                    {latestShiftDebrief.shift.dateRu.slice(0, 5)} {latestShiftDebrief.shift.shiftLabel}
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
+          </section>
 
-            {/* KPI 2: Vehicles & Avg Fill */}
-            <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 flex flex-col justify-between gap-2">
-              <div className="space-y-1">
-                <div className="flex items-center justify-between gap-2 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-                  <span>Заправлено авто</span>
-                  <span className="font-mono tabular-nums text-[11px]">
-                    ср. {formatRuNum(dataset.current.avgFillM3, 1)} м³
+          {/* MAIN 12-COL COCKPIT: Left 7 cols (КУ 3-col + Speedometers 2-col + УЗГ/Плотность 2-col) | Right 5 cols (Реализация) */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 items-stretch">
+            {/* LEFT 7 COLUMNS */}
+            <div className="xl:col-span-7 flex flex-col gap-3">
+              {/* ROW 1: 3-Column Compressors Block (КУ-1 · КУ-2 · КУ-3) */}
+              <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg">
+                <div className="px-4 py-2 border-b border-[#ECEFF2] dark:border-[#2A3038] flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                    Компрессоры КУ 1–3
                   </span>
-                </div>
-                <div className="text-xl font-bold font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
-                  {formatSpacedInt(dataset.current.vehicles)}{' '}
-                  <span className="text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA]">авто</span>
-                </div>
-                <div className="min-h-[18px] flex items-center justify-between gap-2">
-                  <DeltaDisplay
-                    delta={dataset.deltas.vehicles}
-                    higherIsBetter={true}
-                    unit="авто"
-                  />
-                  {hasComparison && dataset.previous && (
-                    <span className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
-                      пред. {formatSpacedInt(dataset.previous.vehicles)}
-                    </span>
-                  )}
-                </div>
-              </div>
-              <MiniSparkline
-                values={sparkVehicles}
-                stroke={nominalColor}
-                fill={isDark ? 'rgba(70,185,88,0.12)' : 'rgba(46,139,60,0.12)'}
-              />
-            </div>
-
-            {/* KPI 3: URE (Lower is Better) */}
-            <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 flex flex-col justify-between gap-2">
-              <div className="space-y-1">
-                <div className="flex items-center justify-between gap-2 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-                  <span>УРЭ (ср. взвеш.)</span>
-                  <span className="font-mono tabular-nums text-[11px]">
-                    {formatSpacedInt(dataset.current.elecKwh)} кВт·ч
-                  </span>
-                </div>
-                <div className="text-xl font-bold font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
-                  {formatRuNum(dataset.current.ureKwhPerM3, 3)}{' '}
-                  <span className="text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA]">
-                    кВт·ч/м³
-                  </span>
-                </div>
-                <div className="min-h-[18px] flex items-center justify-between gap-2">
-                  <DeltaDisplay
-                    delta={dataset.deltas.ureKwhPerM3}
-                    higherIsBetter={false}
-                    absDecimals={3}
-                  />
-                  {hasComparison && dataset.previous && (
-                    <span className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
-                      пред. {formatRuNum(dataset.previous.ureKwhPerM3, 3)}
-                    </span>
-                  )}
-                </div>
-              </div>
-              <MiniSparkline
-                values={sparkUre}
-                stroke={ureStroke}
-                fill={isDark ? 'rgba(245,158,11,0.12)' : 'rgba(180,83,9,0.12)'}
-              />
-            </div>
-
-            {/* KPI 4: Gas Imbalance */}
-            <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 flex flex-col justify-between gap-2">
-              <div className="space-y-1">
-                <div className="flex items-center justify-between gap-2 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-                  <span>Расбаланс газа</span>
-                  <span
-                    className={`text-[11px] font-semibold ${
-                      dataset.current.imbalanceSignal === 'green'
-                        ? 'text-[#2E8B3C] dark:text-[#46B958]'
-                        : 'text-[#DC2626] dark:text-[#F87171]'
-                    }`}
-                  >
-                    {dataset.current.imbalanceSignal === 'green' ? 'В норме' : 'Превышение'}
-                  </span>
-                </div>
-                <div className="flex items-baseline gap-2">
-                  <span
-                    className={`text-xl font-bold font-mono tabular-nums ${
-                      dataset.current.imbalanceSignal === 'green'
-                        ? 'text-[#121417] dark:text-[#F3F5F7]'
-                        : 'text-[#DC2626] dark:text-[#F87171]'
-                    }`}
-                  >
-                    {formatRuNum(dataset.current.imbalancePct, 1)}%
-                  </span>
-                  <span className="text-xs font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
-                    {formatSignedNum(dataset.current.imbalanceM3, 0)} м³
-                  </span>
-                </div>
-                <div className="min-h-[18px] flex items-center justify-between gap-2">
-                  <DeltaDisplay
-                    delta={dataset.deltas.imbalancePct}
-                    higherIsBetter={false}
-                    isPercentagePoints={true}
-                  />
-                  {hasComparison && dataset.previous && (
-                    <span className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
-                      пред. {formatRuNum(dataset.previous.imbalancePct, 1)}%
-                    </span>
-                  )}
-                </div>
-              </div>
-              <MiniSparkline
-                values={sparkImb}
-                stroke={dataset.current.imbalanceSignal === 'green' ? nominalColor : dangerColor}
-                fill={
-                  dataset.current.imbalanceSignal === 'green'
-                    ? isDark
-                      ? 'rgba(70,185,88,0.12)'
-                      : 'rgba(46,139,60,0.10)'
-                    : isDark
-                      ? 'rgba(248,113,113,0.14)'
-                      : 'rgba(220,38,38,0.12)'
-                }
-              />
-            </div>
-
-            {/* KPI 5: Station Productivity & KU Hours */}
-            <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 flex flex-col justify-between gap-2 sm:col-span-2 xl:col-span-1">
-              <div className="space-y-1">
-                <div className="flex items-center justify-between gap-2 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-                  <span>Производительность</span>
-                  <span className="font-mono tabular-nums text-[11px]">
-                    СКУ {formatRuNum(dataset.current.kuTotalMin / 60, 1)} ч
-                  </span>
-                </div>
-                <div className="text-xl font-bold font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
-                  {formatSpacedInt(dataset.current.productivityM3PerH)}{' '}
-                  <span className="text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA]">м³/ч</span>
-                </div>
-                <div className="min-h-[18px] flex items-center justify-between gap-2">
-                  <DeltaDisplay
-                    delta={dataset.deltas.productivityM3PerH}
-                    higherIsBetter={true}
-                    unit="м³/ч"
-                  />
-                  {hasComparison && dataset.previous && (
-                    <span className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
-                      пред. {formatSpacedInt(dataset.previous.productivityM3PerH)}
-                    </span>
-                  )}
-                </div>
-              </div>
-              <MiniSparkline
-                values={sparkProd}
-                stroke={trendStroke}
-                fill={isDark ? 'rgba(96,165,250,0.12)' : 'rgba(29,78,216,0.10)'}
-              />
-            </div>
-          </div>
-
-          {/* Row 1 (Focal Anchor): Clean Gas Realization Chart (NO Gas In / UZG!) + Structure Breakdown */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-            {/* Hero Realization Chart */}
-            <div className="lg:col-span-8 bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 flex flex-col justify-between gap-3">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                    Динамика реализации газа, м³
-                  </h3>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[#5B6470] dark:text-[#A7B0BA] mt-0.5">
+                  <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
                     <span>
-                      Среднее {bucketUnitLabel}:{' '}
-                      <strong className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
-                        {formatSpacedInt(avgBucketSoldM3)} м³
+                      Наработка:{' '}
+                      <strong className="text-[#121417] dark:text-[#F3F5F7]">
+                        {formatRuNum(dataset.current.kuTotalMin / 60, 1)} ч
                       </strong>
                     </span>
-                    {showTrendLine && dataset.points.some((p) => p.soldTrendM3 !== null) && (
-                      <span className="inline-flex items-center gap-1">
-                        <span
-                          className="w-3 h-0.5 inline-block"
-                          style={{ backgroundColor: trendStroke }}
-                        />
-                        Линия тренда
-                      </span>
-                    )}
-                    {hasComparison && (
-                      <span className="inline-flex items-center gap-1">
-                        <span
-                          className="w-3 h-0.5 inline-block border-t border-dashed"
-                          style={{ borderColor: compareStroke }}
-                        />
-                        Пред. период
-                      </span>
-                    )}
+                    <span>
+                      Произв.:{' '}
+                      <strong className="text-[#121417] dark:text-[#F3F5F7]">
+                        {formatSpacedInt(dataset.current.productivityM3PerH)} м³/ч
+                      </strong>
+                    </span>
+                    <span
+                      className={
+                        dataset.highlights.kuSpreadPct > 35
+                          ? 'text-[#B8860B] dark:text-[#E6C800] font-semibold'
+                          : 'text-[#2E8B3C] dark:text-[#46B958]'
+                      }
+                    >
+                      разброс {Math.round(dataset.highlights.kuSpreadPct)}%
+                    </span>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {dataset.points.some((p) => p.soldTrendM3 !== null) && (
-                    <button
-                      type="button"
-                      onClick={() => setShowTrendLine((v) => !v)}
-                      className={`px-2 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
-                        showTrendLine
-                          ? 'bg-[#EEF4FF] dark:bg-[#1E293B] border-[#93C5FD] dark:border-[#3B82F6]/60 text-[#1D4ED8] dark:text-[#93C5FD]'
-                          : 'bg-[#F4F5F7] dark:bg-[#23282F] border-[#D4DAE1] dark:border-[#3A414B] text-[#5B6470] dark:text-[#A7B0BA]'
-                      }`}
-                    >
-                      Тренд
-                    </button>
-                  )}
-                  <div className="inline-flex items-center p-0.5 bg-[#ECEFF2] dark:bg-[#121417] rounded-md">
-                    <button
-                      type="button"
-                      onClick={() => setRealizationChartType('bar')}
-                      className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
-                        realizationChartType === 'bar'
-                          ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
-                          : 'text-[#5B6470] dark:text-[#A7B0BA]'
-                      }`}
-                    >
-                      Столбцы
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setRealizationChartType('line')}
-                      className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
-                        realizationChartType === 'line'
-                          ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
-                          : 'text-[#5B6470] dark:text-[#A7B0BA]'
-                      }`}
-                    >
-                      Линия
-                    </button>
-                  </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#ECEFF2] dark:divide-[#2A3038]">
+                  {kuDetails.map((ku) => {
+                    const isInactive = ku.min <= 0.5;
+                    const isLongIdle = ku.idleDays !== null && ku.idleDays >= 3;
+                    return (
+                      <div key={ku.id} className="px-3.5 py-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                            <span
+                              className="w-2 h-2 rounded-[2px] shrink-0"
+                              style={{ backgroundColor: ku.color }}
+                              aria-hidden="true"
+                            />
+                            {ku.name}
+                          </span>
+                          <span className="text-xs font-mono tabular-nums font-semibold text-[#5B6470] dark:text-[#A7B0BA]">
+                            {Math.round(ku.sharePct)}%
+                          </span>
+                        </div>
+
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-lg font-bold font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
+                            {formatRuNum(ku.hours, 1)}{' '}
+                            <span className="text-[11px] font-normal text-[#5B6470] dark:text-[#A7B0BA]">
+                              ч
+                            </span>
+                          </span>
+                          {isInactive ? (
+                            <span
+                              className={`text-[11px] font-medium ${
+                                isLongIdle
+                                  ? 'text-[#B8860B] dark:text-[#E6C800]'
+                                  : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                              }`}
+                            >
+                              {isLongIdle ? `Простой ${ku.idleDays} дн.` : 'Не работал'}
+                            </span>
+                          ) : hasComparison && ku.delta.hasPrev ? (
+                            <DeltaDisplay delta={ku.delta} higherIsBetter={true} />
+                          ) : (
+                            <span className="text-[11px] font-medium text-[#2E8B3C] dark:text-[#46B958]">
+                              В работе
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="relative h-1.5 w-full rounded-sm bg-[#ECEFF2] dark:bg-[#23282F] overflow-hidden">
+                          <div
+                            className="h-full rounded-sm transition-all duration-300"
+                            style={{
+                              width: `${Math.min(100, ku.sharePct)}%`,
+                              backgroundColor: ku.color,
+                            }}
+                          />
+                        </div>
+
+                        <div className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA] flex items-center justify-between">
+                          <span>Счётчик:</span>
+                          <span className="text-[#121417] dark:text-[#F3F5F7]">
+                            {ku.meterMin !== null ? formatMeterHM(ku.meterMin, true) : '—'}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
+              </section>
+
+              {/* ROW 2: 2-Column Speedometer Gauges (Расбаланс газа | Расход энергии УРЭ) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {/* Gauge 1: Gas Imbalance */}
+                <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-2.5 flex flex-col justify-between">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                      Расбаланс газа
+                    </span>
+                    <span
+                      className={`text-[11px] font-mono tabular-nums ${
+                        dataset.current.redImbalanceDays > 0
+                          ? 'text-[#DC2626] dark:text-[#F87171] font-semibold'
+                          : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                      }`}
+                    >
+                      порог ≤ {formatSpacedInt(imbalanceGreenMaxM3)} м³/сут
+                    </span>
+                  </div>
+
+                  <div className="py-0.5">
+                    <SpeedometerGauge
+                      value={dataset.current.soldM3 > 0 ? dataset.current.imbalancePct : null}
+                      min={imbScale.min}
+                      max={imbScale.max}
+                      zones={imbScale.zones}
+                      formattedValue={
+                        dataset.current.soldM3 > 0
+                          ? `${formatRuNum(dataset.current.imbalancePct, 1)}%`
+                          : '—'
+                      }
+                      secondaryValue={`${formatSignedNum(dataset.current.imbalanceM3, 0)} м³`}
+                      statusLabel={imbScale.label}
+                      statusTone={imbScale.tone}
+                      referenceValue={
+                        hasComparison && dataset.previous ? dataset.previous.imbalancePct : null
+                      }
+                      referenceLabel={
+                        hasComparison && dataset.previous
+                          ? `Пред. период: ${formatRuNum(dataset.previous.imbalancePct, 1)}%`
+                          : undefined
+                      }
+                      minLabel="−12%"
+                      midLabel="−4%"
+                      maxLabel="+4%"
+                      size="sm"
+                    />
+                  </div>
+
+                  <div className="pt-2 border-t border-[#ECEFF2] dark:border-[#2A3038] flex items-center justify-between text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                    <span>
+                      Пред.:{' '}
+                      {hasComparison && dataset.previous
+                        ? `${formatRuNum(dataset.previous.imbalancePct, 1)}%`
+                        : '—'}
+                    </span>
+                    <span>
+                      Коридор: {formatRuNum(imbScale.greenMin, 0)}…{formatRuNum(imbScale.greenMax, 0)}%
+                    </span>
+                  </div>
+                </section>
+
+                {/* Gauge 2: Specific Energy Consumption (УРЭ) */}
+                <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-2.5 flex flex-col justify-between">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                      Расход энергии (УРЭ)
+                    </span>
+                    <DeltaDisplay delta={dataset.deltas.ureKwhPerM3} higherIsBetter={false} />
+                  </div>
+
+                  <div className="py-0.5">
+                    <SpeedometerGauge
+                      value={
+                        dataset.current.ureKwhPerM3 > 0 ? dataset.current.ureKwhPerM3 : null
+                      }
+                      min={ureScale.min}
+                      max={ureScale.max}
+                      zones={ureScale.zones}
+                      formattedValue={
+                        dataset.current.ureKwhPerM3 > 0
+                          ? formatRuNum(dataset.current.ureKwhPerM3, 3)
+                          : '—'
+                      }
+                      unit="кВт·ч/м³"
+                      statusLabel={ureScale.label}
+                      statusTone={ureScale.tone}
+                      referenceValue={ureScale.prev}
+                      referenceLabel={
+                        ureScale.prev !== null
+                          ? `Пред. период: ${formatRuNum(ureScale.prev, 3)} кВт·ч/м³`
+                          : undefined
+                      }
+                      minLabel={formatRuNum(ureScale.min, 2)}
+                      midLabel={formatRuNum((ureScale.min + ureScale.max) / 2, 2)}
+                      maxLabel={formatRuNum(ureScale.max, 2)}
+                      size="sm"
+                    />
+                  </div>
+
+                  <div className="pt-2 border-t border-[#ECEFF2] dark:border-[#2A3038] flex items-center justify-between text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                    <span>Эл.эн.: {formatSpacedInt(dataset.current.elecKwh)} кВт·ч</span>
+                    <span>
+                      Пред.: {ureScale.prev !== null ? formatRuNum(ureScale.prev, 3) : '—'}
+                    </span>
+                  </div>
+                </section>
               </div>
 
-              <div className="h-72 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <ComposedChart
-                    data={dataset.points}
-                    margin={{ top: 10, right: 12, left: -4, bottom: 0 }}
-                  >
-                    <defs>
-                      <linearGradient id="soldAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor={lemonFill} stopOpacity={isDark ? 0.35 : 0.45} />
-                        <stop offset="95%" stopColor={lemonFill} stopOpacity={0.03} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={chartGrid} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fontSize: 11, fill: chartAxis }}
-                      tickLine={false}
-                      axisLine={{ stroke: chartGrid }}
-                      minTickGap={16}
-                    />
-                    <YAxis
-                      tick={{ fontSize: 11, fill: chartAxis }}
-                      tickLine={false}
-                      axisLine={false}
-                      tickFormatter={(v: number) =>
-                        v >= 1000 ? `${(v / 1000).toFixed(v % 1000 === 0 ? 0 : 1)}k` : `${v}`
-                      }
-                    />
-                    <Tooltip
-                      content={({ active, payload }) => {
-                        if (!active || !payload || payload.length === 0) return null;
-                        const pt = payload[0].payload as AnalyticsPoint;
-                        const diffAvgPct =
-                          avgBucketSoldM3 > 0
-                            ? ((pt.soldM3 - avgBucketSoldM3) / avgBucketSoldM3) * 100
-                            : 0;
-                        const compDiffPct =
-                          pt.compSoldM3 && pt.compSoldM3 > 0
-                            ? ((pt.soldM3 - pt.compSoldM3) / pt.compSoldM3) * 100
-                            : null;
-                        const rows: TooltipCardProps['rows'] = [
-                          {
-                            label: 'Реализовано',
-                            value: `${formatSpacedInt(pt.soldM3)} м³`,
-                            color: lemonFill,
-                          },
-                          {
-                            label: 'От среднего',
-                            value: formatSignedPct(diffAvgPct, 1),
-                            highlight: diffAvgPct >= 0 ? 'good' : 'bad',
-                          },
-                          {
-                            label: 'Заправлено авто',
-                            value: `${formatSpacedInt(pt.vehicles)} (ср. ${formatRuNum(pt.avgFillM3, 1)} м³)`,
-                            highlight: 'muted',
-                          },
-                        ];
-                        if (showTrendLine && pt.soldTrendM3 !== null) {
-                          rows.splice(1, 0, {
-                            label: 'Тренд (скольз. ср.)',
-                            value: `${formatSpacedInt(pt.soldTrendM3)} м³`,
-                            color: trendStroke,
-                          });
-                        }
-                        if (hasComparison && pt.compSoldM3 !== null) {
-                          rows.push({
-                            label: pt.compLabel ? `Пред. (${pt.compLabel})` : 'Пред. период',
-                            value: `${formatSpacedInt(pt.compSoldM3)} м³${
-                              compDiffPct !== null ? ` (${formatSignedPct(compDiffPct, 1)})` : ''
-                            }`,
-                            color: compareStroke,
-                            highlight:
-                              compDiffPct === null ? 'muted' : compDiffPct >= 0 ? 'good' : 'bad',
-                          });
-                        }
-                        return <ChartTooltipCard title={pt.fullLabel} rows={rows} />;
-                      }}
-                    />
+              {/* ROW 3: 2-Column Bottom Block (Входной газ УЗГ | Плотность газа) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 flex-1">
+                {/* Col 1: Input Gas (УЗГ) */}
+                <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-2.5 flex flex-col justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                      Входной газ (УЗГ)
+                    </span>
+                    <DeltaDisplay delta={gasInDelta} higherIsBetter={true} />
+                  </div>
 
-                    {avgBucketSoldM3 > 0 && dataset.points.length > 1 && (
-                      <ReferenceLine
-                        y={avgBucketSoldM3}
-                        stroke={isDark ? '#64748B' : '#94A3B8'}
-                        strokeDasharray="4 4"
-                        strokeWidth={1.25}
-                      />
-                    )}
-
-                    {realizationChartType === 'bar' ? (
-                      <Bar
-                        dataKey="soldM3"
-                        name="Реализовано, м³"
-                        fill={lemonFill}
-                        radius={[3, 3, 0, 0]}
-                        maxBarSize={42}
-                      />
-                    ) : (
-                      <Area
-                        type="monotone"
-                        dataKey="soldM3"
-                        name="Реализовано, м³"
-                        stroke={isDark ? '#E6C800' : '#B89D00'}
-                        strokeWidth={2.2}
-                        fill="url(#soldAreaGrad)"
-                        dot={dataset.points.length <= 20 ? { r: 2.5, fill: lemonFill } : false}
-                        activeDot={{ r: 4.5 }}
-                      />
-                    )}
-
-                    {showTrendLine && (
-                      <Line
-                        type="monotone"
-                        dataKey="soldTrendM3"
-                        name="Тренд"
+                  <div className="flex items-end justify-between gap-3">
+                    <div>
+                      <div className="text-xl font-bold font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] leading-tight">
+                        {formatSpacedInt(dataset.current.gasInM3)}{' '}
+                        <span className="text-xs font-normal text-[#5B6470] dark:text-[#A7B0BA]">
+                          м³
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA] mt-0.5">
+                        ср. {formatSpacedInt(avgDailyGasIn)} м³/сут
+                      </div>
+                    </div>
+                    <div className="w-24 shrink-0">
+                      <MiniSparkline
+                        values={sparkGasIn}
                         stroke={trendStroke}
-                        strokeWidth={2}
-                        dot={false}
-                        connectNulls
+                        fill={isDark ? 'rgba(96,165,250,0.14)' : 'rgba(29,78,216,0.1)'}
                       />
-                    )}
+                    </div>
+                  </div>
 
-                    {hasComparison && (
-                      <Line
-                        type="monotone"
-                        dataKey="compSoldM3"
-                        name="Пред. период"
-                        stroke={compareStroke}
-                        strokeWidth={1.75}
-                        strokeDasharray="5 4"
-                        dot={false}
-                        connectNulls
-                      />
+                  <div className="pt-1.5 border-t border-[#ECEFF2] dark:border-[#2A3038] flex flex-wrap items-center justify-between gap-1 text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                    <span>
+                      Счётчик: {latestUzgMeter !== null ? formatSpacedInt(latestUzgMeter) : '—'}
+                    </span>
+                    <span
+                      className={`font-semibold ${
+                        dataset.current.imbalanceSignal === 'green'
+                          ? 'text-[#2E8B3C] dark:text-[#46B958]'
+                          : 'text-[#DC2626] dark:text-[#F87171]'
+                      }`}
+                    >
+                      Δ {formatSignedNum(dataset.current.imbalanceM3, 0)} м³
+                    </span>
+                  </div>
+                </section>
+
+                {/* Col 2: Density Control */}
+                <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-2.5 flex flex-col justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                      Плотность газа
+                    </span>
+                    {onOpenDensity ? (
+                      <button
+                        type="button"
+                        onClick={onOpenDensity}
+                        className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#121417] dark:text-[#E6C800] hover:underline whitespace-nowrap"
+                      >
+                        Контроль
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    ) : (
+                      <span className={`text-[11px] font-semibold ${densityTone}`}>
+                        {densityStatusText}
+                      </span>
                     )}
-                  </ComposedChart>
-                </ResponsiveContainer>
+                  </div>
+
+                  <div className="flex items-baseline justify-between gap-2">
+                    <div>
+                      <div className="text-xl font-bold font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] leading-tight">
+                        {formatRuNum(densitySummary.state.currentDispenserDensity, 3)}{' '}
+                        <span className="text-xs font-normal text-[#5B6470] dark:text-[#A7B0BA]">
+                          кг/м³
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] mt-0.5">
+                        На колонках ·{' '}
+                        <span className={`font-semibold ${densityTone}`}>{densityStatusText}</span>
+                      </div>
+                    </div>
+
+                    <div className="text-right font-mono tabular-nums text-[11px] space-y-0.5">
+                      <div className="text-[#5B6470] dark:text-[#A7B0BA]">
+                        Факт:{' '}
+                        <strong className="text-[#121417] dark:text-[#F3F5F7]">
+                          {densitySummary.periodMetrics.realDensity !== null
+                            ? formatRuNum(densitySummary.periodMetrics.realDensity, 3)
+                            : '—'}
+                        </strong>
+                      </div>
+                      {densitySummary.periodMetrics.recommendedDensity !== null ? (
+                        <div className="text-[#5B6470] dark:text-[#A7B0BA]">
+                          Рек.:{' '}
+                          <strong className="text-[#2E8B3C] dark:text-[#46B958]">
+                            {formatRuNum(densitySummary.periodMetrics.recommendedDensity, 3)}
+                          </strong>
+                        </div>
+                      ) : densitySummary.latestMeasurement?.metrics.realDensity !== null &&
+                        densitySummary.latestMeasurement?.metrics.realDensity !== undefined ? (
+                        <div className="text-[#5B6470] dark:text-[#A7B0BA]">
+                          Замер:{' '}
+                          <strong className="text-[#121417] dark:text-[#F3F5F7]">
+                            {formatRuNum(densitySummary.latestMeasurement.metrics.realDensity, 3)}
+                          </strong>
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="pt-1.5 border-t border-[#ECEFF2] dark:border-[#2A3038] flex items-center justify-between text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                    <span>
+                      Коридор: {formatRuNum(densitySummary.settings.greenMinPct, 1)}…
+                      {formatRuNum(densitySummary.settings.greenMaxPct, 1)}%
+                    </span>
+                    <span>
+                      {densitySummary.latestMeasurement
+                        ? `Замер ${isoToRuDate(densitySummary.latestMeasurement.entry.endIsoDate).slice(0, 5)}`
+                        : `Замеров: ${densitySummary.measurementsCount}`}
+                    </span>
+                  </div>
+                </section>
               </div>
             </div>
 
-            {/* Right Sidebar Card: Payment Structure + Day vs Night Split */}
-            <div className="lg:col-span-4 bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 flex flex-col justify-between gap-4">
-              {/* Payment Structure */}
-              <div className="space-y-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                    Структура реализации
-                  </h3>
-                  <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
-                    Доли по видам оплаты за выбранный период
-                  </p>
+            {/* RIGHT 5 COLUMNS: Реализация газа (Full-Height Panel) */}
+            <section className="xl:col-span-5 bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 flex flex-col justify-between gap-3">
+              {/* Top: Title + Chart Toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                    Реализация газа
+                  </h2>
+                  <DeltaDisplay delta={dataset.deltas.soldM3} higherIsBetter={true} />
                 </div>
 
-                {/* Single Clean Proportional Stacked Bar */}
-                <div className="h-2.5 w-full rounded-sm overflow-hidden flex bg-[#ECEFF2] dark:bg-[#23282F]">
+                <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#ECEFF2] dark:bg-[#121417] rounded-md">
+                  {(
+                    [
+                      { id: 'bar', label: 'Столбцы' },
+                      { id: 'line', label: 'Линия' },
+                      { id: 'weekday', label: 'Дни нед.' },
+                    ] as { id: RealizationChartMode; label: string }[]
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setRealizationChartMode(m.id)}
+                      className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                        realizationChartMode === m.id
+                          ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
+                          : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Key Sales Numbers */}
+              <div className="grid grid-cols-2 gap-3 pb-2.5 border-b border-[#ECEFF2] dark:border-[#2A3038]">
+                <div>
+                  <div className="text-2xl font-bold font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] leading-tight">
+                    {formatSpacedInt(dataset.current.soldM3)}{' '}
+                    <span className="text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA]">
+                      м³
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA] mt-0.5">
+                    {formatSpacedInt(dataset.current.avgDailySoldM3)} м³/сут
+                    {dataset.highlights.peakDay && (
+                      <> · пик {formatSpacedInt(dataset.highlights.peakDay.soldM3)}</>
+                    )}
+                  </div>
+                </div>
+
+                <div className="text-right">
+                  <div className="flex items-baseline justify-end gap-1.5">
+                    <span className="text-2xl font-bold font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] leading-tight">
+                      {formatSpacedInt(dataset.current.vehicles)}
+                    </span>
+                    <span className="text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA]">
+                      авто
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA] mt-0.5 flex items-center justify-end gap-1.5">
+                    <span>чек {formatRuNum(dataset.current.avgFillM3, 1)} м³</span>
+                    <DeltaDisplay delta={dataset.deltas.vehicles} higherIsBetter={true} />
+                  </div>
+                </div>
+              </div>
+
+              {/* Compact Interactive Realization Chart */}
+              <div className="h-[196px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  {realizationChartMode === 'weekday' ? (
+                    <BarChart
+                      data={dataset.weekdays}
+                      margin={{ top: 6, right: 4, left: -16, bottom: 0 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke={chartGrid} vertical={false} />
+                      <XAxis
+                        dataKey="label"
+                        tick={{ fontSize: 11, fill: chartAxis }}
+                        axisLine={{ stroke: chartGrid }}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        tick={{ fontSize: 10, fill: chartAxis }}
+                        axisLine={false}
+                        tickLine={false}
+                        tickFormatter={(v) =>
+                          v >= 1000 ? `${(v / 1000).toFixed(0)}k` : `${v}`
+                        }
+                      />
+                      <Tooltip
+                        cursor={{
+                          fill: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(18,20,23,0.04)',
+                        }}
+                        content={({ active, payload }) => {
+                          if (!active || !payload?.length) return null;
+                          const row = payload[0].payload as (typeof dataset.weekdays)[number];
+                          return (
+                            <ChartTooltipCard
+                              title={`${row.label} (среднее за сутки)`}
+                              subtitle={`Дней в выборке: ${row.daysCount}`}
+                              rows={[
+                                {
+                                  label: 'Реализация',
+                                  value: `${formatSpacedInt(row.avgSoldM3)} м³`,
+                                  color: lemonFill,
+                                },
+                                {
+                                  label: 'Машин в сутки',
+                                  value: `${formatSpacedInt(row.avgVehicles)}`,
+                                },
+                                ...(row.compAvgSoldM3 !== null
+                                  ? [
+                                      {
+                                        label: 'Пред. период',
+                                        value: `${formatSpacedInt(row.compAvgSoldM3)} м³`,
+                                        color: compareStroke,
+                                        highlight: 'muted' as const,
+                                      },
+                                    ]
+                                  : []),
+                              ]}
+                            />
+                          );
+                        }}
+                      />
+                      {hasComparison && (
+                        <Bar
+                          dataKey="compAvgSoldM3"
+                          name="Пред. период"
+                          fill={isDark ? '#3A414B' : '#CBD5E1'}
+                          radius={[3, 3, 0, 0]}
+                          maxBarSize={18}
+                        />
+                      )}
+                      <Bar
+                        dataKey="avgSoldM3"
+                        name="Реализация"
+                        fill={lemonFill}
+                        radius={[3, 3, 0, 0]}
+                        maxBarSize={24}
+                      />
+                    </BarChart>
+                  ) : (
+                    <ComposedChart
+                      data={dataset.points}
+                      margin={{ top: 6, right: 4, left: -16, bottom: 0 }}
+                    >
+                      <defs>
+                        <linearGradient id="cockpitSoldGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor={lemonFill} stopOpacity={0.34} />
+                          <stop offset="95%" stopColor={lemonFill} stopOpacity={0.02} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke={chartGrid} vertical={false} />
+                      <XAxis
+                        dataKey="label"
+                        tick={{ fontSize: 10, fill: chartAxis }}
+                        axisLine={{ stroke: chartGrid }}
+                        tickLine={false}
+                        minTickGap={16}
+                      />
+                      <YAxis
+                        tick={{ fontSize: 10, fill: chartAxis }}
+                        axisLine={false}
+                        tickLine={false}
+                        tickFormatter={(v) =>
+                          v >= 1000 ? `${(v / 1000).toFixed(0)}k` : `${v}`
+                        }
+                      />
+                      <Tooltip
+                        cursor={{
+                          fill: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(18,20,23,0.04)',
+                        }}
+                        content={({ active, payload }) => {
+                          if (!active || !payload?.length) return null;
+                          const pt = payload[0].payload as AnalyticsPoint;
+                          return (
+                            <ChartTooltipCard
+                              title={pt.fullLabel}
+                              subtitle={pt.compLabel ? `Сравнение: ${pt.compLabel}` : null}
+                              rows={[
+                                {
+                                  label: 'Реализация',
+                                  value: `${formatSpacedInt(pt.soldM3)} м³`,
+                                  color: lemonFill,
+                                },
+                                {
+                                  label: 'Машины',
+                                  value: `${formatSpacedInt(pt.vehicles)} (чек ${formatRuNum(pt.avgFillM3, 1)})`,
+                                },
+                                {
+                                  label: 'Расбаланс',
+                                  value: `${formatRuNum(pt.imbalancePct, 1)}% (${formatSignedNum(pt.imbalanceM3, 0)} м³)`,
+                                  highlight: pt.imbalanceSignal === 'green' ? 'good' : 'bad',
+                                },
+                                ...(hasComparison && pt.compSoldM3 !== null
+                                  ? [
+                                      {
+                                        label: 'Пред. период',
+                                        value: `${formatSpacedInt(pt.compSoldM3)} м³`,
+                                        color: compareStroke,
+                                        highlight: 'muted' as const,
+                                      },
+                                    ]
+                                  : []),
+                              ]}
+                            />
+                          );
+                        }}
+                      />
+                      <ReferenceLine
+                        y={avgBucketSoldM3}
+                        stroke={chartAxis}
+                        strokeDasharray="3 3"
+                        strokeOpacity={0.5}
+                      />
+                      {realizationChartMode === 'bar' ? (
+                        <Bar
+                          dataKey="soldM3"
+                          name="Реализация"
+                          fill={lemonFill}
+                          radius={[3, 3, 0, 0]}
+                          maxBarSize={26}
+                        />
+                      ) : (
+                        <Area
+                          type="monotone"
+                          dataKey="soldM3"
+                          name="Реализация"
+                          stroke={lemonFill}
+                          strokeWidth={2}
+                          fill="url(#cockpitSoldGrad)"
+                          dot={false}
+                        />
+                      )}
+                      {dataset.points.length >= 4 && realizationChartMode === 'bar' && (
+                        <Line
+                          type="monotone"
+                          dataKey="soldTrendM3"
+                          name="Тренд"
+                          stroke={trendStroke}
+                          strokeWidth={1.75}
+                          dot={false}
+                          connectNulls
+                        />
+                      )}
+                      {hasComparison && (
+                        <Line
+                          type="monotone"
+                          dataKey="compSoldM3"
+                          name="Пред. период"
+                          stroke={compareStroke}
+                          strokeWidth={1.4}
+                          strokeDasharray="4 4"
+                          dot={false}
+                          connectNulls
+                        />
+                      )}
+                    </ComposedChart>
+                  )}
+                </ResponsiveContainer>
+              </div>
+
+              {/* Payment Mix Breakdown */}
+              <div className="pt-2.5 border-t border-[#ECEFF2] dark:border-[#2A3038] space-y-2">
+                <div className="h-2 w-full rounded-sm overflow-hidden flex bg-[#ECEFF2] dark:bg-[#23282F]">
                   {dataset.payments.map((p) =>
                     p.sharePct > 0.2 ? (
                       <div
@@ -1383,64 +1899,39 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                           width: `${p.sharePct}%`,
                           backgroundColor: isDark ? p.colorDark : p.colorLight,
                         }}
-                        title={`${p.label}: ${formatRuNum(p.sharePct, 1)}% (${formatSpacedInt(p.soldM3)} м³)`}
+                        title={`${p.label}: ${formatSpacedInt(p.soldM3)} м³ (${formatRuNum(p.sharePct, 1)}%)`}
                       />
                     ) : null
                   )}
                 </div>
 
-                <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-[11px]">
                   {dataset.payments.map((p) => (
-                    <div
-                      key={p.key}
-                      className="flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
+                    <div key={p.key} className="flex items-center justify-between gap-1.5">
+                      <span className="inline-flex items-center gap-1.5 min-w-0">
                         <span
-                          className="w-2.5 h-2.5 rounded-[2px] shrink-0"
+                          className="w-2 h-2 rounded-[2px] shrink-0"
                           style={{ backgroundColor: isDark ? p.colorDark : p.colorLight }}
                           aria-hidden="true"
                         />
-                        <span className="text-[#121417] dark:text-[#F3F5F7] truncate">
+                        <span className="text-[#5B6470] dark:text-[#A7B0BA] truncate">
                           {p.label}
                         </span>
-                      </div>
-                      <div className="flex items-center gap-2.5 font-mono tabular-nums shrink-0">
-                        <span className="text-[#121417] dark:text-[#F3F5F7] font-semibold">
-                          {formatSpacedInt(p.soldM3)} м³
+                      </span>
+                      <span className="font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7] shrink-0">
+                        {formatSpacedInt(p.soldM3)}{' '}
+                        <span className="font-normal text-[#5B6470] dark:text-[#A7B0BA]">
+                          ({Math.round(p.sharePct)}%)
                         </span>
-                        <span className="w-11 text-right text-[#5B6470] dark:text-[#A7B0BA]">
-                          {formatRuNum(p.sharePct, 1)}%
-                        </span>
-                        {hasComparison && p.deltaPct !== null && (
-                          <span
-                            className={`w-12 text-right text-[11px] ${
-                              p.deltaPct >= 0
-                                ? 'text-[#2E8B3C] dark:text-[#46B958]'
-                                : 'text-[#DC2626] dark:text-[#F87171]'
-                            }`}
-                          >
-                            {formatSignedPct(p.deltaPct, 0)}
-                          </span>
-                        )}
-                      </div>
+                      </span>
                     </div>
                   ))}
                 </div>
               </div>
 
-              {/* Divider + Day vs Night Split */}
-              <div className="pt-3 border-t border-[#E6EAEF] dark:border-[#2C333C] space-y-2.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                    Смены: День и Ночь
-                  </span>
-                  <span className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
-                    {formatRuNum(daySharePct, 0)}% / {formatRuNum(nightSharePct, 0)}%
-                  </span>
-                </div>
-
-                <div className="h-2 w-full rounded-sm overflow-hidden flex bg-[#ECEFF2] dark:bg-[#23282F]">
+              {/* Day / Night Split */}
+              <div className="pt-2 border-t border-[#ECEFF2] dark:border-[#2A3038] space-y-1.5">
+                <div className="h-1.5 w-full rounded-sm overflow-hidden flex bg-[#ECEFF2] dark:bg-[#23282F]">
                   <div
                     style={{ width: `${daySharePct}%`, backgroundColor: lemonFill }}
                     title={`День: ${formatSpacedInt(dataset.current.daySoldM3)} м³`}
@@ -1448,788 +1939,277 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                   <div
                     style={{
                       width: `${nightSharePct}%`,
-                      backgroundColor: isDark ? '#475569' : '#334155',
+                      backgroundColor: isDark ? '#525B68' : '#3A414B',
                     }}
                     title={`Ночь: ${formatSpacedInt(dataset.current.nightSoldM3)} м³`}
                   />
                 </div>
-
-                <div className="grid grid-cols-2 gap-3 text-xs pt-0.5">
-                  <div>
-                    <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
-                      День ({dataset.current.dayShiftsCount} см.)
-                    </div>
-                    <div className="font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                      {formatSpacedInt(dataset.current.daySoldM3)} м³
-                    </div>
-                    <div className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
-                      {formatSpacedInt(dataset.current.dayVehicles)} авто
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
-                      Ночь ({dataset.current.nightShiftsCount} см.)
-                    </div>
-                    <div className="font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                      {formatSpacedInt(dataset.current.nightSoldM3)} м³
-                    </div>
-                    <div className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
-                      {formatSpacedInt(dataset.current.nightVehicles)} авто
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Row 2: SEPARATED Dedicated Charts — URE (Left) and Gas Imbalance (Right) */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {/* Dedicated Chart A: URE (Specific Energy Consumption) */}
-            <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                    Удельный расход электроэнергии (УРЭ), кВт·ч/м³
-                  </h3>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[#5B6470] dark:text-[#A7B0BA] mt-0.5">
-                    <span>
-                      Среднее за период:{' '}
-                      <strong className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
-                        {formatRuNum(dataset.current.ureKwhPerM3, 3)}
-                      </strong>
-                    </span>
-                    <span>Ниже — экономичнее</span>
-                  </div>
-                </div>
-                {hasComparison && (
-                  <span className="inline-flex items-center gap-1 text-[11px] text-[#5B6470] dark:text-[#A7B0BA] shrink-0">
-                    <span
-                      className="w-3 h-0.5 inline-block border-t border-dashed"
-                      style={{ borderColor: compareStroke }}
-                    />
-                    Пред. период
+                <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                  <span>
+                    День{' '}
+                    <strong className="text-[#121417] dark:text-[#F3F5F7]">
+                      {Math.round(daySharePct)}%
+                    </strong>{' '}
+                    ({formatSpacedInt(dataset.current.daySoldM3)} м³)
                   </span>
-                )}
-              </div>
-
-              <div className="h-64 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <ComposedChart
-                    data={dataset.points}
-                    margin={{ top: 10, right: 12, left: -4, bottom: 0 }}
-                  >
-                    <defs>
-                      <linearGradient id="ureAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor={ureStroke} stopOpacity={isDark ? 0.25 : 0.2} />
-                        <stop offset="95%" stopColor={ureStroke} stopOpacity={0.02} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={chartGrid} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fontSize: 11, fill: chartAxis }}
-                      tickLine={false}
-                      axisLine={{ stroke: chartGrid }}
-                      minTickGap={16}
-                    />
-                    <YAxis
-                      domain={ureDomain}
-                      tick={{ fontSize: 11, fill: chartAxis }}
-                      tickLine={false}
-                      axisLine={false}
-                      tickFormatter={(v: number) => v.toFixed(3).replace('.', ',')}
-                      width={46}
-                    />
-                    <Tooltip
-                      content={({ active, payload }) => {
-                        if (!active || !payload || payload.length === 0) return null;
-                        const pt = payload[0].payload as AnalyticsPoint;
-                        const diffAvg = pt.ure - dataset.current.ureKwhPerM3;
-                        const compDiff =
-                          pt.compUre && pt.compUre > 0 ? pt.ure - pt.compUre : null;
-                        const rows: TooltipCardProps['rows'] = [
-                          {
-                            label: 'УРЭ',
-                            value: `${formatRuNum(pt.ure, 3)} кВт·ч/м³`,
-                            color: ureStroke,
-                          },
-                          {
-                            label: 'От ср. по периоду',
-                            value: formatSignedNum(diffAvg, 3),
-                            highlight: diffAvg <= 0 ? 'good' : 'bad',
-                          },
-                          {
-                            label: 'Электроэнергия',
-                            value: `${formatSpacedInt(pt.elecKwh)} кВт·ч`,
-                            highlight: 'muted',
-                          },
-                        ];
-                        if (hasComparison && pt.compUre !== null) {
-                          rows.push({
-                            label: pt.compLabel ? `Пред. (${pt.compLabel})` : 'Пред. период',
-                            value: `${formatRuNum(pt.compUre, 3)}${
-                              compDiff !== null ? ` (${formatSignedNum(compDiff, 3)})` : ''
-                            }`,
-                            color: compareStroke,
-                            highlight:
-                              compDiff === null ? 'muted' : compDiff <= 0 ? 'good' : 'bad',
-                          });
-                        }
-                        return <ChartTooltipCard title={pt.fullLabel} rows={rows} />;
-                      }}
-                    />
-
-                    {dataset.current.ureKwhPerM3 > 0 && (
-                      <ReferenceLine
-                        y={Number(dataset.current.ureKwhPerM3.toFixed(3))}
-                        stroke={isDark ? '#64748B' : '#94A3B8'}
-                        strokeDasharray="4 4"
-                        strokeWidth={1.25}
-                      />
-                    )}
-
-                    <Area
-                      type="monotone"
-                      dataKey="ure"
-                      name="УРЭ, кВт·ч/м³"
-                      stroke={ureStroke}
-                      strokeWidth={2.2}
-                      fill="url(#ureAreaGrad)"
-                      dot={dataset.points.length <= 22 ? { r: 2.5, fill: ureStroke } : false}
-                      activeDot={{ r: 4.5 }}
-                    />
-
-                    {showTrendLine && dataset.points.some((p) => p.ureTrend !== null) && (
-                      <Line
-                        type="monotone"
-                        dataKey="ureTrend"
-                        name="Тренд УРЭ"
-                        stroke={trendStroke}
-                        strokeWidth={1.75}
-                        dot={false}
-                        connectNulls
-                      />
-                    )}
-
-                    {hasComparison && (
-                      <Line
-                        type="monotone"
-                        dataKey="compUre"
-                        name="Пред. период"
-                        stroke={compareStroke}
-                        strokeWidth={1.6}
-                        strokeDasharray="5 4"
-                        dot={false}
-                        connectNulls
-                      />
-                    )}
-                  </ComposedChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-
-            {/* Dedicated Chart B: Gas Imbalance (% or m³) with Norm Coloring & Threshold */}
-            <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                    Расбаланс газа ({imbalanceUnit === 'pct' ? '%' : 'м³'})
-                  </h3>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[#5B6470] dark:text-[#A7B0BA] mt-0.5">
-                    <span className="inline-flex items-center gap-1">
-                      <span
-                        className="w-2 h-2 rounded-[2px] inline-block"
-                        style={{ backgroundColor: nominalColor }}
-                      />
-                      В норме (≤ {formatSpacedInt(imbalanceThresholdForChart)} м³)
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <span
-                        className="w-2 h-2 rounded-[2px] inline-block"
-                        style={{ backgroundColor: dangerColor }}
-                      />
-                      Превышение
-                    </span>
-                  </div>
-                </div>
-
-                <div className="inline-flex items-center p-0.5 bg-[#ECEFF2] dark:bg-[#121417] rounded-md shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setImbalanceUnit('pct')}
-                    className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
-                      imbalanceUnit === 'pct'
-                        ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA]'
-                    }`}
-                  >
-                    В %
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setImbalanceUnit('m3')}
-                    className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
-                      imbalanceUnit === 'm3'
-                        ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA]'
-                    }`}
-                  >
-                    В м³
-                  </button>
+                  <span>
+                    Ночь{' '}
+                    <strong className="text-[#121417] dark:text-[#F3F5F7]">
+                      {Math.round(nightSharePct)}%
+                    </strong>{' '}
+                    ({formatSpacedInt(dataset.current.nightSoldM3)} м³)
+                  </span>
                 </div>
               </div>
-
-              <div className="h-64 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <ComposedChart
-                    data={dataset.points}
-                    margin={{ top: 10, right: 12, left: -4, bottom: 0 }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={chartGrid} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fontSize: 11, fill: chartAxis }}
-                      tickLine={false}
-                      axisLine={{ stroke: chartGrid }}
-                      minTickGap={16}
-                    />
-                    <YAxis
-                      tick={{ fontSize: 11, fill: chartAxis }}
-                      tickLine={false}
-                      axisLine={false}
-                      tickFormatter={(v: number) =>
-                        imbalanceUnit === 'pct'
-                          ? `${v.toFixed(0)}%`
-                          : formatSpacedInt(v)
-                      }
-                      width={48}
-                    />
-                    <Tooltip
-                      content={({ active, payload }) => {
-                        if (!active || !payload || payload.length === 0) return null;
-                        const pt = payload[0].payload as AnalyticsPoint;
-                        const rows: TooltipCardProps['rows'] = [
-                          {
-                            label: 'Расбаланс, %',
-                            value: `${formatRuNum(pt.imbalancePct, 1)}%`,
-                            color: pt.imbalanceSignal === 'green' ? nominalColor : dangerColor,
-                            highlight: pt.imbalanceSignal === 'green' ? 'good' : 'bad',
-                          },
-                          {
-                            label: 'Расбаланс, м³',
-                            value: `${formatSignedNum(pt.imbalanceM3, 0)} м³`,
-                            highlight: pt.imbalanceSignal === 'green' ? 'good' : 'bad',
-                          },
-                          {
-                            label: 'Поступило УЗГ',
-                            value: `${formatSpacedInt(pt.gasInM3)} м³`,
-                            highlight: 'muted',
-                          },
-                          {
-                            label: 'Реализовано',
-                            value: `${formatSpacedInt(pt.soldM3)} м³`,
-                            highlight: 'muted',
-                          },
-                        ];
-                        if (hasComparison) {
-                          const compVal =
-                            imbalanceUnit === 'pct' ? pt.compImbalancePct : pt.compImbalanceM3;
-                          if (compVal !== null) {
-                            rows.push({
-                              label: pt.compLabel ? `Пред. (${pt.compLabel})` : 'Пред. период',
-                              value:
-                                imbalanceUnit === 'pct'
-                                  ? `${formatRuNum(compVal, 1)}%`
-                                  : `${formatSignedNum(compVal, 0)} м³`,
-                              color: compareStroke,
-                              highlight: 'muted',
-                            });
-                          }
-                        }
-                        return (
-                          <ChartTooltipCard
-                            title={pt.fullLabel}
-                            subtitle={
-                              pt.imbalanceSignal === 'green'
-                                ? 'Статус: В норме'
-                                : 'Статус: Превышение порога'
-                            }
-                            rows={rows}
-                          />
-                        );
-                      }}
-                    />
-
-                    <ReferenceLine y={0} stroke={chartAxis} strokeWidth={1} />
-                    {imbalanceUnit === 'm3' && (
-                      <ReferenceLine
-                        y={imbalanceThresholdForChart}
-                        stroke={dangerColor}
-                        strokeDasharray="4 4"
-                        strokeWidth={1.3}
-                      />
-                    )}
-
-                    <Bar
-                      dataKey={imbalanceUnit === 'pct' ? 'imbalancePct' : 'imbalanceM3'}
-                      name={imbalanceUnit === 'pct' ? 'Расбаланс, %' : 'Расбаланс, м³'}
-                      maxBarSize={32}
-                      radius={[2, 2, 2, 2]}
-                    >
-                      {dataset.points.map((pt) => (
-                        <Cell
-                          key={pt.key}
-                          fill={pt.imbalanceSignal === 'green' ? nominalColor : dangerColor}
-                        />
-                      ))}
-                    </Bar>
-
-                    {hasComparison && (
-                      <Line
-                        type="monotone"
-                        dataKey={
-                          imbalanceUnit === 'pct' ? 'compImbalancePct' : 'compImbalanceM3'
-                        }
-                        name="Пред. период"
-                        stroke={compareStroke}
-                        strokeWidth={1.75}
-                        strokeDasharray="5 4"
-                        dot={false}
-                        connectNulls
-                      />
-                    )}
-                  </ComposedChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
+            </section>
           </div>
 
-          {/* Row 3: Compressor Load Balance / Productivity + Weekday Seasonality / Traffic */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {/* Compressor Load & Productivity */}
-            <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                    {kuChartMode === 'hours'
-                      ? 'Баланс и наработка компрессоров СКУ 1–3, ч'
-                      : 'Производительность станции, м³/ч'}
-                  </h3>
-                  <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] mt-0.5">
-                    {kuChartMode === 'hours'
-                      ? `Всего за период: ${formatDurationHMS(dataset.current.kuTotalMin)}`
-                      : `Средняя за период: ${formatSpacedInt(dataset.current.productivityM3PerH)} м³/ч`}
-                  </p>
-                </div>
-
-                <div className="inline-flex items-center p-0.5 bg-[#ECEFF2] dark:bg-[#121417] rounded-md shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setKuChartMode('hours')}
-                    className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
-                      kuChartMode === 'hours'
-                        ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA]'
+          {/* COMPACT FOOTER TOGGLE BAR: Keeps Primary View Strictly 1-Screen, Expands Shift Table & Full Signals on Click */}
+          <div ref={detailsSectionRef} className="space-y-3">
+            <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-3 text-[#5B6470] dark:text-[#A7B0BA]">
+                <span>
+                  Смен в периоде:{' '}
+                  <strong className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
+                    {periodShifts.length}
+                  </strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  С отклонениями:{' '}
+                  <strong
+                    className={`font-mono tabular-nums ${
+                      issueShiftsCount > 0
+                        ? 'text-[#DC2626] dark:text-[#F87171]'
+                        : 'text-[#2E8B3C] dark:text-[#46B958]'
                     }`}
                   >
-                    СКУ (часы)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setKuChartMode('productivity')}
-                    className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
-                      kuChartMode === 'productivity'
-                        ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA]'
-                    }`}
-                  >
-                    м³/ч
-                  </button>
-                </div>
+                    {issueShiftsCount}
+                  </strong>
+                </span>
+                <span aria-hidden="true" className="hidden sm:inline">
+                  ·
+                </span>
+                <span className="hidden sm:inline">
+                  Сигналов диагностики:{' '}
+                  <strong className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
+                    {diagnostics.issues.length + diagnostics.improvements.length}
+                  </strong>
+                </span>
               </div>
 
-              {/* Compact 3-KU Load Balance Strip */}
-              {kuChartMode === 'hours' && (
-                <div className="space-y-1.5">
-                  <div className="h-2 w-full rounded-sm overflow-hidden flex bg-[#ECEFF2] dark:bg-[#23282F]">
-                    {kuShares.map((k) =>
-                      k.sharePct > 0 ? (
-                        <div
-                          key={k.name}
-                          style={{ width: `${k.sharePct}%`, backgroundColor: k.color }}
-                          title={`${k.name}: ${formatRuNum(k.hours, 1)} ч (${formatRuNum(k.sharePct, 1)}%)`}
-                        />
-                      ) : null
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
-                    {kuShares.map((k) => (
-                      <div key={k.name} className="inline-flex items-center gap-1.5">
-                        <span
-                          className="w-2 h-2 rounded-[2px] shrink-0"
-                          style={{ backgroundColor: k.color }}
-                        />
-                        <span className="text-[#5B6470] dark:text-[#A7B0BA] font-sans">
-                          {k.name}
-                        </span>
-                        <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                          {formatRuNum(k.hours, 1)} ч
-                        </span>
-                        <span className="text-[#5B6470] dark:text-[#A7B0BA]">
-                          ({formatRuNum(k.sharePct, 0)}%)
-                        </span>
+              <div className="flex items-center gap-3 shrink-0">
+                {onOpenJournal && (
+                  <button
+                    type="button"
+                    onClick={onOpenJournal}
+                    className="text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] whitespace-nowrap"
+                  >
+                    Открыть журнал
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDetailsOpen((v) => !v)}
+                  aria-expanded={detailsOpen}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#121417] dark:text-[#E6C800] hover:underline whitespace-nowrap"
+                >
+                  <span>{detailsOpen ? 'Скрыть смены и разбор' : 'Смены и подробный разбор'}</span>
+                  {detailsOpen ? (
+                    <ChevronUp className="w-4 h-4" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {detailsOpen && (
+              <div className="space-y-3">
+                {/* Full Diagnostic Signals (Attention vs Positive) */}
+                {(diagnostics.issues.length > 0 || diagnostics.improvements.length > 0) && (
+                  <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 grid grid-cols-1 md:grid-cols-2 gap-5">
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-semibold text-[#DC2626] dark:text-[#F87171]">
+                        Требует внимания
                       </div>
-                    ))}
+                      {diagnostics.issues.length === 0 ? (
+                        <div className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+                          Критических отклонений за выбранный период не обнаружено.
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {diagnostics.issues.map((item) => (
+                            <div key={item.id} className="flex items-start justify-between gap-2 text-xs">
+                              <div className="flex items-start gap-2 min-w-0">
+                                <AlertTriangle
+                                  className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                                    item.severity === 'issue'
+                                      ? 'text-[#DC2626] dark:text-[#F87171]'
+                                      : 'text-[#B8860B] dark:text-[#E6C800]'
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                                    {item.title}
+                                  </div>
+                                  <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
+                                    {item.detail}
+                                  </div>
+                                </div>
+                              </div>
+                              {item.targetShiftId && (
+                                <button
+                                  type="button"
+                                  onClick={() => openShiftDebrief(item.targetShiftId)}
+                                  className="text-[11px] font-semibold text-[#121417] dark:text-[#E6C800] hover:underline whitespace-nowrap shrink-0"
+                                >
+                                  Смена →
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-2 md:border-l md:border-[#ECEFF2] md:dark:border-[#2A3038] md:pl-5">
+                      <div className="text-[11px] font-semibold text-[#2E8B3C] dark:text-[#46B958]">
+                        Улучшения и стабильные показатели
+                      </div>
+                      <div className="space-y-1.5">
+                        {diagnostics.improvements.map((item) => (
+                          <div key={item.id} className="flex items-start gap-2 text-xs">
+                            <CheckCircle2
+                              className="w-3.5 h-3.5 text-[#2E8B3C] dark:text-[#46B958] shrink-0 mt-0.5"
+                              aria-hidden="true"
+                            />
+                            <div className="min-w-0">
+                              <div className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                                {item.title}
+                              </div>
+                              <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
+                                {item.detail}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </section>
+                )}
+
+                {/* Clickable Period Shifts Table */}
+                <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
+                  <div className="px-4 py-2.5 border-b border-[#ECEFF2] dark:border-[#2A3038] flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                      Смены за период (клик по строке — подробный разбор смены)
+                    </div>
+                    <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#ECEFF2] dark:bg-[#121417] rounded-md">
+                      <button
+                        type="button"
+                        onClick={() => setShiftsTableFilter('all')}
+                        className={`px-2.5 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                          shiftsTableFilter === 'all'
+                            ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
+                            : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                        }`}
+                      >
+                        Все ({periodShifts.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShiftsTableFilter('issues')}
+                        className={`px-2.5 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                          shiftsTableFilter === 'issues'
+                            ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
+                            : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                        }`}
+                      >
+                        С отклонениями ({issueShiftsCount})
+                      </button>
+                    </div>
                   </div>
-                </div>
-              )}
 
-              <div className="h-56 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  {kuChartMode === 'hours' ? (
-                    <BarChart
-                      data={dataset.points}
-                      margin={{ top: 8, right: 12, left: -10, bottom: 0 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={chartGrid} />
-                      <XAxis
-                        dataKey="label"
-                        tick={{ fontSize: 11, fill: chartAxis }}
-                        tickLine={false}
-                        axisLine={{ stroke: chartGrid }}
-                        minTickGap={16}
-                      />
-                      <YAxis
-                        tick={{ fontSize: 11, fill: chartAxis }}
-                        tickLine={false}
-                        axisLine={false}
-                      />
-                      <Tooltip
-                        content={({ active, payload }) => {
-                          if (!active || !payload || payload.length === 0) return null;
-                          const pt = payload[0].payload as AnalyticsPoint;
-                          return (
-                            <ChartTooltipCard
-                              title={pt.fullLabel}
-                              rows={[
-                                { label: 'СКУ-1', value: `${formatRuNum(pt.ku1H, 1)} ч`, color: ku1Color },
-                                { label: 'СКУ-2', value: `${formatRuNum(pt.ku2H, 1)} ч`, color: ku2Color },
-                                { label: 'СКУ-3', value: `${formatRuNum(pt.ku3H, 1)} ч`, color: ku3Color },
-                                {
-                                  label: 'Итого СКУ',
-                                  value: `${formatRuNum(pt.kuTotalH, 1)} ч`,
-                                },
-                              ]}
-                            />
-                          );
-                        }}
-                      />
-                      <Bar dataKey="ku1H" stackId="ku" name="СКУ-1, ч" fill={ku1Color} maxBarSize={34} />
-                      <Bar dataKey="ku2H" stackId="ku" name="СКУ-2, ч" fill={ku2Color} maxBarSize={34} />
-                      <Bar
-                        dataKey="ku3H"
-                        stackId="ku"
-                        name="СКУ-3, ч"
-                        fill={ku3Color}
-                        radius={[3, 3, 0, 0]}
-                        maxBarSize={34}
-                      />
-                    </BarChart>
+                  {visiblePeriodShifts.length === 0 ? (
+                    <div className="px-4 py-6 text-center text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+                      Смен с отклонениями за выбранный период нет.
+                    </div>
                   ) : (
-                    <ComposedChart
-                      data={dataset.points}
-                      margin={{ top: 8, right: 12, left: -6, bottom: 0 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={chartGrid} />
-                      <XAxis
-                        dataKey="label"
-                        tick={{ fontSize: 11, fill: chartAxis }}
-                        tickLine={false}
-                        axisLine={{ stroke: chartGrid }}
-                        minTickGap={16}
-                      />
-                      <YAxis
-                        domain={['auto', 'auto']}
-                        tick={{ fontSize: 11, fill: chartAxis }}
-                        tickLine={false}
-                        axisLine={false}
-                      />
-                      <Tooltip
-                        content={({ active, payload }) => {
-                          if (!active || !payload || payload.length === 0) return null;
-                          const pt = payload[0].payload as AnalyticsPoint;
-                          const rows: TooltipCardProps['rows'] = [
-                            {
-                              label: 'Производительность',
-                              value: `${formatSpacedInt(pt.productivityM3PerH)} м³/ч`,
-                              color: trendStroke,
-                            },
-                            {
-                              label: 'Наработка СКУ',
-                              value: `${formatRuNum(pt.kuTotalH, 1)} ч`,
-                              highlight: 'muted',
-                            },
-                          ];
-                          if (hasComparison && pt.compProductivityM3PerH !== null) {
-                            rows.push({
-                              label: pt.compLabel ? `Пред. (${pt.compLabel})` : 'Пред. период',
-                              value: `${formatSpacedInt(pt.compProductivityM3PerH)} м³/ч`,
-                              color: compareStroke,
-                              highlight: 'muted',
-                            });
-                          }
-                          return <ChartTooltipCard title={pt.fullLabel} rows={rows} />;
-                        }}
-                      />
-                      <ReferenceLine
-                        y={Math.round(dataset.current.productivityM3PerH)}
-                        stroke={isDark ? '#64748B' : '#94A3B8'}
-                        strokeDasharray="4 4"
-                      />
-                      <Line
-                        type="monotone"
-                        dataKey="productivityM3PerH"
-                        name="Производительность, м³/ч"
-                        stroke={trendStroke}
-                        strokeWidth={2.2}
-                        dot={dataset.points.length <= 22 ? { r: 2.5, fill: trendStroke } : false}
-                      />
-                      {hasComparison && (
-                        <Line
-                          type="monotone"
-                          dataKey="compProductivityM3PerH"
-                          name="Пред. период"
-                          stroke={compareStroke}
-                          strokeWidth={1.6}
-                          strokeDasharray="5 4"
-                          dot={false}
-                          connectNulls
-                        />
-                      )}
-                    </ComposedChart>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs">
+                        <thead>
+                          <tr className="border-b border-[#ECEFF2] dark:border-[#2A3038] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] bg-[#F8F9FA] dark:bg-[#16191D]">
+                            <th className="text-left font-medium px-3 py-2">Дата / Смена</th>
+                            <th className="text-left font-medium px-3 py-2">Машинист</th>
+                            <th className="text-right font-medium px-3 py-2">Реал., м³</th>
+                            <th className="text-right font-medium px-3 py-2">УЗГ, м³</th>
+                            <th className="text-right font-medium px-3 py-2">Расбаланс</th>
+                            <th className="text-right font-medium px-3 py-2">УРЭ</th>
+                            <th className="text-right font-medium px-3 py-2">КУ 1/2/3, ч</th>
+                            <th className="text-right font-medium px-3 py-2">Статус</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#ECEFF2] dark:divide-[#2A3038]">
+                          {visiblePeriodShifts.map((s) => {
+                            const hasIssue = s.imbalanceSignal === 'red' || s.warnings.length > 0;
+                            return (
+                              <tr
+                                key={s.id}
+                                onClick={() => openShiftDebrief(s.id)}
+                                className="cursor-pointer hover:bg-[#F8F9FA] dark:hover:bg-[#23282F] transition-colors"
+                              >
+                                <td className="px-3 py-2 font-mono tabular-nums font-medium text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap">
+                                  {s.dateRu} · {s.shiftLabel}
+                                </td>
+                                <td className="px-3 py-2 text-[#5B6470] dark:text-[#A7B0BA] truncate max-w-[140px]">
+                                  {s.entry.machinist.trim() || '—'}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                                  {formatSpacedInt(s.soldTotalM3)}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                                  {formatSpacedInt(s.gasInShiftM3)}
+                                </td>
+                                <td
+                                  className={`px-3 py-2 text-right font-mono tabular-nums font-semibold ${
+                                    s.imbalanceSignal === 'green'
+                                      ? 'text-[#2E8B3C] dark:text-[#46B958]'
+                                      : 'text-[#DC2626] dark:text-[#F87171]'
+                                  }`}
+                                >
+                                  {formatRuNum(s.imbalancePct * 100, 1)}% ({formatSignedNum(s.imbalanceM3, 0)})
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
+                                  {s.ureKwhPerM3 > 0 ? formatRuNum(s.ureKwhPerM3, 3) : '—'}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap">
+                                  {formatRuNum((s.ku1DeltaMin ?? 0) / 60, 1)} /{' '}
+                                  {formatRuNum((s.ku2DeltaMin ?? 0) / 60, 1)} /{' '}
+                                  {formatRuNum((s.ku3DeltaMin ?? 0) / 60, 1)}
+                                </td>
+                                <td className="px-3 py-2 text-right whitespace-nowrap">
+                                  <span
+                                    className={`text-[11px] font-semibold ${
+                                      hasIssue
+                                        ? 'text-[#DC2626] dark:text-[#F87171]'
+                                        : 'text-[#2E8B3C] dark:text-[#46B958]'
+                                    }`}
+                                  >
+                                    {hasIssue ? 'Отклонение' : 'Норма'}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
                   )}
-                </ResponsiveContainer>
+                </section>
               </div>
-            </div>
-
-            {/* Weekday Seasonality Profile / Vehicles Traffic */}
-            <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                    {activeSecondaryMode === 'weekday'
-                      ? 'Профиль спроса по дням недели, м³/сут'
-                      : 'Трафик автомобилей и средний чек'}
-                  </h3>
-                  <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] mt-0.5">
-                    {activeSecondaryMode === 'weekday'
-                      ? 'Средняя суточная реализация по дням недели (для планирования смен и ТО)'
-                      : `Всего: ${formatSpacedInt(dataset.current.vehicles)} авто · Средняя заправка: ${formatRuNum(dataset.current.avgFillM3, 1)} м³`}
-                  </p>
-                </div>
-
-                <div className="inline-flex items-center p-0.5 bg-[#ECEFF2] dark:bg-[#121417] rounded-md shrink-0">
-                  {showWeekdayDefault && (
-                    <button
-                      type="button"
-                      onClick={() => setSecondaryChartMode('weekday')}
-                      className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
-                        activeSecondaryMode === 'weekday'
-                          ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
-                          : 'text-[#5B6470] dark:text-[#A7B0BA]'
-                      }`}
-                    >
-                      Дни недели
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setSecondaryChartMode('traffic')}
-                    className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
-                      activeSecondaryMode === 'traffic'
-                        ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA]'
-                    }`}
-                  >
-                    Трафик авто
-                  </button>
-                </div>
-              </div>
-
-              <div className="h-[258px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  {activeSecondaryMode === 'weekday' ? (
-                    <BarChart
-                      data={dataset.weekdays}
-                      margin={{ top: 10, right: 12, left: -4, bottom: 0 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={chartGrid} />
-                      <XAxis
-                        dataKey="label"
-                        tick={{ fontSize: 11, fill: chartAxis }}
-                        tickLine={false}
-                        axisLine={{ stroke: chartGrid }}
-                      />
-                      <YAxis
-                        tick={{ fontSize: 11, fill: chartAxis }}
-                        tickLine={false}
-                        axisLine={false}
-                        tickFormatter={(v: number) =>
-                          v >= 1000 ? `${(v / 1000).toFixed(v % 1000 === 0 ? 0 : 1)}k` : `${v}`
-                        }
-                      />
-                      <Tooltip
-                        content={({ active, payload }) => {
-                          if (!active || !payload || payload.length === 0) return null;
-                          const wd = payload[0].payload as (typeof dataset.weekdays)[number];
-                          const compDiffPct =
-                            wd.compAvgSoldM3 && wd.compAvgSoldM3 > 0
-                              ? ((wd.avgSoldM3 - wd.compAvgSoldM3) / wd.compAvgSoldM3) * 100
-                              : null;
-                          const rows: TooltipCardProps['rows'] = [
-                            {
-                              label: 'Средняя реализация',
-                              value: `${formatSpacedInt(wd.avgSoldM3)} м³`,
-                              color: lemonFill,
-                            },
-                            {
-                              label: 'Средний трафик',
-                              value: `${formatSpacedInt(wd.avgVehicles)} авто`,
-                              highlight: 'muted',
-                            },
-                            {
-                              label: 'Средний УРЭ',
-                              value: `${formatRuNum(wd.avgUre, 3)} кВт·ч/м³`,
-                              highlight: 'muted',
-                            },
-                          ];
-                          if (hasComparison && wd.compAvgSoldM3 !== null) {
-                            rows.push({
-                              label: 'Пред. период (ср.)',
-                              value: `${formatSpacedInt(wd.compAvgSoldM3)} м³${
-                                compDiffPct !== null ? ` (${formatSignedPct(compDiffPct, 1)})` : ''
-                              }`,
-                              color: compareStroke,
-                              highlight:
-                                compDiffPct === null ? 'muted' : compDiffPct >= 0 ? 'good' : 'bad',
-                            });
-                          }
-                          return (
-                            <ChartTooltipCard
-                              title={`${wd.label} (${wd.daysCount} дн. в выборке)`}
-                              rows={rows}
-                            />
-                          );
-                        }}
-                      />
-                      {hasComparison && (
-                        <Bar
-                          dataKey="compAvgSoldM3"
-                          name="Пред. период, м³"
-                          fill={isDark ? '#475569' : '#CBD5E1'}
-                          radius={[3, 3, 0, 0]}
-                          maxBarSize={24}
-                        />
-                      )}
-                      <Bar
-                        dataKey="avgSoldM3"
-                        name="Текущий период, м³"
-                        fill={lemonFill}
-                        radius={[3, 3, 0, 0]}
-                        maxBarSize={32}
-                      />
-                    </BarChart>
-                  ) : (
-                    <ComposedChart
-                      data={dataset.points}
-                      margin={{ top: 10, right: 8, left: -8, bottom: 0 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={chartGrid} />
-                      <XAxis
-                        dataKey="label"
-                        tick={{ fontSize: 11, fill: chartAxis }}
-                        tickLine={false}
-                        axisLine={{ stroke: chartGrid }}
-                        minTickGap={16}
-                      />
-                      <YAxis
-                        yAxisId="left"
-                        tick={{ fontSize: 11, fill: chartAxis }}
-                        tickLine={false}
-                        axisLine={false}
-                      />
-                      <YAxis
-                        yAxisId="right"
-                        orientation="right"
-                        domain={['auto', 'auto']}
-                        tick={{ fontSize: 11, fill: chartAxis }}
-                        tickLine={false}
-                        axisLine={false}
-                        width={36}
-                        tickFormatter={(v: number) => `${v.toFixed(0)}`}
-                      />
-                      <Tooltip
-                        content={({ active, payload }) => {
-                          if (!active || !payload || payload.length === 0) return null;
-                          const pt = payload[0].payload as AnalyticsPoint;
-                          const rows: TooltipCardProps['rows'] = [
-                            {
-                              label: 'Заправлено авто',
-                              value: `${formatSpacedInt(pt.vehicles)}`,
-                              color: nominalColor,
-                            },
-                            {
-                              label: 'Средняя заправка',
-                              value: `${formatRuNum(pt.avgFillM3, 1)} м³/авто`,
-                              color: trendStroke,
-                            },
-                          ];
-                          if (hasComparison && pt.compVehicles !== null) {
-                            rows.push({
-                              label: pt.compLabel ? `Пред. (${pt.compLabel})` : 'Пред. период',
-                              value: `${formatSpacedInt(pt.compVehicles)} авто`,
-                              color: compareStroke,
-                              highlight: 'muted',
-                            });
-                          }
-                          return <ChartTooltipCard title={pt.fullLabel} rows={rows} />;
-                        }}
-                      />
-                      <Bar
-                        yAxisId="left"
-                        dataKey="vehicles"
-                        name="Авто"
-                        fill={nominalColor}
-                        radius={[3, 3, 0, 0]}
-                        maxBarSize={32}
-                      />
-                      <Line
-                        yAxisId="right"
-                        type="monotone"
-                        dataKey="avgFillM3"
-                        name="Ср. чек, м³/авто"
-                        stroke={trendStroke}
-                        strokeWidth={2}
-                        dot={false}
-                      />
-                      {hasComparison && (
-                        <Line
-                          yAxisId="left"
-                          type="monotone"
-                          dataKey="compVehicles"
-                          name="Пред. период (авто)"
-                          stroke={compareStroke}
-                          strokeWidth={1.6}
-                          strokeDasharray="5 4"
-                          dot={false}
-                          connectNulls
-                        />
-                      )}
-                    </ComposedChart>
-                  )}
-                </ResponsiveContainer>
-              </div>
-            </div>
+            )}
           </div>
         </>
       )}
