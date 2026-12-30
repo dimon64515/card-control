@@ -19,6 +19,7 @@ import {
   LogIn,
   LogOut,
   Menu,
+  MonitorPlay,
   Moon,
   Palmtree,
   PanelLeftClose,
@@ -79,6 +80,8 @@ import { FilesTimesheetView } from './components/FilesTimesheetView';
 import { RulesWhitelistView } from './components/RulesWhitelistView';
 import { InspectorDrawer } from './components/InspectorDrawer';
 import { AuthGateView } from './components/AuthGateView';
+import { LaunchSplashOverlay } from './components/LaunchSplashOverlay';
+import { ScreensaverOverlay } from './components/ScreensaverOverlay';
 import { UsersRolesView } from './components/UsersRolesView';
 import { ActivityLogView } from './components/ActivityLogView';
 import { ShiftDigestView } from './components/ShiftDigestView';
@@ -108,6 +111,12 @@ import {
   triggerServerCardsSync,
 } from './lib/cardsApi';
 import { HeaderPortalContext } from './lib/headerPortal';
+import {
+  SCREENSAVER_TIMEOUT_OPTIONS,
+  ScreensaverTimeoutMinutes,
+  loadScreensaverTimeoutMinutes,
+  saveScreensaverTimeoutMinutes,
+} from './lib/screensaverSettings';
 
 const PRELOADED_CSV_URL = '/assets/aistudio/ReportDocumentDiscard-20261222094403_f6de4f8f.csv';
 const PRELOADED_CSV_NAME = 'ReportDocumentDiscard-20261222094403.csv';
@@ -175,6 +184,14 @@ export default function App() {
   const [needsBootstrap, setNeedsBootstrap] = useState(false);
   const [currentUser, setCurrentUser] = useState<AuthUser>(DEFAULT_OPERATOR_USER);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [showLaunchSplash, setShowLaunchSplash] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return !(window.matchMedia && window.matchMedia('print').matches);
+  });
+  const [screensaverOpen, setScreensaverOpen] = useState(false);
+  const [screensaverTimeoutMin, setScreensaverTimeoutMin] = useState<ScreensaverTimeoutMinutes>(
+    () => loadScreensaverTimeoutMinutes()
+  );
 
   const [pwModalOpen, setPwModalOpen] = useState(false);
   const [pwCurrent, setPwCurrent] = useState('');
@@ -498,6 +515,84 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
   }, [currentUser.isDefaultOperator, currentUser.role, handleLogout]);
+
+  const handleUpdateScreensaverTimeout = useCallback((nextMinutes: ScreensaverTimeoutMinutes) => {
+    setScreensaverTimeoutMin(nextMinutes);
+    saveScreensaverTimeoutMinutes(nextMinutes);
+  }, []);
+
+  // Configurable auto-activation of the 3D АГНКС «Лимон» screensaver on user inactivity
+  useEffect(() => {
+    const handleBeforePrint = () => {
+      setScreensaverOpen(false);
+    };
+    window.addEventListener('beforeprint', handleBeforePrint);
+    return () => window.removeEventListener('beforeprint', handleBeforePrint);
+  }, []);
+
+  useEffect(() => {
+    if (screensaverTimeoutMin <= 0 || screensaverOpen || showLaunchSplash || loginModalOpen) {
+      return;
+    }
+
+    const timeoutMs = screensaverTimeoutMin * 60 * 1000;
+    let lastActivityAt = Date.now();
+    let timerId: number | null = null;
+    let triggered = false;
+
+    const triggerIfIdle = () => {
+      if (triggered || document.visibilityState !== 'visible') return;
+      if (Date.now() - lastActivityAt >= timeoutMs) {
+        triggered = true;
+        if (timerId !== null) {
+          window.clearTimeout(timerId);
+          timerId = null;
+        }
+        setScreensaverOpen(true);
+      }
+    };
+
+    const scheduleTimer = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+      const remaining = Math.max(0, timeoutMs - (Date.now() - lastActivityAt));
+      timerId = window.setTimeout(triggerIfIdle, remaining);
+    };
+
+    const onActivity = () => {
+      if (triggered) return;
+      lastActivityAt = Date.now();
+      scheduleTimer();
+    };
+
+    const activityEvents: (keyof WindowEventMap)[] = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'scroll',
+      'touchstart',
+      'pointerdown',
+      'click',
+      'wheel',
+    ];
+
+    scheduleTimer();
+    const checkId = window.setInterval(triggerIfIdle, 15_000);
+    for (const evt of activityEvents) {
+      window.addEventListener(evt, onActivity, { passive: true });
+    }
+
+    return () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+      window.clearInterval(checkId);
+      for (const evt of activityEvents) {
+        window.removeEventListener(evt, onActivity);
+      }
+    };
+  }, [screensaverTimeoutMin, screensaverOpen, showLaunchSplash, loginModalOpen]);
 
   const handleChangeOwnPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1801,55 +1896,105 @@ export default function App() {
         </div>
       </nav>
 
-      {/* Theme Switcher (Expanded segmented control or Compact icon button) */}
+      {/* Theme & Screensaver Controls */}
       <div
         className={`border-t border-[#D4DAE1] dark:border-[#3A414B] shrink-0 ${
-          isCompact ? 'px-2 py-2.5 flex justify-center' : 'px-3 py-2.5'
+          isCompact ? 'px-2 py-2.5 flex flex-col items-center gap-1.5' : 'px-3 py-2.5 space-y-2'
         }`}
       >
         {isCompact ? (
-          <button
-            type="button"
-            onClick={toggleTheme}
-            title={isDark ? 'Включить светлую тему' : 'Включить тёмную тему'}
-            aria-label={isDark ? 'Включить светлую тему' : 'Включить тёмную тему'}
-            className="w-9 h-9 inline-flex items-center justify-center rounded-md bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] text-[#121417] dark:text-[#E6C800] hover:bg-[#E6C800] hover:text-[#121417] hover:border-[#E6C800] transition-colors"
-          >
-            {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              title={isDark ? 'Включить светлую тему' : 'Включить тёмную тему'}
+              aria-label={isDark ? 'Включить светлую тему' : 'Включить тёмную тему'}
+              className="w-9 h-9 inline-flex items-center justify-center rounded-md bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] text-[#121417] dark:text-[#E6C800] hover:bg-[#E6C800] hover:text-[#121417] hover:border-[#E6C800] transition-colors"
+            >
+              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileNavOpen(false);
+                setScreensaverOpen(true);
+              }}
+              title={
+                screensaverTimeoutMin > 0
+                  ? `Запустить скринсейвер (авто: ${screensaverTimeoutMin} мин)`
+                  : 'Запустить скринсейвер'
+              }
+              aria-label="Запустить скринсейвер"
+              className="w-9 h-9 inline-flex items-center justify-center rounded-md bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] text-[#121417] dark:text-[#A7B0BA] hover:bg-[#E6C800] hover:text-[#121417] hover:border-[#E6C800] transition-colors"
+            >
+              <MonitorPlay className="w-4 h-4" />
+            </button>
+          </>
         ) : (
-          <div
-            role="group"
-            aria-label="Тема оформления"
-            className="grid grid-cols-2 gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg"
-          >
-            <button
-              type="button"
-              onClick={() => setTheme('light')}
-              aria-pressed={theme === 'light'}
-              className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                theme === 'light'
-                  ? 'bg-white text-[#121417] shadow-xs'
-                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-              }`}
+          <>
+            <div
+              role="group"
+              aria-label="Тема оформления"
+              className="grid grid-cols-2 gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg"
             >
-              <Sun className="w-3.5 h-3.5 shrink-0" />
-              Светлая
-            </button>
-            <button
-              type="button"
-              onClick={() => setTheme('dark')}
-              aria-pressed={theme === 'dark'}
-              className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                theme === 'dark'
-                  ? 'bg-[#23282F] text-[#E6C800] shadow-xs ring-1 ring-inset ring-[#3A414B]'
-                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-              }`}
-            >
-              <Moon className="w-3.5 h-3.5 shrink-0" />
-              Тёмная
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => setTheme('light')}
+                aria-pressed={theme === 'light'}
+                className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  theme === 'light'
+                    ? 'bg-white text-[#121417] shadow-xs'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                }`}
+              >
+                <Sun className="w-3.5 h-3.5 shrink-0" />
+                Светлая
+              </button>
+              <button
+                type="button"
+                onClick={() => setTheme('dark')}
+                aria-pressed={theme === 'dark'}
+                className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  theme === 'dark'
+                    ? 'bg-[#23282F] text-[#E6C800] shadow-xs ring-1 ring-inset ring-[#3A414B]'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                }`}
+              >
+                <Moon className="w-3.5 h-3.5 shrink-0" />
+                Тёмная
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileNavOpen(false);
+                  setScreensaverOpen(true);
+                }}
+                title="Включить 3D-скринсейвер станции"
+                className="flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold bg-[#F4F5F7] dark:bg-[#23282F] hover:bg-[#E6C800] hover:text-[#121417] text-[#121417] dark:text-[#F3F5F7] border border-[#D4DAE1] dark:border-[#3A414B] hover:border-[#E6C800] rounded-md transition-colors whitespace-nowrap"
+              >
+                <MonitorPlay className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Скринсейвер</span>
+              </button>
+              <select
+                aria-label="Таймер автозапуска скринсейвера"
+                title="Автозапуск скринсейвера при простое"
+                value={screensaverTimeoutMin}
+                onChange={(e) =>
+                  handleUpdateScreensaverTimeout(Number(e.target.value) as ScreensaverTimeoutMinutes)
+                }
+                className="px-2 py-1.5 text-[11px] font-medium bg-[#F4F5F7] dark:bg-[#121417] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7] outline-none focus:border-[#E6C800] shrink-0"
+              >
+                {SCREENSAVER_TIMEOUT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </>
         )}
       </div>
 
@@ -2560,10 +2705,11 @@ export default function App() {
         </div>
       )}
 
-      {/* Manager / Admin Sign-In Modal (Operator works by default without signing in) */}
+      {/* Full-Screen Branded Manager / Admin Sign-In Screen (Operator works by default without signing in) */}
       {loginModalOpen && (
         <AuthGateView
           needsBootstrap={needsBootstrap}
+          shelfConnected={Boolean(shelfStatus?.configured)}
           onClose={() => setLoginModalOpen(false)}
           onAuthenticated={(user) => {
             setCurrentUser(user);
@@ -2574,6 +2720,22 @@ export default function App() {
           }}
         />
       )}
+
+      {/* Configurable Full-Screen 2.5D + WebGL Screensaver */}
+      {screensaverOpen && !showLaunchSplash && !loginModalOpen && (
+        <ScreensaverOverlay
+          shelfConnected={Boolean(shelfStatus?.configured)}
+          userLabel={
+            currentUser.isDefaultOperator
+              ? 'Режим: Оператор'
+              : `${ROLE_LABELS_RU[currentUser.role]} · ${currentUser.displayName}`
+          }
+          onWake={() => setScreensaverOpen(false)}
+        />
+      )}
+
+      {/* Animated 3D Launch Splash Screen */}
+      {showLaunchSplash && <LaunchSplashOverlay onFinish={() => setShowLaunchSplash(false)} />}
     </div>
   );
 }
