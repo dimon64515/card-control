@@ -3,6 +3,7 @@ import {
   DensityIntervalMode,
   EquipmentBackupItem,
   EquipmentDensityControlState,
+  EquipmentDowntimeEntry,
   EquipmentJournalDocument,
   EquipmentSettings,
   EquipmentShiftEntry,
@@ -17,6 +18,7 @@ import {
   sortDensityMeasurements,
   sortDispenserHistory,
 } from './densityEngine';
+import { createInitialDowntimeRecords, sortDowntimeEntries } from './downtimeEngine';
 import { createEmptyEquipmentJournal, DEFAULT_EQUIPMENT_SETTINGS } from './seedData';
 import { authFetch } from '../../lib/authClient';
 
@@ -211,6 +213,12 @@ export function mergeWithEquipmentDefaults(
     },
     entries: Array.isArray(raw.entries) ? raw.entries : [],
     densityControl: normalizedDensityControl,
+    downtimes: Array.isArray(raw.downtimes)
+      ? sortDowntimeEntries(raw.downtimes)
+      : raw.downtimesSeeded
+        ? []
+        : createInitialDowntimeRecords(),
+    downtimesSeeded: true,
   };
 }
 
@@ -818,5 +826,128 @@ export async function updateDensitySettingsOnServer(
     };
   } catch {
     return { ok: false, error: 'Нет связи с сервером при сохранении настроек.' };
+  }
+}
+
+export type DowntimeInputPayload = {
+  startIsoDate: string;
+  startTime: string;
+  endIsoDate: string;
+  endTime: string;
+  manualDurationMin?: number | null;
+  reason: string;
+  actions: string;
+  machinist: string;
+  ku1Hours: string;
+  ku2Hours: string;
+  ku3Hours: string;
+  isCritical?: boolean;
+};
+
+export interface DowntimeMutationResult {
+  ok: boolean;
+  doc?: EquipmentJournalDocument;
+  entry?: EquipmentDowntimeEntry;
+  updatedAt?: string;
+  operatorWindow?: OperatorEditWindow;
+  error?: string;
+  forbidden?: boolean;
+}
+
+export async function createDowntimeOnServer(
+  payload: DowntimeInputPayload
+): Promise<DowntimeMutationResult> {
+  try {
+    const res = await authFetch('/api/equipment/downtimes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (res.ok && json?.data) {
+      const merged = mergeWithEquipmentDefaults(json.data);
+      saveEquipmentToLocalStorage(merged);
+      return {
+        ok: true,
+        doc: merged,
+        entry: json.entry as EquipmentDowntimeEntry | undefined,
+        updatedAt: typeof json.updatedAt === 'string' ? json.updatedAt : merged.updatedAt,
+        operatorWindow: json.operatorWindow as OperatorEditWindow | undefined,
+      };
+    }
+    return {
+      ok: false,
+      forbidden: res.status === 403 || res.status === 401,
+      error:
+        typeof json?.error === 'string'
+          ? json.error
+          : `Ошибка добавления простоя (HTTP ${res.status}).`,
+    };
+  } catch {
+    return { ok: false, error: 'Нет связи с сервером при сохранении записи о простое.' };
+  }
+}
+
+export async function updateDowntimeOnServer(
+  id: string,
+  payload: Partial<DowntimeInputPayload>
+): Promise<DowntimeMutationResult> {
+  try {
+    const res = await authFetch(`/api/equipment/downtimes/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (res.ok && json?.data) {
+      const merged = mergeWithEquipmentDefaults(json.data);
+      saveEquipmentToLocalStorage(merged);
+      return {
+        ok: true,
+        doc: merged,
+        entry: json.entry as EquipmentDowntimeEntry | undefined,
+        updatedAt: typeof json.updatedAt === 'string' ? json.updatedAt : merged.updatedAt,
+        operatorWindow: json.operatorWindow as OperatorEditWindow | undefined,
+      };
+    }
+    return {
+      ok: false,
+      forbidden: res.status === 403 || res.status === 401,
+      error:
+        typeof json?.error === 'string'
+          ? json.error
+          : `Ошибка обновления простоя (HTTP ${res.status}).`,
+    };
+  } catch {
+    return { ok: false, error: 'Нет связи с сервером при обновлении записи о простое.' };
+  }
+}
+
+export async function deleteDowntimeOnServer(id: string): Promise<DowntimeMutationResult> {
+  try {
+    const res = await authFetch(`/api/equipment/downtimes/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    const json = await res.json().catch(() => ({}));
+    if (res.ok && json?.data) {
+      const merged = mergeWithEquipmentDefaults(json.data);
+      saveEquipmentToLocalStorage(merged);
+      return {
+        ok: true,
+        doc: merged,
+        updatedAt: typeof json.updatedAt === 'string' ? json.updatedAt : merged.updatedAt,
+        operatorWindow: json.operatorWindow as OperatorEditWindow | undefined,
+      };
+    }
+    return {
+      ok: false,
+      forbidden: res.status === 403 || res.status === 401,
+      error:
+        typeof json?.error === 'string'
+          ? json.error
+          : `Ошибка удаления простоя (HTTP ${res.status}).`,
+    };
+  } catch {
+    return { ok: false, error: 'Нет связи с сервером при удалении записи о простое.' };
   }
 }

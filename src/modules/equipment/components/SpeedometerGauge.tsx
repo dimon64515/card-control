@@ -105,8 +105,8 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
           : 'text-[#5B6470] dark:text-[#A7B0BA]';
 
   const needleColor = isDark ? '#F3F5F7' : '#121417';
-  const trackBg = isDark ? '#2A3038' : '#ECEFF2';
-  const tickColor = isDark ? '#525B68' : '#BFC7D1';
+  const trackBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.07)';
+  const tickColor = isDark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(15, 23, 42, 0.22)';
   const labelColor = isDark ? '#9BA5B1' : '#5B6470';
 
   // Subtle tick marks at 0%, 25%, 50%, 75%, 100%
@@ -131,7 +131,7 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
             fill="none"
             stroke={trackBg}
             strokeWidth={strokeWidth}
-            strokeLinecap="butt"
+            strokeLinecap="round"
           />
 
           {/* Semantic zone segments */}
@@ -142,8 +142,8 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
             const startA = valueToAngle(zFrom);
             const endA = valueToAngle(zTo);
             // Tiny visual gap between adjacent zones for crisp instrument look
-            const gapStart = idx === 0 ? startA : Math.min(endA, startA + 0.9);
-            const gapEnd = idx === zones.length - 1 ? endA : Math.max(gapStart, endA - 0.9);
+            const gapStart = idx === 0 ? startA : Math.min(endA, startA + 1.1);
+            const gapEnd = idx === zones.length - 1 ? endA : Math.max(gapStart, endA - 1.1);
             if (gapEnd <= gapStart) return null;
             return (
               <path
@@ -191,6 +191,9 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
                 transformOrigin: `${cx}px ${cy}px`,
                 transform: `rotate(${needleRotDeg.toFixed(1)}deg)`,
                 transition: 'transform 320ms cubic-bezier(0.16, 1, 0.3, 1)',
+                filter: isDark
+                  ? 'drop-shadow(0 2px 4px rgba(0,0,0,0.5))'
+                  : 'drop-shadow(0 2px 3px rgba(15,23,42,0.18))',
               }}
             >
               <polygon
@@ -198,7 +201,7 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
                 fill={needleColor}
               />
               <circle cx={cx} cy={cy} r="5.5" fill={needleColor} />
-              <circle cx={cx} cy={cy} r="2.2" fill={isDark ? '#1B1F24' : '#FFFFFF'} />
+              <circle cx={cx} cy={cy} r="2.2" fill={isDark ? '#1A1F29' : '#FFFFFF'} />
             </g>
           )}
 

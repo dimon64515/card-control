@@ -35,11 +35,19 @@ import {
   extractShelfReportPeriodLine,
   parseShelfRealizationCsvText,
 } from '../src/modules/equipment/shelfRealization.ts';
+import {
+  computeDowntimeDurationMin,
+  createInitialDowntimeRecords,
+  formatDowntimeDurationHMS,
+  normalizeTimeHHMM,
+  sortDowntimeEntries,
+} from '../src/modules/equipment/downtimeEngine.ts';
 import type {
   DensityControlSettings,
   DensityMeasurementEntry,
   DispenserDensityChange,
   EquipmentDensityControlState,
+  EquipmentDowntimeEntry,
   EquipmentJournalDocument,
   ShelfRealizationConfig,
 } from '../src/modules/equipment/types.ts';
@@ -984,6 +992,81 @@ function isDensityDateAllowedForOperator(isoDate: string, win: OperatorEditWindo
   return isShiftEditableByOperator(isoDate, 'day', win);
 }
 
+function sanitizeDowntimeItemServer(raw: unknown): EquipmentDowntimeEntry | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const startIsoRaw = typeof obj.startIsoDate === 'string' ? obj.startIsoDate.trim() : '';
+  const endIsoRaw = typeof obj.endIsoDate === 'string' ? obj.endIsoDate.trim() : '';
+  const startIsoDate = ISO_DATE_RE.test(startIsoRaw) ? startIsoRaw : '';
+  const endIsoDate = ISO_DATE_RE.test(endIsoRaw) ? endIsoRaw : '';
+  const startTime = startIsoDate ? normalizeTimeHHMM(String(obj.startTime ?? '')) || '00:00' : '';
+  const endTime = endIsoDate ? normalizeTimeHHMM(String(obj.endTime ?? '')) || '00:00' : '';
+  const reason = typeof obj.reason === 'string' ? obj.reason.trim().slice(0, 500) : '';
+  const actions = typeof obj.actions === 'string' ? obj.actions.trim().slice(0, 500) : '';
+  const machinist = typeof obj.machinist === 'string' ? obj.machinist.trim().slice(0, 160) : '';
+  const ku1Hours = typeof obj.ku1Hours === 'string' ? obj.ku1Hours.trim().slice(0, 40) : '';
+  const ku2Hours = typeof obj.ku2Hours === 'string' ? obj.ku2Hours.trim().slice(0, 40) : '';
+  const ku3Hours = typeof obj.ku3Hours === 'string' ? obj.ku3Hours.trim().slice(0, 40) : '';
+  if (!reason && !actions && !startIsoDate && !endIsoDate) return null;
+
+  const manualRaw =
+    obj.manualDurationMin !== null && obj.manualDurationMin !== undefined && obj.manualDurationMin !== ''
+      ? Number(obj.manualDurationMin)
+      : null;
+  const manualDurationMin =
+    manualRaw !== null && Number.isFinite(manualRaw) && manualRaw >= 0 && manualRaw <= 525_600
+      ? Math.round(manualRaw)
+      : null;
+
+  return {
+    id:
+      typeof obj.id === 'string' && obj.id.trim()
+        ? obj.id.trim().slice(0, 64)
+        : `dt_${crypto.randomUUID().slice(0, 10)}`,
+    startIsoDate,
+    startTime,
+    endIsoDate,
+    endTime,
+    ...(manualDurationMin !== null ? { manualDurationMin } : {}),
+    reason,
+    actions,
+    machinist,
+    ku1Hours,
+    ku2Hours,
+    ku3Hours,
+    ...(obj.isCritical ? { isCritical: true } : {}),
+    ...(typeof obj.createdBy === 'string' && obj.createdBy.trim()
+      ? { createdBy: obj.createdBy.trim().slice(0, 80) }
+      : {}),
+    ...(typeof obj.createdAt === 'string' ? { createdAt: obj.createdAt } : {}),
+    ...(typeof obj.updatedAt === 'string' ? { updatedAt: obj.updatedAt } : {}),
+  };
+}
+
+function normalizeDowntimesServer(
+  rawDoc: Record<string, unknown> | null | undefined
+): { downtimes: EquipmentDowntimeEntry[]; downtimesSeeded: boolean; didSeed: boolean } {
+  const alreadySeeded = Boolean(rawDoc?.downtimesSeeded);
+  if (Array.isArray(rawDoc?.downtimes)) {
+    const cleaned = (rawDoc.downtimes as unknown[])
+      .map(sanitizeDowntimeItemServer)
+      .filter((x): x is EquipmentDowntimeEntry => x !== null);
+    return {
+      downtimes: sortDowntimeEntries(cleaned),
+      downtimesSeeded: true,
+      didSeed: !alreadySeeded,
+    };
+  }
+  if (alreadySeeded) {
+    return { downtimes: [], downtimesSeeded: true, didSeed: false };
+  }
+  return {
+    downtimes: createInitialDowntimeRecords(),
+    downtimesSeeded: true,
+    didSeed: true,
+  };
+}
+
 export function createEquipmentRouter(
   rootDir: string,
   authStore: AuthStore,
@@ -1015,6 +1098,8 @@ export function createEquipmentRouter(
       },
       entries: [],
       densityControl: createDefaultDensityControlState(),
+      downtimes: createInitialDowntimeRecords(),
+      downtimesSeeded: true,
     };
   };
 
@@ -1081,13 +1166,22 @@ export function createEquipmentRouter(
           };
           mutated = true;
         }
-        if (mutated) {
-          const serialized = JSON.stringify(parsed);
-          if (Buffer.byteLength(serialized, 'utf-8') <= MAX_JOURNAL_JSON_BYTES) {
-            const tmpPath = `${journalFilePath}.tmp`;
-            fs.writeFileSync(tmpPath, serialized, 'utf-8');
-            fs.renameSync(tmpPath, journalFilePath);
-          }
+      }
+      const normDowntimes = normalizeDowntimesServer(parsed);
+      if (normDowntimes.didSeed || !Array.isArray(parsed.downtimes)) {
+        parsed = {
+          ...parsed,
+          downtimes: normDowntimes.downtimes,
+          downtimesSeeded: true,
+        };
+        mutated = true;
+      }
+      if (mutated) {
+        const serialized = JSON.stringify(parsed);
+        if (Buffer.byteLength(serialized, 'utf-8') <= MAX_JOURNAL_JSON_BYTES) {
+          const tmpPath = `${journalFilePath}.tmp`;
+          fs.writeFileSync(tmpPath, serialized, 'utf-8');
+          fs.renameSync(tmpPath, journalFilePath);
         }
       }
       const safeData = prepareJournalDocForActor(parsed, actor.role);
@@ -1441,7 +1535,7 @@ export function createEquipmentRouter(
         }
       }
 
-      // Preserve server-owned densityControl when operator saves journal or when legacy client payload omits it
+      // Preserve server-owned densityControl & downtimes when operator saves journal or legacy payload omits them
       const existingDensity = normalizeDensityControlServer(existingDoc?.densityControl);
       const nextDensity =
         actor.role === 'operator'
@@ -1450,9 +1544,19 @@ export function createEquipmentRouter(
             ? normalizeDensityControlServer(req.body.densityControl)
             : existingDensity;
 
+      const existingDowntimes = normalizeDowntimesServer(existingDoc);
+      const nextDowntimes =
+        actor.role === 'operator'
+          ? existingDowntimes.downtimes
+          : Array.isArray(req.body.downtimes)
+            ? normalizeDowntimesServer(req.body).downtimes
+            : existingDowntimes.downtimes;
+
       const payload = {
         ...req.body,
         densityControl: nextDensity,
+        downtimes: nextDowntimes,
+        downtimesSeeded: true,
         updatedAt: new Date().toISOString(),
       };
       const serialized = JSON.stringify(payload);
@@ -2861,6 +2965,358 @@ export function createEquipmentRouter(
       } catch (err) {
         res.status(500).json({
           error: err instanceof Error ? err.message : 'Не удалось сохранить параметры контроля плотности.',
+        });
+      }
+    }
+  );
+
+  // ============================================================================
+  // Equipment Downtimes («Простои») atomic CRUD routes
+  // ============================================================================
+
+  // Add a new downtime record (Operator, Manager, Admin)
+  router.post('/downtimes', (req: Request, res: Response) => {
+    if (!isSameOriginOrFetchHeader(req)) {
+      res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+      return;
+    }
+
+    const actor = (req as AuthenticatedRequest).authUser!;
+    const win = getOperatorEditWindow();
+    const body = req.body || {};
+
+    const startIsoDate =
+      typeof body.startIsoDate === 'string' && ISO_DATE_RE.test(body.startIsoDate.trim())
+        ? body.startIsoDate.trim()
+        : '';
+    const endIsoDate =
+      typeof body.endIsoDate === 'string' && ISO_DATE_RE.test(body.endIsoDate.trim())
+        ? body.endIsoDate.trim()
+        : '';
+    const startTime = startIsoDate ? normalizeTimeHHMM(String(body.startTime ?? '')) || '00:00' : '';
+    const endTime = endIsoDate ? normalizeTimeHHMM(String(body.endTime ?? '')) || '00:00' : '';
+    const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 500) : '';
+    const actions = typeof body.actions === 'string' ? body.actions.trim().slice(0, 500) : '';
+    const machinist = typeof body.machinist === 'string' ? body.machinist.trim().slice(0, 160) : '';
+    const ku1Hours = typeof body.ku1Hours === 'string' ? body.ku1Hours.trim().slice(0, 40) : '';
+    const ku2Hours = typeof body.ku2Hours === 'string' ? body.ku2Hours.trim().slice(0, 40) : '';
+    const ku3Hours = typeof body.ku3Hours === 'string' ? body.ku3Hours.trim().slice(0, 40) : '';
+
+    if (!startIsoDate && !endIsoDate) {
+      res.status(400).json({ error: 'Укажите хотя бы дату начала или дату окончания простоя.' });
+      return;
+    }
+    if (!reason) {
+      res.status(400).json({ error: 'Укажите причину простоя.' });
+      return;
+    }
+
+    const refIso = startIsoDate || endIsoDate;
+    if (actor.role === 'operator' && !isDensityDateAllowedForOperator(refIso, win)) {
+      res.status(403).json({
+        error: `Оператор может добавлять простои только в пределах окна редактирования (${formatOperatorWindowRu(win)}).`,
+      });
+      return;
+    }
+
+    const manualRaw =
+      body.manualDurationMin !== null &&
+      body.manualDurationMin !== undefined &&
+      body.manualDurationMin !== ''
+        ? Number(body.manualDurationMin)
+        : null;
+    const manualDurationMin =
+      manualRaw !== null && Number.isFinite(manualRaw) && manualRaw >= 0 && manualRaw <= 525_600
+        ? Math.round(manualRaw)
+        : null;
+
+    if (startIsoDate && endIsoDate) {
+      const startKey = `${startIsoDate}T${startTime}`;
+      const endKey = `${endIsoDate}T${endTime}`;
+      if (endKey < startKey) {
+        res.status(400).json({ error: 'Дата и время окончания простоя не могут быть раньше начала.' });
+        return;
+      }
+    }
+
+    try {
+      const diskDoc = loadOrInitDiskJournal();
+      const { downtimes } = normalizeDowntimesServer(diskDoc);
+      const nowIso = new Date().toISOString();
+
+      const newEntry: EquipmentDowntimeEntry = {
+        id: `dt_${crypto.randomUUID().slice(0, 10)}`,
+        startIsoDate,
+        startTime,
+        endIsoDate,
+        endTime,
+        ...(manualDurationMin !== null && (!startIsoDate || !endIsoDate) ? { manualDurationMin } : {}),
+        reason,
+        actions,
+        machinist,
+        ku1Hours,
+        ku2Hours,
+        ku3Hours,
+        ...(body.isCritical ? { isCritical: true } : {}),
+        createdBy: actor.displayName || actor.username,
+        createdAt: nowIso,
+      };
+
+      const nextDowntimes = sortDowntimeEntries([...downtimes, newEntry]);
+      const payload: Record<string, unknown> = {
+        ...diskDoc,
+        downtimes: nextDowntimes,
+        downtimesSeeded: true,
+        updatedAt: nowIso,
+      };
+
+      writeDiskJournalAtomically(payload);
+
+      const durStr = formatDowntimeDurationHMS(computeDowntimeDurationMin(newEntry));
+      activityLog.append({
+        userId: actor.id,
+        username: actor.username,
+        displayName: actor.displayName,
+        role: actor.role,
+        module: 'equipment',
+        action: 'downtime_add',
+        summary: `Добавлен простой ${isoToRu(refIso)} (${durStr}): ${reason}`,
+        details: actions ? `Мероприятия: ${actions}` : undefined,
+        ip: getClientIp(req),
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json({
+        ok: true,
+        updatedAt: nowIso,
+        entry: newEntry,
+        data: prepareJournalDocForActor(payload, actor.role),
+        serverTodayIso: win.todayIso,
+        operatorWindow: win,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Не удалось сохранить запись о простое.',
+      });
+    }
+  });
+
+  // Update an existing downtime record (Manager/Admin: any; Operator: within edit window)
+  router.patch('/downtimes/:id', (req: Request, res: Response) => {
+    if (!isSameOriginOrFetchHeader(req)) {
+      res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+      return;
+    }
+
+    const actor = (req as AuthenticatedRequest).authUser!;
+    const win = getOperatorEditWindow();
+    const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!id) {
+      res.status(400).json({ error: 'Не указан идентификатор записи простоя.' });
+      return;
+    }
+
+    try {
+      const diskDoc = loadOrInitDiskJournal();
+      const { downtimes } = normalizeDowntimesServer(diskDoc);
+      const idx = downtimes.findIndex((d) => d.id === id);
+      if (idx < 0) {
+        res.status(404).json({ error: 'Запись о простое не найдена.' });
+        return;
+      }
+
+      const existing = downtimes[idx];
+      const existingRefIso = existing.startIsoDate || existing.endIsoDate;
+      if (actor.role === 'operator' && !isDensityDateAllowedForOperator(existingRefIso, win)) {
+        res.status(403).json({
+          error: `Оператор может редактировать только простои за ${formatOperatorWindowRu(win)}.`,
+        });
+        return;
+      }
+
+      const body = req.body || {};
+      const startIsoDate =
+        body.startIsoDate !== undefined
+          ? typeof body.startIsoDate === 'string' && ISO_DATE_RE.test(body.startIsoDate.trim())
+            ? body.startIsoDate.trim()
+            : ''
+          : existing.startIsoDate;
+      const endIsoDate =
+        body.endIsoDate !== undefined
+          ? typeof body.endIsoDate === 'string' && ISO_DATE_RE.test(body.endIsoDate.trim())
+            ? body.endIsoDate.trim()
+            : ''
+          : existing.endIsoDate;
+      const startTime = startIsoDate
+        ? normalizeTimeHHMM(
+            body.startTime !== undefined ? String(body.startTime) : existing.startTime
+          ) || '00:00'
+        : '';
+      const endTime = endIsoDate
+        ? normalizeTimeHHMM(body.endTime !== undefined ? String(body.endTime) : existing.endTime) ||
+          '00:00'
+        : '';
+
+      const reason =
+        body.reason !== undefined ? String(body.reason).trim().slice(0, 500) : existing.reason;
+      const actions =
+        body.actions !== undefined ? String(body.actions).trim().slice(0, 500) : existing.actions;
+      const machinist =
+        body.machinist !== undefined
+          ? String(body.machinist).trim().slice(0, 160)
+          : existing.machinist;
+      const ku1Hours =
+        body.ku1Hours !== undefined ? String(body.ku1Hours).trim().slice(0, 40) : existing.ku1Hours;
+      const ku2Hours =
+        body.ku2Hours !== undefined ? String(body.ku2Hours).trim().slice(0, 40) : existing.ku2Hours;
+      const ku3Hours =
+        body.ku3Hours !== undefined ? String(body.ku3Hours).trim().slice(0, 40) : existing.ku3Hours;
+
+      if (!startIsoDate && !endIsoDate) {
+        res.status(400).json({ error: 'Укажите хотя бы дату начала или дату окончания простоя.' });
+        return;
+      }
+      if (!reason) {
+        res.status(400).json({ error: 'Укажите причину простоя.' });
+        return;
+      }
+      if (startIsoDate && endIsoDate && `${endIsoDate}T${endTime}` < `${startIsoDate}T${startTime}`) {
+        res.status(400).json({ error: 'Дата и время окончания простоя не могут быть раньше начала.' });
+        return;
+      }
+
+      const manualRaw =
+        body.manualDurationMin === undefined
+          ? existing.manualDurationMin ?? null
+          : body.manualDurationMin === null || body.manualDurationMin === ''
+            ? null
+            : Number(body.manualDurationMin);
+      const manualDurationMin =
+        manualRaw !== null && Number.isFinite(manualRaw) && manualRaw >= 0 && manualRaw <= 525_600
+          ? Math.round(manualRaw)
+          : null;
+
+      const isCritical =
+        body.isCritical !== undefined ? Boolean(body.isCritical) : Boolean(existing.isCritical);
+
+      const nowIso = new Date().toISOString();
+      const updated: EquipmentDowntimeEntry = {
+        ...existing,
+        startIsoDate,
+        startTime,
+        endIsoDate,
+        endTime,
+        manualDurationMin:
+          manualDurationMin !== null && (!startIsoDate || !endIsoDate)
+            ? manualDurationMin
+            : undefined,
+        reason,
+        actions,
+        machinist,
+        ku1Hours,
+        ku2Hours,
+        ku3Hours,
+        isCritical: isCritical || undefined,
+        updatedAt: nowIso,
+      };
+
+      const nextDowntimes = [...downtimes];
+      nextDowntimes[idx] = updated;
+      const sorted = sortDowntimeEntries(nextDowntimes);
+
+      const payload: Record<string, unknown> = {
+        ...diskDoc,
+        downtimes: sorted,
+        downtimesSeeded: true,
+        updatedAt: nowIso,
+      };
+
+      writeDiskJournalAtomically(payload);
+
+      const refIso = updated.startIsoDate || updated.endIsoDate;
+      const durStr = formatDowntimeDurationHMS(computeDowntimeDurationMin(updated));
+      activityLog.append({
+        userId: actor.id,
+        username: actor.username,
+        displayName: actor.displayName,
+        role: actor.role,
+        module: 'equipment',
+        action: 'downtime_edit',
+        summary: `Обновлён простой ${isoToRu(refIso)} (${durStr}): ${updated.reason}`,
+        ip: getClientIp(req),
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json({
+        ok: true,
+        updatedAt: nowIso,
+        entry: updated,
+        data: prepareJournalDocForActor(payload, actor.role),
+        serverTodayIso: win.todayIso,
+        operatorWindow: win,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Не удалось обновить запись о простое.',
+      });
+    }
+  });
+
+  // Delete a downtime record (Manager / Admin ONLY)
+  router.delete(
+    '/downtimes/:id',
+    requireRole('admin', 'manager'),
+    (req: Request, res: Response) => {
+      if (!isSameOriginOrFetchHeader(req)) {
+        res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+        return;
+      }
+
+      const actor = (req as AuthenticatedRequest).authUser!;
+      const win = getOperatorEditWindow();
+      const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+
+      try {
+        const diskDoc = loadOrInitDiskJournal();
+        const { downtimes } = normalizeDowntimesServer(diskDoc);
+        const existing = downtimes.find((d) => d.id === id);
+        if (!existing) {
+          res.status(404).json({ error: 'Запись о простое не найдена.' });
+          return;
+        }
+        const nextDowntimes = downtimes.filter((d) => d.id !== id);
+        const nowIso = new Date().toISOString();
+        const payload: Record<string, unknown> = {
+          ...diskDoc,
+          downtimes: nextDowntimes,
+          downtimesSeeded: true,
+          updatedAt: nowIso,
+        };
+        writeDiskJournalAtomically(payload);
+
+        const refIso = existing.startIsoDate || existing.endIsoDate;
+        activityLog.append({
+          userId: actor.id,
+          username: actor.username,
+          displayName: actor.displayName,
+          role: actor.role,
+          module: 'equipment',
+          action: 'downtime_delete',
+          summary: `Удалена запись о простое ${isoToRu(refIso)}: ${existing.reason}`,
+          ip: getClientIp(req),
+        });
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(200).json({
+          ok: true,
+          updatedAt: nowIso,
+          data: prepareJournalDocForActor(payload, actor.role),
+          serverTodayIso: win.todayIso,
+          operatorWindow: win,
+        });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Не удалось удалить запись о простое.',
         });
       }
     }

@@ -16,6 +16,7 @@ import {
 } from './server/shelfSession.ts';
 import { createEquipmentRouter } from './server/equipmentRouter.ts';
 import { createScheduleRouter } from './server/scheduleRouter.ts';
+import { createCashierRouter } from './server/cashierRouter.ts';
 import { AuthStore } from './server/authStore.ts';
 import { ActivityLogStore } from './server/activityLog.ts';
 import { CardsAuditStore } from './server/cardsStore.ts';
@@ -58,6 +59,9 @@ async function createApp() {
 
   // Mount Shift Schedule module router before the 64kb parser
   app.use('/api/schedule', createScheduleRouter(ROOT_DIR, authStore, activityLog));
+
+  // Mount Cashier Shift Handover Receipts archive router before the 64kb parser
+  app.use('/api/cashier', createCashierRouter(ROOT_DIR, authStore, activityLog));
 
   // Mount shared Cards Audit state & Shift Digest router before the 64kb parser (up to 25 MB)
   app.use('/api', createCardsAndDigestRouter(ROOT_DIR, authStore, activityLog, cardsStore));

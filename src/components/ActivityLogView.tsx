@@ -13,6 +13,7 @@ const MODULE_LABELS: Record<ActivityModule, string> = {
   auth: 'Авторизация',
   equipment: 'Показатели оборудования',
   cards: 'Проверка карт',
+  cashier: 'Касса (квитанции)',
   users: 'Пользователи',
   system: 'Система',
 };
@@ -130,6 +131,7 @@ export const ActivityLogView: React.FC = () => {
             >
               <option value="all">Все разделы</option>
               <option value="equipment">Показатели оборудования</option>
+              <option value="cashier">Касса (квитанции)</option>
               <option value="cards">Проверка карт</option>
               <option value="auth">Авторизация</option>
               <option value="users">Пользователи и роли</option>

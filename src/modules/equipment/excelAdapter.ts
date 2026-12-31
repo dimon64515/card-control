@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import {
   EquipmentBaseline,
+  EquipmentDowntimeEntry,
   EquipmentJournalDocument,
   EquipmentSettings,
   EquipmentShiftEntry,
@@ -23,6 +24,11 @@ import {
   createDefaultDensityControlState,
   trafficLightLabelRu,
 } from './densityEngine';
+import {
+  computeDowntimeDurationMin,
+  formatDowntimeDateTimeRu,
+  formatDowntimeDurationHMS,
+} from './downtimeEngine';
 
 function pad2(n: number): string {
   return n < 10 ? `0${n}` : `${n}`;
@@ -997,6 +1003,9 @@ export function exportEquipmentToXlsx(
   XLSX.utils.book_append_sheet(wb, wsMoto, 'Моточасы');
   XLSX.utils.book_append_sheet(wb, wsBalance, 'Баланс газа');
   XLSX.utils.book_append_sheet(wb, wsKso, 'КСО');
+  if (Array.isArray(doc.downtimes) && doc.downtimes.length > 0) {
+    XLSX.utils.book_append_sheet(wb, buildDowntimesWorksheet(doc.downtimes), 'Простои');
+  }
   XLSX.utils.book_append_sheet(wb, wsService, 'Служебный');
 
   const suffix = monthFilter || new Date().toISOString().slice(0, 10);
@@ -1370,4 +1379,71 @@ export function exportDensityControlToXlsx(
   const today = new Date().toISOString().slice(0, 10);
   const suffix = monthFilter ? `_${monthFilter}` : `_${today}`;
   XLSX.writeFile(wb, `Контроль_плотности_АГНКС${suffix}.xlsx`);
+}
+
+function buildDowntimesWorksheet(entries: EquipmentDowntimeEntry[]): XLSX.WorkSheet {
+  const aoa: (string | number)[][] = [
+    [
+      'Дата и время начала простоя',
+      'Дата и время конца простоя',
+      'Продолжительность простоя (авторасчет)',
+      'Причина простоя',
+      'Мероприятия по устранению',
+      'ФИО Машиниста',
+      'Наработка КУ-1 на момент поломки',
+      'Наработка КУ 2 на момент поломки',
+      'Наработка КУ 3 на момент поломки',
+    ],
+  ];
+
+  let totalMin = 0;
+  for (const e of entries) {
+    const durMin = computeDowntimeDurationMin(e);
+    if (durMin !== null) totalMin += durMin;
+    aoa.push([
+      formatDowntimeDateTimeRu(e.startIsoDate, e.startTime),
+      formatDowntimeDateTimeRu(e.endIsoDate, e.endTime),
+      formatDowntimeDurationHMS(durMin),
+      e.reason,
+      e.actions,
+      e.machinist,
+      e.ku1Hours,
+      e.ku2Hours,
+      e.ku3Hours,
+    ]);
+  }
+
+  aoa.push([
+    'Итого',
+    `${entries.length} зап.`,
+    formatDowntimeDurationHMS(totalMin),
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+  ]);
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 16 },
+    { wch: 38 },
+    { wch: 38 },
+    { wch: 26 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 16 },
+  ];
+  return ws;
+}
+
+export function exportDowntimesToXlsx(entries: EquipmentDowntimeEntry[]): void {
+  const wb = XLSX.utils.book_new();
+  const ws = buildDowntimesWorksheet(entries);
+  XLSX.utils.book_append_sheet(wb, ws, 'Простои');
+  const today = new Date().toISOString().slice(0, 10);
+  XLSX.writeFile(wb, `Простои_АГНКС_${today}.xlsx`);
 }

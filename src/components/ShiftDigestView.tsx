@@ -140,7 +140,7 @@ export function ShiftDigestView({
 
   if (loading && !digest) {
     return (
-      <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-10 text-center text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+      <div className="glass-card rounded-2xl p-10 text-center text-xs text-[#5B6470] dark:text-[#A7B0BA]">
         Формирование сводки по оборудованию и дисконтным картам...
       </div>
     );
@@ -148,12 +148,12 @@ export function ShiftDigestView({
 
   if (error && !digest) {
     return (
-      <div className="bg-white dark:bg-[#1B1F24] border border-[#DC2626] rounded-lg p-6 flex items-center justify-between gap-4">
+      <div className="glass-banner-danger rounded-2xl p-6 flex items-center justify-between gap-4">
         <div className="text-xs text-[#DC2626] dark:text-[#FCA5A5] font-medium">{error}</div>
         <button
           type="button"
           onClick={() => void loadDigest(false)}
-          className="px-3 py-1.5 text-xs font-semibold bg-[#121417] text-white rounded-md whitespace-nowrap shrink-0"
+          className="px-3.5 py-1.5 text-xs font-semibold bg-[#181B22] text-white rounded-xl shadow-[0_6px_16px_-6px_rgba(15,23,42,0.4)] whitespace-nowrap shrink-0"
         >
           Повторить
         </button>
@@ -196,7 +196,7 @@ export function ShiftDigestView({
           <button
             type="button"
             onClick={() => void loadDigest(false)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E] transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] glass-control rounded-xl hover:bg-white/90 dark:hover:bg-white/[0.1] transition-all duration-150 whitespace-nowrap shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             Обновить
@@ -207,7 +207,7 @@ export function ShiftDigestView({
               type="button"
               disabled={isSyncingShelf}
               onClick={() => void handleSyncAndRefresh()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-md disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-xl shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)] disabled:opacity-60 transition-all duration-150 whitespace-nowrap shrink-0"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncingShelf ? 'animate-spin' : ''}`} />
               {isSyncingShelf ? 'Выгрузка Shelf...' : 'Выгрузить Shelf сейчас'}
@@ -220,7 +220,7 @@ export function ShiftDigestView({
                 type="button"
                 disabled={togglingTelegram}
                 onClick={() => void handleToggleTelegram()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] glass-control rounded-xl hover:bg-white/90 dark:hover:bg-white/[0.1] disabled:opacity-60 transition-all duration-150 whitespace-nowrap shrink-0"
               >
                 Telegram 08:15/20:15:{' '}
                 <span
@@ -237,7 +237,7 @@ export function ShiftDigestView({
                 type="button"
                 disabled={sendingTelegram}
                 onClick={() => void handleSendTelegram()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#F3F5F7] bg-[#121417] dark:bg-[#23282F] border border-[#3A414B] rounded-md hover:bg-[#23282F] dark:hover:bg-[#2D343E] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#F3F5F7] bg-[#181B22] dark:bg-white/[0.12] border border-[#181B22] dark:border-white/[0.14] rounded-xl shadow-[0_6px_16px_-6px_rgba(15,23,42,0.4)] hover:bg-[#23282F] dark:hover:bg-white/[0.18] disabled:opacity-60 transition-all duration-150 whitespace-nowrap shrink-0"
               >
                 <Send className="w-3.5 h-3.5 text-[#E6C800]" />
                 {sendingTelegram ? 'Отправка...' : 'Отправить в Telegram'}
@@ -250,10 +250,10 @@ export function ShiftDigestView({
       {/* Inline Notice / Error */}
       {notice && (
         <div
-          className={`rounded-lg px-4 py-2.5 text-xs font-medium border flex items-center gap-2 ${
+          className={`rounded-2xl px-4 py-2.5 text-xs font-medium flex items-center gap-2 ${
             notice.type === 'ok'
-              ? 'bg-[#EDF7EF] dark:bg-[#16291A] border-[#2E8B3C] text-[#2E8B3C] dark:text-[#46B958]'
-              : 'bg-white dark:bg-[#23181B] border-[#DC2626] text-[#DC2626] dark:text-[#FCA5A5]'
+              ? 'glass-banner-ok text-[#256D30] dark:text-[#46B958]'
+              : 'glass-banner-danger text-[#B91C1C] dark:text-[#FCA5A5]'
           }`}
         >
           {notice.type === 'ok' ? (
@@ -267,7 +267,7 @@ export function ShiftDigestView({
 
       {/* Missing Shifts Warning */}
       {eq.missingRecentShifts.length > 0 && (
-        <div className="bg-[#FFFBEB] dark:bg-[#28220D] border border-[#D97706]/60 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="glass-banner-warn rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-start gap-2.5 text-xs text-[#92400E] dark:text-[#FCD34D]">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             <div>
@@ -286,9 +286,9 @@ export function ShiftDigestView({
         </div>
       )}
 
-      {/* 4-Column Flat KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-        <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4">
+      {/* 4-Column Glass KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+        <div className="glass-card rounded-2xl p-4">
           <div className="text-[11px] font-medium text-[#5B6470] dark:text-[#A7B0BA]">
             Реализовано (посл. 2 смены)
           </div>
@@ -301,7 +301,7 @@ export function ShiftDigestView({
           </div>
         </div>
 
-        <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4">
+        <div className="glass-card rounded-2xl p-4">
           <div className="text-[11px] font-medium text-[#5B6470] dark:text-[#A7B0BA]">
             Расбаланс газа (накоп. месяц)
           </div>
@@ -322,7 +322,7 @@ export function ShiftDigestView({
           </div>
         </div>
 
-        <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4">
+        <div className="glass-card rounded-2xl p-4">
           <div className="text-[11px] font-medium text-[#5B6470] dark:text-[#A7B0BA]">
             Средний УРЭ (посл. 2 смены)
           </div>
@@ -335,7 +335,7 @@ export function ShiftDigestView({
           </div>
         </div>
 
-        <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4">
+        <div className="glass-card rounded-2xl p-4">
           <div className="text-[11px] font-medium text-[#5B6470] dark:text-[#A7B0BA]">
             Карты риска (активный отчёт)
           </div>
@@ -362,9 +362,9 @@ export function ShiftDigestView({
 
       {/* Main 2-Column Operational Split */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-        {/* Left: Recent Equipment Shifts */}
-        <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg flex flex-col">
-          <div className="px-4 py-3 border-b border-[#D4DAE1] dark:border-[#3A414B] flex items-center justify-between gap-2">
+        {/* Left: Recent Equipment Shifts (Denser glass for table readability) */}
+        <section className="glass-card-dense rounded-2xl overflow-hidden flex flex-col">
+          <div className="px-4 py-3 border-b border-[#1E293B]/[0.06] dark:border-white/[0.07] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <Gauge className="w-4 h-4 text-[#E6C800] shrink-0" />
               <h2 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7] truncate">
@@ -388,8 +388,8 @@ export function ShiftDigestView({
           ) : (
             <div className="overflow-auto max-h-[420px]">
               <table className="w-full text-left border-collapse text-xs">
-                <thead className="sticky top-0 z-20 bg-white dark:bg-[#1B1F24] shadow-[0_1px_0_0_#D4DAE1] dark:shadow-[0_1px_0_0_#3A414B]">
-                  <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
+                <thead className="sticky top-0 z-20 bg-white/90 dark:bg-[#181D26]/90 backdrop-blur-md shadow-[0_1px_0_0_rgba(30,41,59,0.07)] dark:shadow-[0_1px_0_0_rgba(255,255,255,0.08)]">
+                  <tr className="border-b border-[#1E293B]/[0.06] dark:border-white/[0.07] text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
                     <th className="py-2 px-3 font-medium">Дата / смена</th>
                     <th className="py-2 px-2 font-medium">Персонал</th>
                     <th className="py-2 px-2 font-medium text-right">Реал., м³</th>
@@ -397,11 +397,11 @@ export function ShiftDigestView({
                     <th className="py-2 px-3 font-medium text-right">Расбал.</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#ECEFF2] dark:divide-[#2A3038]">
+                <tbody className="divide-y divide-[#1E293B]/[0.05] dark:divide-white/[0.06]">
                   {eq.recentShifts.map((s) => (
                     <tr
                       key={s.id}
-                      className="hover:bg-[#F8F9FA] dark:hover:bg-[#23282F]/60 transition-colors"
+                      className="hover:bg-white/75 dark:hover:bg-white/[0.05] transition-colors"
                     >
                       <td className="py-2 px-3 whitespace-nowrap">
                         <div className="font-mono tabular-nums font-medium text-[#121417] dark:text-[#F3F5F7]">
@@ -456,9 +456,9 @@ export function ShiftDigestView({
           )}
         </section>
 
-        {/* Right: Discount Cards Risk Summary */}
-        <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg flex flex-col">
-          <div className="px-4 py-3 border-b border-[#D4DAE1] dark:border-[#3A414B] flex items-center justify-between gap-2">
+        {/* Right: Discount Cards Risk Summary (Denser glass for table readability) */}
+        <section className="glass-card-dense rounded-2xl overflow-hidden flex flex-col">
+          <div className="px-4 py-3 border-b border-[#1E293B]/[0.06] dark:border-white/[0.07] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <CreditCard className="w-4 h-4 text-[#E6C800] shrink-0" />
               <div className="min-w-0">
@@ -495,20 +495,20 @@ export function ShiftDigestView({
           ) : (
             <div className="overflow-auto max-h-[420px]">
               <table className="w-full text-left border-collapse text-xs">
-                <thead className="sticky top-0 z-20 bg-white dark:bg-[#1B1F24] shadow-[0_1px_0_0_#D4DAE1] dark:shadow-[0_1px_0_0_#3A414B]">
-                  <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
+                <thead className="sticky top-0 z-20 bg-white/90 dark:bg-[#181D26]/90 backdrop-blur-md shadow-[0_1px_0_0_rgba(30,41,59,0.07)] dark:shadow-[0_1px_0_0_rgba(255,255,255,0.08)]">
+                  <tr className="border-b border-[#1E293B]/[0.06] dark:border-white/[0.07] text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
                     <th className="py-2 px-3 font-medium">Карта</th>
                     <th className="py-2 px-2 font-medium text-right">Повт.</th>
                     <th className="py-2 px-2 font-medium">Наполнитель</th>
                     <th className="py-2 px-3 font-medium">Сигналы риска</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#ECEFF2] dark:divide-[#2A3038]">
+                <tbody className="divide-y divide-[#1E293B]/[0.05] dark:divide-white/[0.06]">
                   {cards.topFlaggedCards.map((c) => (
                     <tr
                       key={c.cardNumber}
                       onClick={() => onInspectCard(c.cardNumber)}
-                      className="cursor-pointer hover:bg-[#F8F9FA] dark:hover:bg-[#23282F]/60 transition-colors"
+                      className="cursor-pointer hover:bg-white/75 dark:hover:bg-white/[0.05] transition-colors"
                     >
                       <td className="py-2 px-3 whitespace-nowrap">
                         <div className="font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7]">
@@ -544,7 +544,7 @@ export function ShiftDigestView({
       </div>
 
       {/* Quiet Automation & Telegram Status Footer */}
-      <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
+      <div className="glass-card rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
         <div>
           {digest.telegram.configured ? (
             <>

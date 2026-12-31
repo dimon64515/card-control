@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import {
+  EquipmentDowntimeEntry,
   EquipmentJournalDocument,
   EquipmentSettings,
   EquipmentShiftEntry,
@@ -22,6 +23,7 @@ import {
 import {
   EquipmentImportMode,
   exportDensityControlToXlsx,
+  exportDowntimesToXlsx,
   exportEquipmentToXlsx,
   exportPivotSheetToXlsx,
   importEquipmentFromWorkbook,
@@ -40,6 +42,7 @@ import { EquipmentJournalCardsTestView } from './components/EquipmentJournalCard
 import { EquipmentAnalyticsView } from './components/EquipmentAnalyticsView';
 import { EquipmentSettingsView } from './components/EquipmentSettingsView';
 import { EquipmentDensityControlView } from './components/EquipmentDensityControlView';
+import { EquipmentDowntimesView } from './components/EquipmentDowntimesView';
 import { ShelfRealizationModal } from './components/ShelfRealizationModal';
 import { ShiftHandoffPanel } from './components/ShiftHandoffPanel';
 import {
@@ -56,6 +59,7 @@ export interface EquipmentModuleProps {
   onEntriesSync?: (entries: EquipmentShiftEntry[]) => void;
   onMetaChange?: (meta: {
     shiftCount: number;
+    downtimeCount: number;
     elecMultiplier: number;
     saveState: 'idle' | 'saving' | 'saved_server' | 'saved_browser';
   }) => void;
@@ -64,6 +68,7 @@ export interface EquipmentModuleProps {
 const EXCEL_SHEET_TABS: { id: EquipmentSubView; label: string; managerOnly?: boolean }[] = [
   { id: 'journal', label: 'Журнал показателей' },
   { id: 'density', label: 'Контроль плотности' },
+  { id: 'downtime', label: 'Простои' },
   { id: 'moto', label: 'Моточасы' },
   { id: 'balance', label: 'Баланс газа' },
   { id: 'kso', label: 'КСО' },
@@ -292,6 +297,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
     if (!doc || !onMetaChange) return;
     onMetaChange({
       shiftCount: doc.entries.length,
+      downtimeCount: doc.downtimes?.length ?? 0,
       elecMultiplier: doc.settings.elecMultiplier,
       saveState,
     });
@@ -590,6 +596,21 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
     }
   }, [doc, selectedMonth, showNotice]);
 
+  const handleExportDowntimesExcel = useCallback(
+    (entries: EquipmentDowntimeEntry[]) => {
+      try {
+        exportDowntimesToXlsx(entries);
+        showNotice('ok', `Журнал простоев (${entries.length} зап.) экспортирован в XLSX.`);
+      } catch (err) {
+        showNotice(
+          'err',
+          err instanceof Error ? err.message : 'Ошибка при экспорте журнала простоев.'
+        );
+      }
+    },
+    [showNotice]
+  );
+
   const handleApplyServerDoc = useCallback(
     (
       nextDoc: EquipmentJournalDocument,
@@ -777,7 +798,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
   if (!doc) {
     return (
       <div className="p-3 sm:p-4">
-        <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-12 text-center text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+        <div className="glass-card rounded-2xl p-12 text-center text-xs text-[#5B6470] dark:text-[#A7B0BA]">
           Загрузка журнала производственных показателей...
         </div>
       </div>
@@ -805,9 +826,9 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
             }
           >
             {conflictDoc && (
-              <div className="bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="glass-banner-warn rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div className="flex items-center gap-2 text-[#121417] dark:text-[#F3F5F7]">
-                  <AlertTriangle className="w-4 h-4 text-[#9A7B00] dark:text-[#E6C800] shrink-0" />
+                  <AlertTriangle className="w-4 h-4 text-[#B45309] dark:text-[#E6C800] shrink-0" />
                   <span>
                     <strong>Конфликт версий:</strong> журнал был изменён с другого компьютера. Чтобы не
                     потерять чужие правки, загрузите свежую версию с сервера.
@@ -817,7 +838,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
                   <button
                     type="button"
                     onClick={() => void reloadFromServer()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-xl shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)] whitespace-nowrap"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     Загрузить свежую версию
@@ -826,7 +847,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleForceOverwriteConflict()}
-                      className="px-3 py-1.5 text-xs font-medium text-[#DC2626] dark:text-[#FCA5A5] bg-white dark:bg-[#1B1F24] border border-[#DC2626]/40 rounded-md hover:bg-[#FEF2F2] dark:hover:bg-[#2A1519] whitespace-nowrap"
+                      className="px-3 py-1.5 text-xs font-medium text-[#DC2626] dark:text-[#FCA5A5] glass-control rounded-xl hover:bg-[#FEF2F2] dark:hover:bg-[#2A1519] whitespace-nowrap"
                     >
                       Перезаписать моими
                     </button>
@@ -837,10 +858,10 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
 
             {notice && (
               <div
-                className={`border rounded-lg px-4 py-2.5 text-xs font-medium ${
+                className={`rounded-2xl px-4 py-2.5 text-xs font-medium ${
                   notice.type === 'err'
-                    ? 'bg-[#FEF2F2] dark:bg-[#2A1519] border-[#DC2626] dark:border-[#F87171]/60 text-[#DC2626] dark:text-[#FCA5A5]'
-                    : 'bg-[#EDF7EF] dark:bg-[#16291A] border-[#2E8B3C] dark:border-[#46B958]/60 text-[#2E8B3C] dark:text-[#46B958]'
+                    ? 'glass-banner-danger text-[#B91C1C] dark:text-[#FCA5A5]'
+                    : 'glass-banner-ok text-[#256D30] dark:text-[#46B958]'
                 }`}
               >
                 {notice.text}
@@ -906,6 +927,17 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
           />
         )}
 
+        {activeSubView === 'downtime' && (
+          <EquipmentDowntimesView
+            doc={doc}
+            userRole={userRole}
+            operatorWindow={operatorWindow}
+            onApplyServerDoc={handleApplyServerDoc}
+            onNotify={showNotice}
+            onExportDowntimesExcel={handleExportDowntimesExcel}
+          />
+        )}
+
         {(activeSubView === 'moto' ||
           activeSubView === 'kso' ||
           activeSubView === 'balance') && (
@@ -947,11 +979,11 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
         )}
       </div>
 
-      {/* Excel-style Bottom Workbook Sheet Tab Bar */}
+      {/* Frosted Floating Bottom Workbook Sheet Tab Bar */}
       <div
         role="tablist"
         aria-label="Листы книги оборудования"
-        className="sticky bottom-0 z-30 bg-[#ECEFF2] dark:bg-[#23282F] border-t border-[#D4DAE1] dark:border-[#3A414B] px-3 sm:px-4 pb-1.5 pt-0 flex items-start gap-1 overflow-x-auto shadow-[0_-2px_8px_rgba(18,20,23,0.06)] dark:shadow-[0_-2px_10px_rgba(0,0,0,0.35)]"
+        className="sticky bottom-0 z-30 glass-bottombar px-3 sm:px-5 py-2 flex items-center gap-2 overflow-x-auto"
       >
         {visibleTabs.map((tab) => {
           const isActive = activeSubView === tab.id;
@@ -962,10 +994,10 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
               role="tab"
               aria-selected={isActive}
               onClick={() => onSelectSubView(tab.id)}
-              className={`px-3.5 py-1.5 text-xs rounded-b-md border-b border-x transition-colors whitespace-nowrap shrink-0 -mt-px ${
+              className={`px-3.5 py-1.5 text-xs rounded-xl transition-all duration-150 whitespace-nowrap shrink-0 ${
                 isActive
-                  ? 'bg-[#E6C800] text-[#121417] font-semibold border-[#E6C800] shadow-xs'
-                  : 'bg-[#F4F5F7]/80 dark:bg-[#1B1F24]/80 text-[#5B6470] dark:text-[#A7B0BA] border-transparent hover:bg-white dark:hover:bg-[#1B1F24] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                  ? 'glass-tab-active font-semibold ring-1 ring-[#E6C800]/80 dark:ring-[#E6C800]/45'
+                  : 'bg-white/55 dark:bg-white/[0.04] border border-white/80 dark:border-white/[0.08] text-[#5B6470] dark:text-[#A7B0BA] shadow-[0_2px_8px_-4px_rgba(30,41,59,0.1)] hover:bg-white/90 dark:hover:bg-white/[0.1] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
               }`}
             >
               {tab.label}

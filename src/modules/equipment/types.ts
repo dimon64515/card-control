@@ -6,6 +6,7 @@ export type EquipmentSubView =
   | 'kso'
   | 'balance'
   | 'density'
+  | 'downtime'
   | 'analytics'
   | 'settings';
 
@@ -170,6 +171,28 @@ export interface EquipmentDensityControlState {
   >;
 }
 
+export type DowntimeUnitTag = 'ku1' | 'ku2' | 'ku3' | 'other';
+
+export interface EquipmentDowntimeEntry {
+  id: string;
+  startIsoDate: string; // YYYY-MM-DD or '' if unknown
+  startTime: string; // HH:MM or ''
+  endIsoDate: string; // YYYY-MM-DD or ''
+  endTime: string; // HH:MM or ''
+  /** Optional fallback duration in minutes when start or end timestamp is omitted */
+  manualDurationMin?: number | null;
+  reason: string;
+  actions: string;
+  machinist: string;
+  ku1Hours: string;
+  ku2Hours: string;
+  ku3Hours: string;
+  isCritical?: boolean;
+  createdBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface EquipmentJournalDocument {
   version: number;
   updatedAt: string;
@@ -178,6 +201,8 @@ export interface EquipmentJournalDocument {
   settings: EquipmentSettings;
   entries: EquipmentShiftEntry[];
   densityControl?: EquipmentDensityControlState;
+  downtimes?: EquipmentDowntimeEntry[];
+  downtimesSeeded?: boolean;
 }
 
 export interface CellWarning {

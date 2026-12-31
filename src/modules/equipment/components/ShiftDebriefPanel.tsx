@@ -180,23 +180,39 @@ export const ShiftDebriefPanel: React.FC<ShiftDebriefPanelProps> = ({
     shift.entry.ku3ReadingMin,
   ];
 
+  const verdictBannerClass =
+    debrief.verdict === 'ok'
+      ? 'glass-banner-ok'
+      : debrief.verdict === 'warn'
+        ? 'glass-banner-warn'
+        : 'glass-banner-danger';
+
+  const verdictIconBg =
+    debrief.verdict === 'ok'
+      ? 'bg-[#2E8B3C]/12 dark:bg-[#46B958]/16'
+      : debrief.verdict === 'warn'
+        ? 'bg-[#D97706]/14 dark:bg-[#E6C800]/16'
+        : 'bg-[#DC2626]/12 dark:bg-[#F87171]/16';
+
   return (
-    <div className="space-y-3">
-      {/* Compact 1-Line Shift Verdict Strip */}
-      <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-3.5">
+      {/* Compact 1-Line Shift Verdict Strip (Tinted Glass Banner) */}
+      <section className={`${verdictBannerClass} rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3`}>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
-          <div className="flex items-center gap-2 min-w-0">
-            {debrief.verdict === 'ok' ? (
-              <CheckCircle2 className={`w-4 h-4 shrink-0 ${verdictTone}`} aria-hidden="true" />
-            ) : (
-              <AlertTriangle className={`w-4 h-4 shrink-0 ${verdictTone}`} aria-hidden="true" />
-            )}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className={`w-7 h-7 rounded-xl inline-flex items-center justify-center shrink-0 ${verdictIconBg}`}>
+              {debrief.verdict === 'ok' ? (
+                <CheckCircle2 className={`w-4 h-4 shrink-0 ${verdictTone}`} aria-hidden="true" />
+              ) : (
+                <AlertTriangle className={`w-4 h-4 shrink-0 ${verdictTone}`} aria-hidden="true" />
+              )}
+            </span>
             <span className="text-xs font-bold text-[#121417] dark:text-[#F3F5F7]">
               {debrief.verdictTitle}
             </span>
           </div>
 
-          <span className="text-[#D4DAE1] dark:text-[#3A414B] hidden sm:inline" aria-hidden="true">
+          <span className="text-[#1E293B]/15 dark:text-white/15 hidden sm:inline" aria-hidden="true">
             |
           </span>
 
@@ -243,12 +259,12 @@ export const ShiftDebriefPanel: React.FC<ShiftDebriefPanelProps> = ({
       </section>
 
       {/* SINGLE-SCREEN COCKPIT: Left 7 cols (КУ 3-col + Speedometers 2-col + УЗГ/Плотность 2-col) | Right 5 cols (Реализация) */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 items-stretch">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5 items-stretch">
         {/* LEFT 7 COLS */}
-        <div className="xl:col-span-7 flex flex-col gap-3">
+        <div className="xl:col-span-7 flex flex-col gap-3.5">
           {/* 1. Block on 3 columns: Compressors КУ-1, КУ-2, КУ-3 */}
-          <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg">
-            <div className="px-4 py-2 border-b border-[#ECEFF2] dark:border-[#2A3038] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <section className="glass-card rounded-2xl">
+            <div className="px-4 py-2.5 border-b border-[#1E293B]/[0.06] dark:border-white/[0.07] flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
                 Компрессоры КУ 1–3
               </span>
@@ -277,7 +293,7 @@ export const ShiftDebriefPanel: React.FC<ShiftDebriefPanelProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#ECEFF2] dark:divide-[#2A3038]">
+            <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#1E293B]/[0.06] dark:divide-white/[0.07]">
               {debrief.kuShares.map((k, idx) => {
                 const meter = kuMeters[idx];
                 const barColor = isDark ? k.colorDark : k.colorLight;
@@ -287,7 +303,7 @@ export const ShiftDebriefPanel: React.FC<ShiftDebriefPanelProps> = ({
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
                         <span
-                          className="w-2 h-2 rounded-[2px] shrink-0"
+                          className="w-2 h-2 rounded-full shrink-0"
                           style={{ backgroundColor: barColor }}
                           aria-hidden="true"
                         />
@@ -316,9 +332,9 @@ export const ShiftDebriefPanel: React.FC<ShiftDebriefPanelProps> = ({
                       </span>
                     </div>
 
-                    <div className="relative h-1.5 w-full rounded-sm bg-[#ECEFF2] dark:bg-[#23282F] overflow-hidden">
+                    <div className="relative h-2 w-full rounded-full bg-[#1E293B]/[0.07] dark:bg-white/[0.08] overflow-hidden">
                       <div
-                        className="h-full rounded-sm"
+                        className="h-full rounded-full transition-all duration-300"
                         style={{ width: `${Math.min(100, k.sharePct)}%`, backgroundColor: barColor }}
                       />
                     </div>
@@ -336,9 +352,9 @@ export const ShiftDebriefPanel: React.FC<ShiftDebriefPanelProps> = ({
           </section>
 
           {/* 2. Block on 2 columns: Speedometer Gauges — Расбаланс газа | Расход энергии (УРЭ) */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             {/* Speedometer 1: Gas Imbalance */}
-            <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-3 flex flex-col justify-between">
+            <section className="glass-card rounded-2xl px-4 py-3.5 flex flex-col justify-between">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
                   Расбаланс газа
@@ -377,14 +393,14 @@ export const ShiftDebriefPanel: React.FC<ShiftDebriefPanelProps> = ({
                 />
               </div>
 
-              <div className="pt-2 border-t border-[#ECEFF2] dark:border-[#2A3038] flex items-center justify-between text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+              <div className="pt-2 border-t border-[#1E293B]/[0.06] dark:border-white/[0.07] flex items-center justify-between text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
                 <span>Ср. смена: {baseline ? `${fmtSignedInt(baseline.avgImbalanceM3)} м³` : '—'}</span>
                 <span>Коридор: {formatRuNum(greenMin, 0)}…{formatRuNum(greenMax, 0)}%</span>
               </div>
             </section>
 
             {/* Speedometer 2: URE */}
-            <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-3 flex flex-col justify-between">
+            <section className="glass-card rounded-2xl px-4 py-3.5 flex flex-col justify-between">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
                   Расход энергии (УРЭ)
@@ -415,7 +431,7 @@ export const ShiftDebriefPanel: React.FC<ShiftDebriefPanelProps> = ({
                 />
               </div>
 
-              <div className="pt-2 border-t border-[#ECEFF2] dark:border-[#2A3038] flex items-center justify-between text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+              <div className="pt-2 border-t border-[#1E293B]/[0.06] dark:border-white/[0.07] flex items-center justify-between text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
                 <span>Эл.эн.: {fmtInt(shift.elecConsumedKwh)} кВт·ч</span>
                 <span>Ср.: {baseline && baseline.avgUre > 0 ? formatRuNum(baseline.avgUre, 3) : '—'}</span>
               </div>
@@ -423,9 +439,9 @@ export const ShiftDebriefPanel: React.FC<ShiftDebriefPanelProps> = ({
           </div>
 
           {/* 3. Block on 2 columns: Входной газ (УЗГ) | Контроль плотности */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 flex-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 flex-1">
             {/* Col 1: Input Gas UZG */}
-            <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-3 flex flex-col justify-between gap-2">
+            <section className="glass-card rounded-2xl px-4 py-3.5 flex flex-col justify-between gap-2">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
                   Входной газ (УЗГ)
@@ -456,7 +472,7 @@ export const ShiftDebriefPanel: React.FC<ShiftDebriefPanelProps> = ({
             </section>
 
             {/* Col 2: Density Control */}
-            <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-3 flex flex-col justify-between gap-2">
+            <section className="glass-card rounded-2xl px-4 py-3.5 flex flex-col justify-between gap-2">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
                   Плотность газа
@@ -515,7 +531,7 @@ export const ShiftDebriefPanel: React.FC<ShiftDebriefPanelProps> = ({
         </div>
 
         {/* RIGHT 5 COLS: Реализация и выводы смены */}
-        <section className="xl:col-span-5 bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 flex flex-col justify-between gap-3">
+        <section className="xl:col-span-5 glass-card rounded-2xl p-4 flex flex-col justify-between gap-3">
           {/* Header + Main Realization Numbers */}
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
@@ -525,7 +541,7 @@ export const ShiftDebriefPanel: React.FC<ShiftDebriefPanelProps> = ({
               <MiniDelta pct={deltas.soldPct} higherIsBetter={true} />
             </div>
 
-            <div className="grid grid-cols-2 gap-3 pb-3 border-b border-[#ECEFF2] dark:border-[#2A3038]">
+            <div className="grid grid-cols-2 gap-3 pb-3 border-b border-[#1E293B]/[0.06] dark:border-white/[0.07]">
               <div>
                 <div className="text-2xl font-bold font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
                   {fmtInt(shift.soldTotalM3)}{' '}
@@ -551,7 +567,7 @@ export const ShiftDebriefPanel: React.FC<ShiftDebriefPanelProps> = ({
 
             {/* Payments Breakdown */}
             <div className="space-y-2">
-              <div className="h-2 w-full rounded-sm overflow-hidden flex bg-[#ECEFF2] dark:bg-[#23282F]">
+              <div className="h-2.5 w-full rounded-full overflow-hidden flex bg-[#1E293B]/[0.07] dark:bg-white/[0.08]">
                 {debrief.payments.map((p) =>
                   p.sharePct > 0.2 ? (
                     <div
@@ -571,7 +587,7 @@ export const ShiftDebriefPanel: React.FC<ShiftDebriefPanelProps> = ({
                   <div key={p.key} className="flex items-center justify-between gap-1.5">
                     <span className="inline-flex items-center gap-1.5 min-w-0">
                       <span
-                        className="w-2 h-2 rounded-[2px] shrink-0"
+                        className="w-2 h-2 rounded-full shrink-0"
                         style={{ backgroundColor: isDark ? p.colorDark : p.colorLight }}
                         aria-hidden="true"
                       />
@@ -592,10 +608,10 @@ export const ShiftDebriefPanel: React.FC<ShiftDebriefPanelProps> = ({
           </div>
 
           {/* Concise Good / Attention Takeaways for Machinist */}
-          <div className="pt-3 border-t border-[#ECEFF2] dark:border-[#2A3038] space-y-2.5 flex-1">
+          <div className="pt-3 border-t border-[#1E293B]/[0.06] dark:border-white/[0.07] space-y-2.5 flex-1">
             {debrief.attentionPoints.length > 0 && (
               <div className="space-y-1.5">
-                <div className="text-[11px] font-semibold text-[#DC2626] dark:text-[#F87171]">
+                <div className="text-[11px] font-semibold text-[#B91C1C] dark:text-[#F87171]">
                   На что обратить внимание
                 </div>
                 {debrief.attentionPoints.slice(0, 3).map((item) => (
@@ -645,7 +661,7 @@ export const ShiftDebriefPanel: React.FC<ShiftDebriefPanelProps> = ({
           </div>
 
           {/* Quick Nearby Shifts Switcher Strip */}
-          <div className="pt-2.5 border-t border-[#ECEFF2] dark:border-[#2A3038]">
+          <div className="pt-2.5 border-t border-[#1E293B]/[0.06] dark:border-white/[0.07]">
             <div className="flex items-center justify-between text-[11px] text-[#5B6470] dark:text-[#A7B0BA] mb-1.5">
               <span>Последние смены (клик — разбор)</span>
             </div>
@@ -658,10 +674,10 @@ export const ShiftDebriefPanel: React.FC<ShiftDebriefPanelProps> = ({
                     key={s.id}
                     type="button"
                     onClick={() => onSelectShift(s.id)}
-                    className={`px-2 py-1.5 rounded-md border text-left transition-colors ${
+                    className={`px-2.5 py-1.5 rounded-xl border text-left transition-all duration-150 ${
                       isCurr
-                        ? 'bg-[#FDF8D6] dark:bg-[#2E2B14] border-[#E6C800]'
-                        : 'bg-[#F8F9FA] dark:bg-[#23282F] border-[#E6EAEF] dark:border-[#323943] hover:border-[#9BA5B1]'
+                        ? 'bg-[#FEF9C3]/80 dark:bg-[#E6C800]/15 border-[#E6C800]/80 shadow-[0_4px_12px_-4px_rgba(230,200,0,0.35)]'
+                        : 'bg-white/55 dark:bg-white/[0.04] border-white/80 dark:border-white/[0.08] hover:bg-white/90 dark:hover:bg-white/[0.09] shadow-[0_2px_8px_-4px_rgba(30,41,59,0.08)]'
                     }`}
                   >
                     <div className="text-[10px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA] truncate">

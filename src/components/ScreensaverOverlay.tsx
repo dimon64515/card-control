@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { MapPin, Wifi, Zap } from 'lucide-react';
+import { MapPin, Snowflake, Wifi, Zap } from 'lucide-react';
 import { StationScene3D } from './StationScene3D';
+import { NewYearStationScene3D } from './NewYearStationScene3D';
 import { LimonBrandLogo } from './LimonBrandLogo';
+import { ScreensaverTheme } from '../lib/screensaverSettings';
 
 interface ScreensaverOverlayProps {
   shelfConnected: boolean;
   userLabel: string;
+  theme?: ScreensaverTheme;
   onWake: () => void;
 }
 
@@ -30,9 +33,41 @@ function formatCapitalizedDate(date: Date): string {
   return raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : '';
 }
 
+function pad2(n: number): string {
+  return String(Math.max(0, Math.floor(n))).padStart(2, '0');
+}
+
+function getNewYearStatus(now: Date): {
+  title: string;
+  countdown: string | null;
+} {
+  const year = now.getFullYear();
+  if (now.getMonth() === 0 && now.getDate() <= 14) {
+    return {
+      title: `С Новым ${year} годом!`,
+      countdown: null,
+    };
+  }
+
+  const nextYear = year + 1;
+  const targetMs = new Date(nextYear, 0, 1, 0, 0, 0).getTime();
+  const diffSec = Math.max(0, Math.floor((targetMs - now.getTime()) / 1000));
+  const days = Math.floor(diffSec / 86400);
+  const hours = Math.floor((diffSec % 86400) / 3600);
+  const minutes = Math.floor((diffSec % 3600) / 60);
+  const seconds = diffSec % 60;
+
+  const hms = `${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}`;
+  return {
+    title: `До Нового ${nextYear} года`,
+    countdown: days > 0 ? `${days} дн · ${hms}` : hms,
+  };
+}
+
 export const ScreensaverOverlay: React.FC<ScreensaverOverlayProps> = ({
   shelfConnected,
   userLabel,
+  theme = 'newyear',
   onWake,
 }) => {
   const [now, setNow] = useState<Date>(() => new Date());
@@ -42,6 +77,9 @@ export const ScreensaverOverlay: React.FC<ScreensaverOverlayProps> = ({
   const armedRef = useRef(false);
   const wokeRef = useRef(false);
   const anchorPosRef = useRef<{ x: number; y: number } | null>(null);
+
+  const isNewYear = theme === 'newyear';
+  const nyStatus = isNewYear ? getNewYearStatus(now) : null;
 
   const triggerWake = useCallback(() => {
     if (wokeRef.current) return;
@@ -112,27 +150,35 @@ export const ScreensaverOverlay: React.FC<ScreensaverOverlayProps> = ({
   return (
     <div
       role="dialog"
-      aria-label="Скринсейвер АГНКС «Лимон»"
-      className={`fixed inset-0 z-[85] print:hidden bg-[#12161B] text-[#F3F5F7] select-none transition-opacity duration-300 ease-out ${
-        visible && !waking ? 'opacity-100' : 'opacity-0'
-      }`}
+      aria-label={isNewYear ? 'Новогодний скринсейвер АГНКС «Лимон»' : 'Скринсейвер АГНКС «Лимон»'}
+      className={`fixed inset-0 z-[85] print:hidden text-[#F3F5F7] select-none transition-opacity duration-300 ease-out ${
+        isNewYear ? 'bg-[#0B1219]' : 'bg-[#12161B]'
+      } ${visible && !waking ? 'opacity-100' : 'opacity-0'}`}
     >
       {/* Full-viewport live 2.5D + WebGL station */}
-      <StationScene3D mode="screensaver" />
+      {isNewYear ? <NewYearStationScene3D /> : <StationScene3D mode="screensaver" />}
 
       {/* Measured contrast scrims at top and bottom edges only — center 3D viewport stays 100% clear */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-40 bg-gradient-to-b from-[#12161B]/85 via-[#12161B]/35 to-transparent"
+        className={`pointer-events-none absolute inset-x-0 top-0 h-44 bg-gradient-to-b ${
+          isNewYear
+            ? 'from-[#070E16]/85 via-[#070E16]/32 to-transparent'
+            : 'from-[#12161B]/85 via-[#12161B]/35 to-transparent'
+        }`}
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t from-[#12161B]/90 via-[#12161B]/45 to-transparent"
+        className={`pointer-events-none absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t ${
+          isNewYear
+            ? 'from-[#070E16]/90 via-[#070E16]/45 to-transparent'
+            : 'from-[#12161B]/90 via-[#12161B]/45 to-transparent'
+        }`}
       />
 
       {/* Non-obstructive Corner HUD */}
       <div className="relative z-10 h-full flex flex-col justify-between p-6 sm:p-10 pointer-events-none">
-        {/* Top Row: Official Brand Left, Live Tabular Clock Right */}
+        {/* Top Row: Official Brand Left, Live Tabular Clock & Festive Countdown Right */}
         <div className="flex flex-wrap items-start justify-between gap-6">
           <div className="flex items-center gap-4">
             <LimonBrandLogo height={58} />
@@ -140,9 +186,22 @@ export const ScreensaverOverlay: React.FC<ScreensaverOverlayProps> = ({
               <div className="text-xl sm:text-2xl font-bold tracking-tight text-[#F3F5F7]">
                 АГНКС «Лимон»
               </div>
-              <div className="text-xs sm:text-sm text-[#A7B0BA]">
-                CRM-система · г. Георгиевск
-              </div>
+              {isNewYear ? (
+                <div className="mt-0.5 flex items-center gap-1.5 text-xs sm:text-sm text-[#D6E4F0]">
+                  <Snowflake className="w-3.5 h-3.5 text-[#7DD3FC] shrink-0" />
+                  <span className="text-[#F8DC5B] font-medium">
+                    {nyStatus?.countdown ? 'С наступающим Новым годом' : 'С Новым годом'}
+                  </span>
+                  <span aria-hidden="true" className="text-white/30">
+                    ·
+                  </span>
+                  <span className="text-[#B8C7D6]">г. Георгиевск</span>
+                </div>
+              ) : (
+                <div className="text-xs sm:text-sm text-[#A7B0BA]">
+                  CRM-система · г. Георгиевск
+                </div>
+              )}
             </div>
           </div>
 
@@ -150,9 +209,24 @@ export const ScreensaverOverlay: React.FC<ScreensaverOverlayProps> = ({
             <div className="font-mono tabular-nums text-3xl sm:text-5xl font-semibold tracking-tight text-[#F3F5F7] leading-none">
               {RU_TIME_FORMATTER.format(now)}
             </div>
-            <div className="mt-1.5 text-xs sm:text-sm text-[#A7B0BA]">
+            <div className="mt-1.5 text-xs sm:text-sm text-[#B8C7D6]">
               {formatCapitalizedDate(now)}
             </div>
+            {nyStatus && (
+              <div className="mt-1.5 flex items-center justify-end gap-2 text-xs sm:text-sm">
+                <span className="text-[#F8DC5B] font-medium">{nyStatus.title}</span>
+                {nyStatus.countdown && (
+                  <>
+                    <span aria-hidden="true" className="text-white/30">
+                      ·
+                    </span>
+                    <span className="font-mono tabular-nums font-semibold text-[#7DD3FC]">
+                      {nyStatus.countdown}
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -173,7 +247,7 @@ export const ScreensaverOverlay: React.FC<ScreensaverOverlayProps> = ({
             <span aria-hidden="true" className="text-white/25">
               ·
             </span>
-            <span className="inline-flex items-center gap-1.5 text-[#A7B0BA]">
+            <span className="inline-flex items-center gap-1.5 text-[#B4C2D0]">
               <MapPin className="w-3.5 h-3.5 text-[#E6C800] shrink-0" />
               Георгиевск, пер. Минераловодский, 6/8
             </span>
@@ -183,7 +257,7 @@ export const ScreensaverOverlay: React.FC<ScreensaverOverlayProps> = ({
             <span className="text-[#8F9AA7] hidden md:inline">{userLabel}</span>
           </div>
 
-          <div className="text-xs text-[#8E99A7]">
+          <div className="text-xs text-[#94A4B6]">
             Двиньте мышью или нажмите любую клавишу для возврата
           </div>
         </div>

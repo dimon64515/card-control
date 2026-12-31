@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { UserRole } from './authStore.ts';
 
-export type ActivityModule = 'auth' | 'equipment' | 'cards' | 'users' | 'system';
+export type ActivityModule = 'auth' | 'equipment' | 'cards' | 'cashier' | 'users' | 'system';
 
 export interface ActivityLogEntry {
   id: string;

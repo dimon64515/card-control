@@ -1,4 +1,5 @@
 export type ScreensaverTimeoutMinutes = 0 | 1 | 2 | 3 | 5 | 10;
+export type ScreensaverTheme = 'newyear' | 'standard';
 
 export const SCREENSAVER_TIMEOUT_OPTIONS: {
   value: ScreensaverTimeoutMinutes;
@@ -13,6 +14,7 @@ export const SCREENSAVER_TIMEOUT_OPTIONS: {
 ];
 
 const SCREENSAVER_TIMEOUT_KEY = 'limon_screensaver_timeout_min_v1';
+const SCREENSAVER_THEME_KEY = 'limon_screensaver_theme_v1';
 const VALID_VALUES = new Set<number>([0, 1, 2, 3, 5, 10]);
 
 export function loadScreensaverTimeoutMinutes(): ScreensaverTimeoutMinutes {
@@ -32,6 +34,26 @@ export function loadScreensaverTimeoutMinutes(): ScreensaverTimeoutMinutes {
 export function saveScreensaverTimeoutMinutes(minutes: ScreensaverTimeoutMinutes): void {
   try {
     window.localStorage.setItem(SCREENSAVER_TIMEOUT_KEY, String(minutes));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+export function loadScreensaverTheme(): ScreensaverTheme {
+  try {
+    const raw = window.localStorage.getItem(SCREENSAVER_THEME_KEY);
+    if (raw === 'standard' || raw === 'newyear') {
+      return raw;
+    }
+    return 'newyear';
+  } catch {
+    return 'newyear';
+  }
+}
+
+export function saveScreensaverTheme(theme: ScreensaverTheme): void {
+  try {
+    window.localStorage.setItem(SCREENSAVER_THEME_KEY, theme);
   } catch {
     // Ignore storage quota / privacy mode errors
   }

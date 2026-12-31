@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
+  Banknote,
   BarChart3,
   CalendarDays,
   CalendarRange,
@@ -30,10 +32,12 @@ import {
   Settings2,
   Shield,
   SlidersHorizontal,
+  Snowflake,
   Sun,
   Table2,
   Upload,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useTheme } from './lib/theme';
@@ -93,6 +97,8 @@ import {
   ScheduleSubView,
   ShiftScheduleModule,
 } from './modules/schedule/ShiftScheduleModule';
+import { CashierModule } from './modules/cashier/CashierModule';
+import { CashierSubView } from './modules/cashier/types';
 import {
   AuthUser,
   DEFAULT_OPERATOR_USER,
@@ -113,8 +119,11 @@ import {
 import { HeaderPortalContext } from './lib/headerPortal';
 import {
   SCREENSAVER_TIMEOUT_OPTIONS,
+  ScreensaverTheme,
   ScreensaverTimeoutMinutes,
+  loadScreensaverTheme,
   loadScreensaverTimeoutMinutes,
+  saveScreensaverTheme,
   saveScreensaverTimeoutMinutes,
 } from './lib/screensaverSettings';
 
@@ -137,6 +146,7 @@ const ADMIN_MANAGER_IDLE_LOGOUT_MS = 5 * 60 * 1000;
 const EQUIPMENT_VIEW_TITLES: Record<EquipmentSubView, string> = {
   journal: 'Журнал показателей',
   density: 'Контроль плотности',
+  downtime: 'Журнал простоев',
   moto: 'Сводная «Моточасы»',
   balance: 'Сводная «Баланс газа»',
   kso: 'Сводная «КСО»',
@@ -192,6 +202,9 @@ export default function App() {
   const [screensaverTimeoutMin, setScreensaverTimeoutMin] = useState<ScreensaverTimeoutMinutes>(
     () => loadScreensaverTimeoutMinutes()
   );
+  const [screensaverTheme, setScreensaverTheme] = useState<ScreensaverTheme>(() =>
+    loadScreensaverTheme()
+  );
 
   const [pwModalOpen, setPwModalOpen] = useState(false);
   const [pwCurrent, setPwCurrent] = useState('');
@@ -202,7 +215,7 @@ export default function App() {
   const [pwSuccess, setPwSuccess] = useState<string | null>(null);
 
   const [activeModule, setActiveModule] = useState<
-    'digest' | 'audit' | 'equipment' | 'schedule' | 'admin'
+    'digest' | 'audit' | 'equipment' | 'schedule' | 'cashier' | 'admin'
   >('equipment');
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const [headerPortalCount, setHeaderPortalCount] = useState(0);
@@ -218,6 +231,16 @@ export default function App() {
   const [adminSubView, setAdminSubView] = useState<'activity' | 'users'>('activity');
   const [equipmentSubView, setEquipmentSubView] = useState<EquipmentSubView>('journal');
   const [scheduleSubView, setScheduleSubView] = useState<ScheduleSubView>('editor');
+  const [cashierSubView, setCashierSubView] = useState<CashierSubView>('entry');
+  const [cashierMeta, setCashierMeta] = useState<{
+    archiveCount: number;
+    todayTotal: number;
+    storageMode: 'server' | 'browser';
+  }>({
+    archiveCount: 0,
+    todayTotal: 0,
+    storageMode: 'server',
+  });
   const [scheduleMeta, setScheduleMeta] = useState<{
     monthTitle: string;
     employeesCount: number;
@@ -232,9 +255,10 @@ export default function App() {
   const [equipmentEntries, setEquipmentEntries] = useState<EquipmentShiftEntry[]>([]);
   const [equipmentMeta, setEquipmentMeta] = useState<{
     shiftCount: number;
+    downtimeCount: number;
     elecMultiplier: number;
     saveState: 'idle' | 'saving' | 'saved_server' | 'saved_browser';
-  }>({ shiftCount: 0, elecMultiplier: 200, saveState: 'idle' });
+  }>({ shiftCount: 0, downtimeCount: 0, elecMultiplier: 200, saveState: 'idle' });
 
   const [activeView, setActiveView] = useState<ActiveView>('overview');
   const [inspectorTarget, setInspectorTarget] = useState<InspectorTarget>(null);
@@ -396,6 +420,7 @@ export default function App() {
         setEquipmentEntries(loaded.doc.entries);
         setEquipmentMeta({
           shiftCount: loaded.doc.entries.length,
+          downtimeCount: loaded.doc.downtimes?.length ?? 0,
           elecMultiplier: loaded.doc.settings.elecMultiplier,
           saveState: loaded.storageMode === 'server' ? 'saved_server' : 'saved_browser',
         });
@@ -519,6 +544,11 @@ export default function App() {
   const handleUpdateScreensaverTimeout = useCallback((nextMinutes: ScreensaverTimeoutMinutes) => {
     setScreensaverTimeoutMin(nextMinutes);
     saveScreensaverTimeoutMinutes(nextMinutes);
+  }, []);
+
+  const handleUpdateScreensaverTheme = useCallback((nextTheme: ScreensaverTheme) => {
+    setScreensaverTheme(nextTheme);
+    saveScreensaverTheme(nextTheme);
   }, []);
 
   // Configurable auto-activation of the 3D АГНКС «Лимон» screensaver on user inactivity
@@ -1165,6 +1195,12 @@ export default function App() {
       count: equipmentMeta.shiftCount || undefined,
     },
     { id: 'density', label: 'Контроль плотности', icon: Gauge },
+    {
+      id: 'downtime',
+      label: 'Простои',
+      icon: Wrench,
+      count: equipmentMeta.downtimeCount || undefined,
+    },
     { id: 'moto', label: 'Моточасы', icon: Clock },
     { id: 'balance', label: 'Баланс газа', icon: Scale },
     { id: 'kso', label: 'КСО', icon: Layers },
@@ -1246,6 +1282,12 @@ export default function App() {
     setMobileNavOpen(false);
   };
 
+  const handleCashierNavClick = (sub: CashierSubView) => {
+    setActiveModule('cashier');
+    setCashierSubView(sub);
+    setMobileNavOpen(false);
+  };
+
   const handleAdminNavClick = (sub: 'activity' | 'users') => {
     setActiveModule('admin');
     setAdminSubView(sub);
@@ -1253,10 +1295,10 @@ export default function App() {
   };
 
   const renderSidebarContent = (isCompact: boolean, isMobile = false) => (
-    <div className="flex flex-col h-full bg-white dark:bg-[#1B1F24] border-r border-[#D4DAE1] dark:border-[#3A414B]">
+    <div className="flex flex-col h-full glass-sidebar">
       {/* Brand Wordmark + Collapse/Expand Toggle */}
       <div
-        className={`h-14 border-b border-[#D4DAE1] dark:border-[#3A414B] flex items-center shrink-0 ${
+        className={`h-14 border-b border-[#1E293B]/[0.07] dark:border-white/[0.07] flex items-center shrink-0 ${
           isCompact ? 'justify-center px-2' : 'justify-between px-4'
         }`}
       >
@@ -1272,12 +1314,12 @@ export default function App() {
             viewBox="0 0 24 24"
             fill="none"
             aria-hidden="true"
-            className="shrink-0"
+            className="shrink-0 drop-shadow-[0_4px_10px_rgba(18,20,23,0.18)]"
           >
             <rect
               width="24"
               height="24"
-              rx="6"
+              rx="7"
               className="fill-[#121417] dark:fill-[#23282F]"
             />
             <path
@@ -1306,7 +1348,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setMobileNavOpen(false)}
-            className="p-1 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]"
+            className="p-1.5 rounded-lg text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/60 dark:hover:bg-white/[0.08] transition-colors"
             aria-label="Закрыть меню"
           >
             <X className="w-5 h-5" />
@@ -1317,7 +1359,7 @@ export default function App() {
             onClick={() => setCollapsedPersist(!sidebarCollapsed)}
             title={sidebarCollapsed ? 'Закрепить панель развёрнутой' : 'Свернуть панель влево'}
             aria-label={sidebarCollapsed ? 'Развернуть панель' : 'Свернуть панель'}
-            className="p-1.5 rounded-md text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F] transition-colors shrink-0"
+            className="p-1.5 rounded-xl text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/70 dark:hover:bg-white/[0.08] transition-colors shrink-0"
           >
             {sidebarCollapsed ? (
               <PanelLeftOpen className="w-4 h-4" />
@@ -1330,13 +1372,13 @@ export default function App() {
 
       {/* Explicit Expand Button in Collapsed Icon Strip */}
       {isCompact && !isMobile && (
-        <div className="px-2 pt-2.5 pb-1.5 border-b border-[#D4DAE1] dark:border-[#3A414B] flex justify-center shrink-0">
+        <div className="px-2 pt-2.5 pb-2 border-b border-[#1E293B]/[0.07] dark:border-white/[0.07] flex justify-center shrink-0">
           <button
             type="button"
             onClick={() => setCollapsedPersist(false)}
             title="Развернуть левую панель"
             aria-label="Развернуть левую панель"
-            className="w-9 h-9 inline-flex items-center justify-center rounded-md bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] text-[#121417] dark:text-[#F3F5F7] hover:bg-[#E6C800] hover:text-[#121417] hover:border-[#E6C800] transition-colors"
+            className="w-9 h-9 inline-flex items-center justify-center rounded-xl glass-control text-[#121417] dark:text-[#F3F5F7] hover:bg-[#E6C800] hover:text-[#121417] hover:border-[#E6C800] transition-all duration-150"
           >
             <PanelLeftOpen className="w-4 h-4" />
           </button>
@@ -1345,13 +1387,13 @@ export default function App() {
 
       {/* Top-Level Module Switcher (Cards module is hidden for Operators) */}
       <div
-        className={`border-b border-[#D4DAE1] dark:border-[#3A414B] shrink-0 ${
-          isCompact ? 'px-2 py-2' : 'px-3 pt-3 pb-2'
+        className={`border-b border-[#1E293B]/[0.07] dark:border-white/[0.07] shrink-0 ${
+          isCompact ? 'px-2 py-2' : 'px-3 pt-3 pb-2.5'
         }`}
       >
         {canAccessCards ? (
           isCompact ? (
-            <div className="flex flex-col items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
+            <div className="flex flex-col items-center gap-1 p-1 glass-segmented rounded-xl">
               {currentUser.role !== 'manager' && (
                 <button
                   type="button"
@@ -1361,10 +1403,10 @@ export default function App() {
                   }}
                   title="Сводка за смену"
                   aria-label="Сводка за смену"
-                  className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
+                  className={`w-8 h-8 inline-flex items-center justify-center rounded-lg transition-all duration-150 ${
                     activeModule === 'digest'
-                      ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                      ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/60 dark:hover:bg-white/[0.06]'
                   }`}
                 >
                   <ClipboardList className="w-4 h-4" />
@@ -1378,10 +1420,10 @@ export default function App() {
                 }}
                 title="Контроль дисконтных карт"
                 aria-label="Контроль дисконтных карт"
-                className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
+                className={`w-8 h-8 inline-flex items-center justify-center rounded-lg transition-all duration-150 ${
                   activeModule === 'audit'
-                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/60 dark:hover:bg-white/[0.06]'
                 }`}
               >
                 <CreditCard className="w-4 h-4" />
@@ -1394,11 +1436,11 @@ export default function App() {
                 }}
                 title="Оборудование"
                 aria-label="Оборудование"
-                className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
+                className={`w-8 h-8 inline-flex items-center justify-center rounded-lg transition-all duration-150 ${
                   activeModule === 'equipment' ||
                   (currentUser.role === 'manager' && activeModule === 'digest')
-                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/60 dark:hover:bg-white/[0.06]'
                 }`}
               >
                 <Gauge className="w-4 h-4" />
@@ -1411,27 +1453,40 @@ export default function App() {
                 }}
                 title="График сменности"
                 aria-label="График сменности"
-                className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
+                className={`w-8 h-8 inline-flex items-center justify-center rounded-lg transition-all duration-150 ${
                   activeModule === 'schedule'
-                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/60 dark:hover:bg-white/[0.06]'
                 }`}
               >
                 <CalendarDays className="w-4 h-4" />
               </button>
+              <button
+                type="button"
+                onClick={() => handleCashierNavClick('entry')}
+                title="Касса — сдача смены"
+                aria-label="Касса — сдача смены"
+                className={`w-8 h-8 inline-flex items-center justify-center rounded-lg transition-all duration-150 ${
+                  activeModule === 'cashier'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/60 dark:hover:bg-white/[0.06]'
+                }`}
+              >
+                <Banknote className="w-4 h-4" />
+              </button>
             </div>
           ) : currentUser.role === 'manager' ? (
-            <div className="flex flex-col gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
+            <div className="flex flex-col gap-1 p-1 glass-segmented rounded-xl">
               <button
                 type="button"
                 onClick={() => {
                   setActiveModule('audit');
                   setMobileNavOpen(false);
                 }}
-                className={`w-full inline-flex items-center justify-start gap-2 px-2.5 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                className={`w-full inline-flex items-center justify-start gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
                   activeModule === 'audit'
-                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/55 dark:hover:bg-white/[0.06]'
                 }`}
               >
                 <CreditCard className="w-3.5 h-3.5 shrink-0" />
@@ -1443,10 +1498,10 @@ export default function App() {
                   setActiveModule('equipment');
                   setMobileNavOpen(false);
                 }}
-                className={`w-full inline-flex items-center justify-start gap-2 px-2.5 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                className={`w-full inline-flex items-center justify-start gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
                   activeModule === 'equipment' || activeModule === 'digest'
-                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/55 dark:hover:bg-white/[0.06]'
                 }`}
               >
                 <Gauge className="w-3.5 h-3.5 shrink-0" />
@@ -1458,14 +1513,26 @@ export default function App() {
                   setActiveModule('schedule');
                   setMobileNavOpen(false);
                 }}
-                className={`w-full inline-flex items-center justify-start gap-2 px-2.5 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                className={`w-full inline-flex items-center justify-start gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
                   activeModule === 'schedule'
-                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/55 dark:hover:bg-white/[0.06]'
                 }`}
               >
                 <CalendarDays className="w-3.5 h-3.5 shrink-0" />
                 График сменности
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCashierNavClick('entry')}
+                className={`w-full inline-flex items-center justify-start gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
+                  activeModule === 'cashier'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/55 dark:hover:bg-white/[0.06]'
+                }`}
+              >
+                <Banknote className="w-3.5 h-3.5 shrink-0" />
+                Касса (сдача смены)
               </button>
             </div>
           ) : (
@@ -1476,25 +1543,25 @@ export default function App() {
                   setActiveModule('digest');
                   setMobileNavOpen(false);
                 }}
-                className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
                   activeModule === 'digest'
-                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                    : 'bg-[#ECEFF2] dark:bg-[#121417] text-[#121417] dark:text-[#F3F5F7] hover:bg-[#E2E6EC] dark:hover:bg-[#1F242B]'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
+                    : 'glass-control text-[#121417] dark:text-[#F3F5F7] hover:bg-white/90 dark:hover:bg-white/[0.1]'
                 }`}
               >
                 <ClipboardList className="w-3.5 h-3.5 shrink-0" />
                 Сводка за смену
               </button>
-              <div className="grid grid-cols-2 gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
+              <div className="grid grid-cols-2 gap-1 p-1 glass-segmented rounded-xl">
                 <button
                   type="button"
                   onClick={() => {
                     setActiveModule('audit');
                     setMobileNavOpen(false);
                   }}
-                  className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
                     activeModule === 'audit'
-                      ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                      ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
                       : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                   }`}
                 >
@@ -1507,9 +1574,9 @@ export default function App() {
                     setActiveModule('equipment');
                     setMobileNavOpen(false);
                   }}
-                  className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
                     activeModule === 'equipment'
-                      ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                      ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
                       : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                   }`}
                 >
@@ -1517,52 +1584,93 @@ export default function App() {
                   Оборудование
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveModule('schedule');
-                  setMobileNavOpen(false);
-                }}
-                className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                  activeModule === 'schedule'
-                    ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                    : 'bg-[#ECEFF2] dark:bg-[#121417] text-[#121417] dark:text-[#F3F5F7] hover:bg-[#E2E6EC] dark:hover:bg-[#1F242B]'
-                }`}
-              >
-                <CalendarDays className="w-3.5 h-3.5 shrink-0" />
-                График сменности
-              </button>
+              <div className="grid grid-cols-2 gap-1 p-1 glass-segmented rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveModule('schedule');
+                    setMobileNavOpen(false);
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
+                    activeModule === 'schedule'
+                      ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                  }`}
+                >
+                  <CalendarDays className="w-3.5 h-3.5 shrink-0" />
+                  График
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCashierNavClick('entry')}
+                  className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
+                    activeModule === 'cashier'
+                      ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                  }`}
+                >
+                  <Banknote className="w-3.5 h-3.5 shrink-0" />
+                  Касса
+                </button>
+              </div>
             </div>
           )
         ) : isCompact ? (
-          <div className="flex flex-col items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
+          <div className="flex flex-col items-center gap-1 p-1 glass-segmented rounded-xl">
             <button
               type="button"
               onClick={() => handleEquipmentNavClick('journal')}
               title="Журнал показателей"
               aria-label="Журнал показателей"
-              className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
+              className={`w-8 h-8 inline-flex items-center justify-center rounded-lg transition-all duration-150 ${
                 activeModule === 'equipment'
-                  ? 'bg-[#E6C800] text-[#121417] shadow-xs'
+                  ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
                   : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
               }`}
             >
               <Gauge className="w-4 h-4" />
             </button>
+            <button
+              type="button"
+              onClick={() => handleCashierNavClick('entry')}
+              title="Касса — сдача смены"
+              aria-label="Касса — сдача смены"
+              className={`w-8 h-8 inline-flex items-center justify-center rounded-lg transition-all duration-150 ${
+                activeModule === 'cashier'
+                  ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
+                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+              }`}
+            >
+              <Banknote className="w-4 h-4" />
+            </button>
           </div>
         ) : (
-          <button
-            type="button"
-            onClick={() => handleEquipmentNavClick('journal')}
-            className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
-              activeModule === 'equipment'
-                ? 'bg-[#E6C800] text-[#121417] shadow-xs'
-                : 'bg-[#ECEFF2] dark:bg-[#121417] text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-            }`}
-          >
-            <Gauge className="w-3.5 h-3.5 shrink-0" />
-            Журнал показателей
-          </button>
+          <div className="grid grid-cols-2 gap-1 p-1 glass-segmented rounded-xl">
+            <button
+              type="button"
+              onClick={() => handleEquipmentNavClick('journal')}
+              className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
+                activeModule === 'equipment'
+                  ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
+                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+              }`}
+            >
+              <Gauge className="w-3.5 h-3.5 shrink-0" />
+              Оборудование
+            </button>
+            <button
+              type="button"
+              onClick={() => handleCashierNavClick('entry')}
+              className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
+                activeModule === 'cashier'
+                  ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
+                  : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+              }`}
+            >
+              <Banknote className="w-3.5 h-3.5 shrink-0" />
+              Касса
+            </button>
+          </div>
         )}
       </div>
 
@@ -1572,7 +1680,74 @@ export default function App() {
           isCompact ? 'px-2 py-3 space-y-1.5 flex flex-col items-center' : 'px-3 py-4 space-y-1'
         }`}
       >
-        {activeModule === 'schedule' && canAccessCards
+        {activeModule === 'cashier'
+          ? (
+              [
+                { id: 'entry' as CashierSubView, label: 'Сдача смены', icon: Printer },
+                {
+                  id: 'archive' as CashierSubView,
+                  label: 'Архив квитанций',
+                  icon: Archive,
+                  count: cashierMeta.archiveCount || undefined,
+                },
+              ] as { id: CashierSubView; label: string; icon: typeof Printer; count?: number }[]
+            ).map((item) => {
+              const Icon = item.icon;
+              const isActive = cashierSubView === item.id;
+              if (isCompact) {
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleCashierNavClick(item.id)}
+                    title={item.label}
+                    aria-label={item.label}
+                    className={`w-9 h-9 inline-flex items-center justify-center rounded-xl transition-all duration-150 shrink-0 ${
+                      isActive
+                        ? 'bg-[#181B22] dark:bg-white/[0.12] text-[#F3F5F7] shadow-[0_8px_18px_-6px_rgba(15,23,42,0.42)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.55)] dark:ring-1 dark:ring-inset dark:ring-white/[0.14]'
+                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-white/70 dark:hover:bg-white/[0.07] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        isActive ? 'text-[#E6C800]' : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                      }`}
+                    />
+                  </button>
+                );
+              }
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleCashierNavClick(item.id)}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-medium transition-all duration-150 whitespace-nowrap ${
+                    isActive
+                      ? 'bg-[#181B22] dark:bg-white/[0.12] text-[#F3F5F7] shadow-[0_8px_18px_-6px_rgba(15,23,42,0.38)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.55)] dark:ring-1 dark:ring-inset dark:ring-white/[0.14]'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-white/70 dark:hover:bg-white/[0.07] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2.5 truncate">
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        isActive ? 'text-[#E6C800]' : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                      }`}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.count !== undefined && (
+                    <span
+                      className={`font-mono tabular-nums text-[11px] shrink-0 ${
+                        isActive ? 'text-[#E6C800]' : 'text-[#7A8491] dark:text-[#7B8591]'
+                      }`}
+                    >
+                      {formatInt(item.count)}
+                    </span>
+                  )}
+                </button>
+              );
+            })
+          : activeModule === 'schedule' && canAccessCards
           ? (
               [
                 { id: 'editor' as ScheduleSubView, label: 'График на месяц', icon: Table2 },
@@ -1591,10 +1766,10 @@ export default function App() {
                     onClick={() => handleScheduleNavClick(item.id)}
                     title={item.label}
                     aria-label={item.label}
-                    className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors shrink-0 ${
+                    className={`w-9 h-9 inline-flex items-center justify-center rounded-xl transition-all duration-150 shrink-0 ${
                       isActive
-                        ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                        ? 'bg-[#181B22] dark:bg-white/[0.12] text-[#F3F5F7] shadow-[0_8px_18px_-6px_rgba(15,23,42,0.42)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.55)] dark:ring-1 dark:ring-inset dark:ring-white/[0.14]'
+                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-white/70 dark:hover:bg-white/[0.07] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                     }`}
                   >
                     <Icon
@@ -1610,10 +1785,10 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => handleScheduleNavClick(item.id)}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-all duration-150 whitespace-nowrap ${
                     isActive
-                      ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
-                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                      ? 'bg-[#181B22] dark:bg-white/[0.12] text-[#F3F5F7] shadow-[0_8px_18px_-6px_rgba(15,23,42,0.38)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.55)] dark:ring-1 dark:ring-inset dark:ring-white/[0.14]'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-white/70 dark:hover:bg-white/[0.07] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                   }`}
                 >
                   <Icon
@@ -1641,10 +1816,10 @@ export default function App() {
                         onClick={() => handleEquipmentNavClick(item.id)}
                         title={item.label}
                         aria-label={item.label}
-                        className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors shrink-0 ${
+                        className={`w-9 h-9 inline-flex items-center justify-center rounded-xl transition-all duration-150 shrink-0 ${
                           isActive
-                            ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
-                            : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                            ? 'bg-[#181B22] dark:bg-white/[0.12] text-[#F3F5F7] shadow-[0_8px_18px_-6px_rgba(15,23,42,0.42)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.55)] dark:ring-1 dark:ring-inset dark:ring-white/[0.14]'
+                            : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-white/70 dark:hover:bg-white/[0.07] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                         }`}
                       >
                         <Icon
@@ -1660,10 +1835,10 @@ export default function App() {
                       key={item.id}
                       type="button"
                       onClick={() => handleEquipmentNavClick(item.id)}
-                      className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                      className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-medium transition-all duration-150 whitespace-nowrap ${
                         isActive
-                          ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
-                          : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                          ? 'bg-[#181B22] dark:bg-white/[0.12] text-[#F3F5F7] shadow-[0_8px_18px_-6px_rgba(15,23,42,0.38)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.55)] dark:ring-1 dark:ring-inset dark:ring-white/[0.14]'
+                          : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-white/70 dark:hover:bg-white/[0.07] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                       }`}
                     >
                       <span className="inline-flex items-center gap-2.5 truncate">
@@ -1696,10 +1871,10 @@ export default function App() {
                       }}
                       title="Сводка за смену"
                       aria-label="Сводка за смену"
-                      className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors shrink-0 ${
+                      className={`w-9 h-9 inline-flex items-center justify-center rounded-xl transition-all duration-150 shrink-0 ${
                         activeModule === 'digest'
-                          ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
-                          : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                          ? 'bg-[#181B22] dark:bg-white/[0.12] text-[#F3F5F7] shadow-[0_8px_18px_-6px_rgba(15,23,42,0.42)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.55)] dark:ring-1 dark:ring-inset dark:ring-white/[0.14]'
+                          : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-white/70 dark:hover:bg-white/[0.07] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                       }`}
                     >
                       <ClipboardList
@@ -1717,10 +1892,10 @@ export default function App() {
                         setActiveModule('digest');
                         setMobileNavOpen(false);
                       }}
-                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-all duration-150 whitespace-nowrap ${
                         activeModule === 'digest'
-                          ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
-                          : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                          ? 'bg-[#181B22] dark:bg-white/[0.12] text-[#F3F5F7] shadow-[0_8px_18px_-6px_rgba(15,23,42,0.38)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.55)] dark:ring-1 dark:ring-inset dark:ring-white/[0.14]'
+                          : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-white/70 dark:hover:bg-white/[0.07] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                       }`}
                     >
                       <ClipboardList
@@ -1746,10 +1921,10 @@ export default function App() {
                     onClick={() => handleNavClick(item.id)}
                     title={item.label}
                     aria-label={item.label}
-                    className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors shrink-0 ${
+                    className={`w-9 h-9 inline-flex items-center justify-center rounded-xl transition-all duration-150 shrink-0 ${
                       isActive
-                        ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                        ? 'bg-[#181B22] dark:bg-white/[0.12] text-[#F3F5F7] shadow-[0_8px_18px_-6px_rgba(15,23,42,0.42)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.55)] dark:ring-1 dark:ring-inset dark:ring-white/[0.14]'
+                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-white/70 dark:hover:bg-white/[0.07] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                     }`}
                   >
                     <Icon
@@ -1765,10 +1940,10 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => handleNavClick(item.id)}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-medium transition-all duration-150 whitespace-nowrap ${
                     isActive
-                      ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
-                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                      ? 'bg-[#181B22] dark:bg-white/[0.12] text-[#F3F5F7] shadow-[0_8px_18px_-6px_rgba(15,23,42,0.38)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.55)] dark:ring-1 dark:ring-inset dark:ring-white/[0.14]'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-white/70 dark:hover:bg-white/[0.07] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                   }`}
                 >
                   <span className="inline-flex items-center gap-2.5 truncate">
@@ -1798,7 +1973,7 @@ export default function App() {
 
         {/* System / Administration Links (Activity Log + Admin Users/Roles) */}
         <div
-          className={`pt-3 mt-3 border-t border-[#D4DAE1] dark:border-[#3A414B] ${
+          className={`pt-3 mt-3 border-t border-[#1E293B]/[0.07] dark:border-white/[0.07] ${
             isCompact ? 'flex flex-col items-center gap-1.5 w-full' : 'space-y-1'
           }`}
         >
@@ -1815,10 +1990,10 @@ export default function App() {
                 onClick={() => handleAdminNavClick('activity')}
                 title="Журнал действий"
                 aria-label="Журнал действий"
-                className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors shrink-0 ${
+                className={`w-9 h-9 inline-flex items-center justify-center rounded-xl transition-all duration-150 shrink-0 ${
                   activeModule === 'admin' && adminSubView === 'activity'
-                    ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
-                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                    ? 'bg-[#181B22] dark:bg-white/[0.12] text-[#F3F5F7] shadow-[0_8px_18px_-6px_rgba(15,23,42,0.42)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.55)] dark:ring-1 dark:ring-inset dark:ring-white/[0.14]'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-white/70 dark:hover:bg-white/[0.07] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                 }`}
               >
                 <History
@@ -1835,10 +2010,10 @@ export default function App() {
                   onClick={() => handleAdminNavClick('users')}
                   title="Пользователи и роли"
                   aria-label="Пользователи и роли"
-                  className={`w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors shrink-0 ${
+                  className={`w-9 h-9 inline-flex items-center justify-center rounded-xl transition-all duration-150 shrink-0 ${
                     activeModule === 'admin' && adminSubView === 'users'
-                      ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
-                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                      ? 'bg-[#181B22] dark:bg-white/[0.12] text-[#F3F5F7] shadow-[0_8px_18px_-6px_rgba(15,23,42,0.42)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.55)] dark:ring-1 dark:ring-inset dark:ring-white/[0.14]'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-white/70 dark:hover:bg-white/[0.07] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                   }`}
                 >
                   <Shield
@@ -1856,10 +2031,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleAdminNavClick('activity')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-all duration-150 whitespace-nowrap ${
                   activeModule === 'admin' && adminSubView === 'activity'
-                    ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
-                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                    ? 'bg-[#181B22] dark:bg-white/[0.12] text-[#F3F5F7] shadow-[0_8px_18px_-6px_rgba(15,23,42,0.38)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.55)] dark:ring-1 dark:ring-inset dark:ring-white/[0.14]'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-white/70 dark:hover:bg-white/[0.07] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                 }`}
               >
                 <History
@@ -1875,10 +2050,10 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => handleAdminNavClick('users')}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-all duration-150 whitespace-nowrap ${
                     activeModule === 'admin' && adminSubView === 'users'
-                      ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] dark:ring-1 dark:ring-inset dark:ring-[#3A414B]'
-                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]/80 hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                      ? 'bg-[#181B22] dark:bg-white/[0.12] text-[#F3F5F7] shadow-[0_8px_18px_-6px_rgba(15,23,42,0.38)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.55)] dark:ring-1 dark:ring-inset dark:ring-white/[0.14]'
+                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-white/70 dark:hover:bg-white/[0.07] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                   }`}
                 >
                   <Shield
@@ -1898,7 +2073,7 @@ export default function App() {
 
       {/* Theme & Screensaver Controls */}
       <div
-        className={`border-t border-[#D4DAE1] dark:border-[#3A414B] shrink-0 ${
+        className={`border-t border-[#1E293B]/[0.07] dark:border-white/[0.07] shrink-0 ${
           isCompact ? 'px-2 py-2.5 flex flex-col items-center gap-1.5' : 'px-3 py-2.5 space-y-2'
         }`}
       >
@@ -1909,7 +2084,7 @@ export default function App() {
               onClick={toggleTheme}
               title={isDark ? 'Включить светлую тему' : 'Включить тёмную тему'}
               aria-label={isDark ? 'Включить светлую тему' : 'Включить тёмную тему'}
-              className="w-9 h-9 inline-flex items-center justify-center rounded-md bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] text-[#121417] dark:text-[#E6C800] hover:bg-[#E6C800] hover:text-[#121417] hover:border-[#E6C800] transition-colors"
+              className="w-9 h-9 inline-flex items-center justify-center rounded-xl glass-control text-[#121417] dark:text-[#E6C800] hover:bg-[#E6C800] hover:text-[#121417] hover:border-[#E6C800] transition-all duration-150"
             >
               {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
@@ -1921,13 +2096,21 @@ export default function App() {
               }}
               title={
                 screensaverTimeoutMin > 0
-                  ? `Запустить скринсейвер (авто: ${screensaverTimeoutMin} мин)`
-                  : 'Запустить скринсейвер'
+                  ? `Запустить ${screensaverTheme === 'newyear' ? 'новогодний ' : ''}скринсейвер (авто: ${screensaverTimeoutMin} мин)`
+                  : `Запустить ${screensaverTheme === 'newyear' ? 'новогодний ' : ''}скринсейвер`
               }
               aria-label="Запустить скринсейвер"
-              className="w-9 h-9 inline-flex items-center justify-center rounded-md bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] text-[#121417] dark:text-[#A7B0BA] hover:bg-[#E6C800] hover:text-[#121417] hover:border-[#E6C800] transition-colors"
+              className={`w-9 h-9 inline-flex items-center justify-center rounded-xl glass-control hover:bg-[#E6C800] hover:text-[#121417] hover:border-[#E6C800] transition-all duration-150 ${
+                screensaverTheme === 'newyear'
+                  ? 'text-[#0284C7] dark:text-[#7DD3FC]'
+                  : 'text-[#121417] dark:text-[#A7B0BA]'
+              }`}
             >
-              <MonitorPlay className="w-4 h-4" />
+              {screensaverTheme === 'newyear' ? (
+                <Snowflake className="w-4 h-4" />
+              ) : (
+                <MonitorPlay className="w-4 h-4" />
+              )}
             </button>
           </>
         ) : (
@@ -1935,15 +2118,15 @@ export default function App() {
             <div
               role="group"
               aria-label="Тема оформления"
-              className="grid grid-cols-2 gap-1 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg"
+              className="grid grid-cols-2 gap-1 p-1 glass-segmented rounded-xl"
             >
               <button
                 type="button"
                 onClick={() => setTheme('light')}
                 aria-pressed={theme === 'light'}
-                className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
                   theme === 'light'
-                    ? 'bg-white text-[#121417] shadow-xs'
+                    ? 'glass-tab-active'
                     : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                 }`}
               >
@@ -1954,9 +2137,9 @@ export default function App() {
                 type="button"
                 onClick={() => setTheme('dark')}
                 aria-pressed={theme === 'dark'}
-                className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
                   theme === 'dark'
-                    ? 'bg-[#23282F] text-[#E6C800] shadow-xs ring-1 ring-inset ring-[#3A414B]'
+                    ? 'glass-tab-active text-[#E6C800]'
                     : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                 }`}
               >
@@ -1972,10 +2155,18 @@ export default function App() {
                   setMobileNavOpen(false);
                   setScreensaverOpen(true);
                 }}
-                title="Включить 3D-скринсейвер станции"
-                className="flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold bg-[#F4F5F7] dark:bg-[#23282F] hover:bg-[#E6C800] hover:text-[#121417] text-[#121417] dark:text-[#F3F5F7] border border-[#D4DAE1] dark:border-[#3A414B] hover:border-[#E6C800] rounded-md transition-colors whitespace-nowrap"
+                title={
+                  screensaverTheme === 'newyear'
+                    ? 'Включить новогодний 3D-скринсейвер станции'
+                    : 'Включить 3D-скринсейвер станции'
+                }
+                className="flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold glass-control hover:bg-[#E6C800] hover:text-[#121417] text-[#121417] dark:text-[#F3F5F7] hover:border-[#E6C800] rounded-xl transition-all duration-150 whitespace-nowrap"
               >
-                <MonitorPlay className="w-3.5 h-3.5 shrink-0" />
+                {screensaverTheme === 'newyear' ? (
+                  <Snowflake className="w-3.5 h-3.5 shrink-0 text-[#0284C7] dark:text-[#7DD3FC]" />
+                ) : (
+                  <MonitorPlay className="w-3.5 h-3.5 shrink-0" />
+                )}
                 <span className="truncate">Скринсейвер</span>
               </button>
               <select
@@ -1985,7 +2176,7 @@ export default function App() {
                 onChange={(e) =>
                   handleUpdateScreensaverTimeout(Number(e.target.value) as ScreensaverTimeoutMinutes)
                 }
-                className="px-2 py-1.5 text-[11px] font-medium bg-[#F4F5F7] dark:bg-[#121417] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7] outline-none focus:border-[#E6C800] shrink-0"
+                className="px-2 py-1.5 text-[11px] font-medium glass-control rounded-xl text-[#121417] dark:text-[#F3F5F7] outline-none focus:border-[#E6C800] shrink-0"
               >
                 {SCREENSAVER_TIMEOUT_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -1994,14 +2185,68 @@ export default function App() {
                 ))}
               </select>
             </div>
+
+            <div
+              role="group"
+              aria-label="Версия скринсейвера"
+              className="grid grid-cols-2 gap-1 p-1 glass-segmented rounded-xl"
+            >
+              <button
+                type="button"
+                onClick={() => handleUpdateScreensaverTheme('newyear')}
+                aria-pressed={screensaverTheme === 'newyear'}
+                className={`inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
+                  screensaverTheme === 'newyear'
+                    ? 'glass-tab-active text-[#0284C7] dark:text-[#7DD3FC]'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                }`}
+              >
+                <Snowflake className="w-3 h-3 shrink-0" />
+                Новый год
+              </button>
+              <button
+                type="button"
+                onClick={() => handleUpdateScreensaverTheme('standard')}
+                aria-pressed={screensaverTheme === 'standard'}
+                className={`inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
+                  screensaverTheme === 'standard'
+                    ? 'glass-tab-active'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                }`}
+              >
+                <MonitorPlay className="w-3 h-3 shrink-0" />
+                Обычный
+              </button>
+            </div>
           </>
         )}
       </div>
 
       {/* Quiet Loaded Data Context (hidden in collapsed icon-only rail) */}
       {!isCompact && activeModule !== 'admin' &&
-        (activeModule === 'schedule' && canAccessCards ? (
-          <div className="px-4 py-3 border-t border-[#D4DAE1] dark:border-[#3A414B] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] space-y-1.5 shrink-0">
+        (activeModule === 'cashier' ? (
+          <div className="px-4 py-3 border-t border-[#1E293B]/[0.07] dark:border-white/[0.07] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] space-y-1.5 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <span>В архиве:</span>
+              <span className="font-mono tabular-nums font-medium text-[#121417] dark:text-[#F3F5F7]">
+                {formatInt(cashierMeta.archiveCount)} шт.
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span>Сдано сегодня:</span>
+              <span className="font-mono tabular-nums font-medium text-[#2E8B3C] dark:text-[#46B958]">
+                {formatInt(cashierMeta.todayTotal)} ₽
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span>Сохранение:</span>
+              <span className="font-medium text-[#121417] dark:text-[#F3F5F7]">
+                {cashierMeta.storageMode === 'server' ? 'ПК сервера' : 'Браузер'}
+              </span>
+            </div>
+          </div>
+        ) : activeModule === 'schedule' && canAccessCards ? (
+          <div className="px-4 py-3 border-t border-[#1E293B]/[0.07] dark:border-white/[0.07] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] space-y-1.5 shrink-0">
             <div className="flex items-center justify-between gap-2">
               <span>Период:</span>
               <span className="font-medium text-[#121417] dark:text-[#F3F5F7]">
@@ -2034,7 +2279,7 @@ export default function App() {
             </div>
           </div>
         ) : activeModule === 'audit' ? (
-          <div className="px-4 py-3 border-t border-[#D4DAE1] dark:border-[#3A414B] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] space-y-1.5 shrink-0">
+          <div className="px-4 py-3 border-t border-[#1E293B]/[0.07] dark:border-white/[0.07] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] space-y-1.5 shrink-0">
             <div className="flex items-center justify-between gap-2">
               <span>Shelf:</span>
               <span
@@ -2071,7 +2316,7 @@ export default function App() {
             </div>
           </div>
         ) : (
-          <div className="px-4 py-3 border-t border-[#D4DAE1] dark:border-[#3A414B] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] space-y-1.5 shrink-0">
+          <div className="px-4 py-3 border-t border-[#1E293B]/[0.07] dark:border-white/[0.07] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] space-y-1.5 shrink-0">
             <div className="flex items-center justify-between gap-2">
               <span>Сохранение:</span>
               <span className="font-medium text-[#121417] dark:text-[#F3F5F7]">
@@ -2105,7 +2350,7 @@ export default function App() {
 
       {/* Current User & Session Actions */}
       <div
-        className={`border-t border-[#D4DAE1] dark:border-[#3A414B] shrink-0 ${
+        className={`border-t border-[#1E293B]/[0.07] dark:border-white/[0.07] shrink-0 ${
           isCompact ? 'px-2 py-2.5 flex flex-col items-center gap-1.5' : 'px-3 py-2.5 space-y-2'
         }`}
       >
@@ -2220,7 +2465,7 @@ export default function App() {
   const isVisualSidebarCompact = sidebarCollapsed && !sidebarHoverExpanded;
 
   return (
-    <div className="min-h-screen bg-[#F4F5F7] dark:bg-[#121417] text-[#121417] dark:text-[#F3F5F7] flex print:block print:bg-white">
+    <div className="min-h-screen glass-canvas text-[#121417] dark:text-[#F3F5F7] flex print:block print:bg-white">
       {/* Hidden quick pickers */}
       <input
         ref={quickCsvInputRef}
@@ -2245,7 +2490,7 @@ export default function App() {
         <div
           className={`h-full transition-[width,box-shadow] duration-200 ${
             sidebarCollapsed && sidebarHoverExpanded
-              ? 'w-64 relative z-50 shadow-xl'
+              ? 'w-64 relative z-50 shadow-2xl'
               : sidebarCollapsed
                 ? 'w-14'
                 : 'w-64'
@@ -2259,7 +2504,7 @@ export default function App() {
       {mobileNavOpen && (
         <div className="fixed inset-0 z-50 lg:hidden print:hidden flex">
           <div
-            className="fixed inset-0 bg-[#121417]/40 dark:bg-black/70"
+            className="fixed inset-0 bg-[#0F172A]/35 dark:bg-black/65 backdrop-blur-xs"
             onClick={() => setMobileNavOpen(false)}
             aria-hidden="true"
           />
@@ -2271,11 +2516,11 @@ export default function App() {
       <HeaderPortalContext.Provider value={headerPortalValue}>
         <div className="flex-1 min-w-0 flex flex-col print:block">
           {/* Unified Action Header (renders active screen's toolbar directly here) */}
-          <header className="print:hidden min-h-14 py-2 bg-white dark:bg-[#23282F] border-b border-[#D4DAE1] dark:border-[#3A414B] px-3 sm:px-5 flex items-center gap-2.5 sticky top-0 z-30">
+          <header className="print:hidden min-h-14 py-2 glass-header px-3 sm:px-5 flex items-center gap-2.5 sticky top-0 z-30">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              className="lg:hidden p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] rounded-md shrink-0"
+              className="lg:hidden p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] rounded-xl hover:bg-white/60 dark:hover:bg-white/[0.08] shrink-0 transition-colors"
               aria-label="Открыть меню"
             >
               <Menu className="w-5 h-5" />
@@ -2304,7 +2549,9 @@ export default function App() {
                           ? 'Оборудование'
                           : activeModule === 'schedule'
                             ? 'Персонал'
-                            : 'Контроль и доступ'}
+                            : activeModule === 'cashier'
+                              ? 'Касса'
+                              : 'Контроль и доступ'}
                   </span>
                   <span className="hidden sm:inline text-[#BFC7D1] dark:text-[#3A414B]">/</span>
                   <h1 className="font-semibold text-[#121417] dark:text-[#F3F5F7] truncate">
@@ -2322,9 +2569,13 @@ export default function App() {
                                 : scheduleSubView === 'vacations'
                                   ? 'График отпусков'
                                   : 'График сменности'
-                            : adminSubView === 'users'
-                              ? 'Пользователи и роли'
-                              : 'Журнал действий'}
+                            : activeModule === 'cashier'
+                              ? cashierSubView === 'archive'
+                                ? 'Архив квитанций'
+                                : 'Сдача смены кассира'
+                              : adminSubView === 'users'
+                                ? 'Пользователи и роли'
+                                : 'Журнал действий'}
                   </h1>
                 </div>
 
@@ -2430,7 +2681,7 @@ export default function App() {
                   onClick={() => void handleLogout()}
                   title="Заблокировать станцию и вернуться в режим Оператора"
                   aria-label="В режим Оператора"
-                  className="inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md transition-colors whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] glass-control rounded-xl transition-all duration-150 whitespace-nowrap shrink-0"
                 >
                   <Lock className="w-3.5 h-3.5 shrink-0" />
                   {!hasHeaderToolbar && <span className="hidden sm:inline">В режим Оператора</span>}
@@ -2460,10 +2711,17 @@ export default function App() {
             className={`flex-1 w-full mx-auto ${
               activeModule === 'equipment' || activeModule === 'schedule'
                 ? 'max-w-full flex flex-col p-0 print:block'
-                : 'max-w-[1440px] p-3 sm:p-4'
+                : 'max-w-[1440px] p-3 sm:p-4 print:max-w-none print:p-0 print:block'
             }`}
           >
-            {activeModule === 'schedule' && canAccessCards ? (
+            {activeModule === 'cashier' ? (
+              <CashierModule
+                activeSubView={cashierSubView}
+                onSelectSubView={setCashierSubView}
+                userRole={currentUser.role}
+                onMetaChange={setCashierMeta}
+              />
+            ) : activeModule === 'schedule' && canAccessCards ? (
               <ShiftScheduleModule
                 activeSubView={scheduleSubView}
                 onSelectSubView={setScheduleSubView}
@@ -2620,8 +2878,8 @@ export default function App() {
 
       {/* Own Password Change Modal */}
       {pwModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#121417]/50 dark:bg-black/75">
-          <div className="w-full max-w-sm bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-xl p-5 space-y-4 shadow-xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/40 dark:bg-black/70 backdrop-blur-xs">
+          <div className="w-full max-w-sm glass-card-dense rounded-2xl p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
                 Смена пароля
@@ -2725,6 +2983,7 @@ export default function App() {
       {screensaverOpen && !showLaunchSplash && !loginModalOpen && (
         <ScreensaverOverlay
           shelfConnected={Boolean(shelfStatus?.configured)}
+          theme={screensaverTheme}
           userLabel={
             currentUser.isDefaultOperator
               ? 'Режим: Оператор'

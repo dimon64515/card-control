@@ -218,12 +218,12 @@ interface TooltipCardProps {
 }
 
 const ChartTooltipCard: React.FC<TooltipCardProps> = ({ title, subtitle, rows }) => (
-  <div className="bg-white dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-3 py-2 shadow-lg text-xs min-w-[180px]">
+  <div className="glass-tooltip rounded-xl px-3.5 py-2.5 text-xs min-w-[180px]">
     <div className="font-semibold text-[#121417] dark:text-[#F3F5F7] mb-0.5">{title}</div>
     {subtitle && (
       <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] mb-1">{subtitle}</div>
     )}
-    <div className="space-y-1 pt-1 border-t border-[#E6EAEF] dark:border-[#323943]">
+    <div className="space-y-1 pt-1.5 border-t border-[#1E293B]/[0.07] dark:border-white/[0.08]">
       {rows.map((r, i) => (
         <div key={i} className="flex items-center justify-between gap-4">
           <span className="inline-flex items-center gap-1.5 text-[#5B6470] dark:text-[#A7B0BA]">
@@ -499,7 +499,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
   }, [shiftFilter, compareMode, granularity]);
 
   // Chart colors
-  const chartGrid = isDark ? '#2B313A' : '#E5E9EF';
+  const chartGrid = isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(15, 23, 42, 0.065)';
   const chartAxis = isDark ? '#9BA5B1' : '#5B6470';
   const lemonFill = '#E6C800';
   const trendStroke = isDark ? '#60A5FA' : '#1D4ED8';
@@ -784,21 +784,35 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
 
   const primaryRibbonSignal = diagnostics.issues[0] ?? diagnostics.improvements[0] ?? null;
 
+  const diagnosticsBannerClass =
+    diagnostics.overallStatus === 'ok'
+      ? 'glass-banner-ok'
+      : diagnostics.overallStatus === 'warn'
+        ? 'glass-banner-warn'
+        : 'glass-banner-danger';
+
+  const diagnosticsIconBg =
+    diagnostics.overallStatus === 'ok'
+      ? 'bg-[#2E8B3C]/12 dark:bg-[#46B958]/16'
+      : diagnostics.overallStatus === 'warn'
+        ? 'bg-[#D97706]/14 dark:bg-[#E6C800]/16'
+        : 'bg-[#DC2626]/12 dark:bg-[#F87171]/16';
+
   return (
-    <div className="space-y-3">
+    <div className="space-y-3.5">
       {/* Clean Single-Row Header Bar */}
       <HeaderPortal>
         <div
           role="group"
           aria-label="Режим просмотра сводки"
-          className="inline-flex items-center gap-0.5 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg shrink-0"
+          className="inline-flex items-center gap-0.5 p-1 glass-segmented rounded-xl shrink-0"
         >
           <button
             type="button"
             onClick={() => openShiftDebrief(selectedShiftId)}
-            className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+            className={`px-3 py-1 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 ${
               viewScope === 'shift'
-                ? 'bg-[#E6C800] text-[#121417] font-semibold shadow-xs'
+                ? 'glass-tab-active font-semibold'
                 : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
             }`}
           >
@@ -807,9 +821,9 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
           <button
             type="button"
             onClick={() => applyPreset('7d')}
-            className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+            className={`px-3 py-1 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 ${
               viewScope === 'period' && activePreset === '7d'
-                ? 'bg-[#E6C800] text-[#121417] font-semibold shadow-xs'
+                ? 'glass-tab-active font-semibold'
                 : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
             }`}
           >
@@ -818,9 +832,9 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
           <button
             type="button"
             onClick={() => applyPreset('month')}
-            className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+            className={`px-3 py-1 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 ${
               viewScope === 'period' && activePreset === 'month'
-                ? 'bg-[#E6C800] text-[#121417] font-semibold shadow-xs'
+                ? 'glass-tab-active font-semibold'
                 : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
             }`}
           >
@@ -829,9 +843,9 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
           <button
             type="button"
             onClick={() => applyPreset('all')}
-            className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+            className={`px-3 py-1 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 ${
               viewScope === 'period' && activePreset === 'all'
-                ? 'bg-[#E6C800] text-[#121417] font-semibold shadow-xs'
+                ? 'glass-tab-active font-semibold'
                 : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
             }`}
           >
@@ -841,7 +855,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
 
         {viewScope === 'shift' && activeShiftDebrief ? (
           <div className="flex items-center gap-2 shrink-0">
-            <div className="inline-flex items-center bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
+            <div className="inline-flex items-center glass-control rounded-xl overflow-hidden">
               <button
                 type="button"
                 disabled={!activeShiftDebrief.prevShiftId}
@@ -850,7 +864,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                 }
                 title="Предыдущая смена"
                 aria-label="Предыдущая смена"
-                className="p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E] disabled:opacity-35 transition-colors"
+                className="p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/70 dark:hover:bg-white/[0.08] disabled:opacity-35 transition-colors"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -865,7 +879,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                 }
                 title="Следующая смена"
                 aria-label="Следующая смена"
-                className="p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E] disabled:opacity-35 transition-colors"
+                className="p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/70 dark:hover:bg-white/[0.08] disabled:opacity-35 transition-colors"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -883,20 +897,20 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
           </div>
         ) : (
           <div className="flex items-center gap-2 shrink-0">
-            <div className="inline-flex items-center bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
+            <div className="inline-flex items-center glass-control rounded-xl overflow-hidden">
               <button
                 type="button"
                 onClick={() => shiftByPeriod(-1)}
                 title="Предыдущий период"
                 aria-label="Предыдущий период"
-                className="p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E] transition-colors"
+                className="p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/70 dark:hover:bg-white/[0.08] transition-colors"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
               <button
                 type="button"
                 onClick={() => setFiltersOpen((v) => !v)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-mono tabular-nums font-medium text-[#121417] dark:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E] transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-mono tabular-nums font-medium text-[#121417] dark:text-[#F3F5F7] hover:bg-white/70 dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap"
               >
                 <Calendar className="w-3.5 h-3.5 text-[#5B6470] dark:text-[#A7B0BA] shrink-0" />
                 <span>{formatRangeLabelRu(dateRange)}</span>
@@ -906,7 +920,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                 onClick={() => shiftByPeriod(1)}
                 title="Следующий период"
                 aria-label="Следующий период"
-                className="p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E] transition-colors"
+                className="p-1.5 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/70 dark:hover:bg-white/[0.08] transition-colors"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -916,10 +930,10 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
               type="button"
               onClick={() => setFiltersOpen((v) => !v)}
               aria-expanded={filtersOpen}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl transition-all duration-150 whitespace-nowrap shrink-0 ${
                 filtersOpen || activeFilterSummary
-                  ? 'bg-[#121417] dark:bg-[#23282F] text-[#F3F5F7] border-[#121417] dark:border-[#E6C800]'
-                  : 'bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border-[#D4DAE1] dark:border-[#3A414B] hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E]'
+                  ? 'bg-[#181B22] dark:bg-white/[0.14] text-[#F3F5F7] border border-[#181B22] dark:border-[#E6C800]/60 shadow-[0_6px_16px_-6px_rgba(15,23,42,0.4)]'
+                  : 'glass-control text-[#121417] dark:text-[#F3F5F7] hover:bg-white/90 dark:hover:bg-white/[0.1]'
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
@@ -936,8 +950,8 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
 
       {/* Collapsible Filters Drawer */}
       {viewScope === 'period' && filtersOpen && (
-        <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-3 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#ECEFF2] dark:border-[#2A3038]">
+        <div className="glass-card rounded-2xl px-4 py-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#1E293B]/[0.06] dark:border-white/[0.07]">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
                 Настройка периода и фильтров
@@ -956,10 +970,10 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                     key={p.id}
                     type="button"
                     onClick={() => applyPreset(p.id)}
-                    className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                    className={`px-2.5 py-0.5 text-[11px] font-medium rounded-lg transition-all whitespace-nowrap ${
                       activePreset === p.id
-                        ? 'bg-[#E6C800] text-[#121417] font-semibold'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-[#ECEFF2] dark:hover:bg-[#23282F]'
+                        ? 'bg-[#E6C800] text-[#121417] font-semibold shadow-xs'
+                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-white/60 dark:hover:bg-white/[0.08]'
                     }`}
                   >
                     {p.label}
@@ -982,7 +996,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                 type="button"
                 onClick={() => setFiltersOpen(false)}
                 aria-label="Скрыть фильтры"
-                className="p-1 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] rounded"
+                className="p-1 text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/50 dark:hover:bg-white/[0.07] rounded-lg transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -992,7 +1006,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">Даты:</span>
-              <div className="inline-flex items-center gap-1.5 bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md px-2 py-1">
+              <div className="inline-flex items-center gap-1.5 glass-control rounded-xl px-2.5 py-1">
                 <input
                   type="date"
                   aria-label="Дата начала"
@@ -1029,7 +1043,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                   aria-label="Выбрать месяц"
                   value={matchedMonthKey}
                   onChange={(e) => e.target.value && handleMonthDropdownChange(e.target.value)}
-                  className="px-2 py-1 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md"
+                  className="px-2.5 py-1 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] glass-control rounded-xl"
                 >
                   <option value="" disabled>
                     Выбрать месяц…
@@ -1046,7 +1060,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
 
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">Сравнение:</span>
-              <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#ECEFF2] dark:bg-[#121417] rounded-md">
+              <div className="inline-flex items-center gap-0.5 p-0.5 glass-segmented rounded-xl">
                 {(
                   [
                     { id: 'prev_period', label: 'Пред. период' },
@@ -1059,10 +1073,10 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                     key={btn.id}
                     type="button"
                     onClick={() => setCompareMode(btn.id)}
-                    className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                    className={`px-2 py-0.5 text-[11px] font-medium rounded-lg transition-all whitespace-nowrap ${
                       compareMode === btn.id
-                        ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                        ? 'glass-tab-active text-[#121417] dark:text-[#F3F5F7] font-semibold'
+                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                     }`}
                   >
                     {btn.label}
@@ -1071,7 +1085,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
               </div>
 
               {compareMode === 'custom' && (
-                <div className="inline-flex items-center gap-1 bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md px-2 py-0.5">
+                <div className="inline-flex items-center gap-1 glass-control rounded-xl px-2 py-0.5">
                   <input
                     type="date"
                     aria-label="Начало сравнения"
@@ -1103,7 +1117,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
 
             <div className="inline-flex items-center gap-1.5">
               <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">Смены:</span>
-              <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#ECEFF2] dark:bg-[#121417] rounded-md">
+              <div className="inline-flex items-center gap-0.5 p-0.5 glass-segmented rounded-xl">
                 {(
                   [
                     { id: 'all', label: 'Все' },
@@ -1115,10 +1129,10 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                     key={item.id}
                     type="button"
                     onClick={() => setShiftFilter(item.id)}
-                    className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                    className={`px-2 py-0.5 text-[11px] font-medium rounded-lg transition-all whitespace-nowrap ${
                       shiftFilter === item.id
-                        ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                        ? 'glass-tab-active text-[#121417] dark:text-[#F3F5F7] font-semibold'
+                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                     }`}
                   >
                     {item.label}
@@ -1129,7 +1143,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
 
             <div className="inline-flex items-center gap-1.5">
               <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">Шаг:</span>
-              <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#ECEFF2] dark:bg-[#121417] rounded-md">
+              <div className="inline-flex items-center gap-0.5 p-0.5 glass-segmented rounded-xl">
                 {(
                   [
                     { id: 'auto', label: 'Авто' },
@@ -1142,10 +1156,10 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                     key={item.id}
                     type="button"
                     onClick={() => setGranularity(item.id)}
-                    className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                    className={`px-2 py-0.5 text-[11px] font-medium rounded-lg transition-all whitespace-nowrap ${
                       granularity === item.id
-                        ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
-                        : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                        ? 'glass-tab-active text-[#121417] dark:text-[#F3F5F7] font-semibold'
+                        : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                     }`}
                   >
                     {item.label}
@@ -1169,7 +1183,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
             onOpenDensity={onOpenDensity}
           />
         ) : (
-          <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-10 text-center space-y-2">
+          <div className="glass-card rounded-2xl p-10 text-center space-y-2">
             <p className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
               В журнале пока нет заполненных смен
             </p>
@@ -1180,7 +1194,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
         )
       ) : !hasData ? (
         /* Empty State */
-        <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-10 text-center space-y-3">
+        <div className="glass-card rounded-2xl p-10 text-center space-y-3">
           <p className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
             За период {formatRangeLabelRu(dateRange)} нет заполненных показаний
           </p>
@@ -1194,14 +1208,14 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
               <button
                 type="button"
                 onClick={() => applyPreset('7d')}
-                className="px-3.5 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors whitespace-nowrap"
+                className="px-3.5 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-xl shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)] transition-all duration-150 whitespace-nowrap"
               >
                 Последние 7 дней
               </button>
               <button
                 type="button"
                 onClick={() => openShiftDebrief(null)}
-                className="px-3.5 py-1.5 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg hover:bg-[#ECEFF2] dark:hover:bg-[#2D343E] transition-colors whitespace-nowrap"
+                className="px-3.5 py-1.5 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] glass-control rounded-xl hover:bg-white/90 dark:hover:bg-white/[0.1] transition-all duration-150 whitespace-nowrap"
               >
                 Последняя смена ({isoToRuDate(dataBounds.maxIso)})
               </button>
@@ -1211,21 +1225,23 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
       ) : (
         /* VIEW B: 1-SCREEN NO-SCROLL EXECUTIVE COCKPIT */
         <>
-          {/* Compact 1-Line Verdict & Quick Jump Ribbon */}
-          <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-2 flex flex-wrap items-center justify-between gap-3">
+          {/* Compact 1-Line Verdict & Quick Jump Ribbon (Tinted Glass Banner) */}
+          <section className={`${diagnosticsBannerClass} rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3`}>
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
-              <div className="flex items-center gap-2 min-w-0">
-                {diagnostics.overallStatus === 'ok' ? (
-                  <CheckCircle2 className={`w-4 h-4 shrink-0 ${statusTone}`} aria-hidden="true" />
-                ) : (
-                  <AlertTriangle className={`w-4 h-4 shrink-0 ${statusTone}`} aria-hidden="true" />
-                )}
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className={`w-7 h-7 rounded-xl inline-flex items-center justify-center shrink-0 ${diagnosticsIconBg}`}>
+                  {diagnostics.overallStatus === 'ok' ? (
+                    <CheckCircle2 className={`w-4 h-4 shrink-0 ${statusTone}`} aria-hidden="true" />
+                  ) : (
+                    <AlertTriangle className={`w-4 h-4 shrink-0 ${statusTone}`} aria-hidden="true" />
+                  )}
+                </span>
                 <span className="text-xs font-bold text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap">
                   {diagnostics.headline}
                 </span>
               </div>
 
-              <span className="text-[#D4DAE1] dark:text-[#3A414B] hidden sm:inline" aria-hidden="true">
+              <span className="text-[#1E293B]/15 dark:text-white/15 hidden sm:inline" aria-hidden="true">
                 |
               </span>
 
@@ -1286,12 +1302,12 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
           </section>
 
           {/* MAIN 12-COL COCKPIT: Left 7 cols (КУ 3-col + Speedometers 2-col + УЗГ/Плотность 2-col) | Right 5 cols (Реализация) */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 items-stretch">
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5 items-stretch">
             {/* LEFT 7 COLUMNS */}
-            <div className="xl:col-span-7 flex flex-col gap-3">
+            <div className="xl:col-span-7 flex flex-col gap-3.5">
               {/* ROW 1: 3-Column Compressors Block (КУ-1 · КУ-2 · КУ-3) */}
-              <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg">
-                <div className="px-4 py-2 border-b border-[#ECEFF2] dark:border-[#2A3038] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <section className="glass-card rounded-2xl">
+                <div className="px-4 py-2.5 border-b border-[#1E293B]/[0.06] dark:border-white/[0.07] flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
                     Компрессоры КУ 1–3
                   </span>
@@ -1320,7 +1336,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#ECEFF2] dark:divide-[#2A3038]">
+                <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#1E293B]/[0.06] dark:divide-white/[0.07]">
                   {kuDetails.map((ku) => {
                     const isInactive = ku.min <= 0.5;
                     const isLongIdle = ku.idleDays !== null && ku.idleDays >= 3;
@@ -1329,7 +1345,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                         <div className="flex items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
                             <span
-                              className="w-2 h-2 rounded-[2px] shrink-0"
+                              className="w-2 h-2 rounded-full shrink-0"
                               style={{ backgroundColor: ku.color }}
                               aria-hidden="true"
                             />
@@ -1366,9 +1382,9 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                           )}
                         </div>
 
-                        <div className="relative h-1.5 w-full rounded-sm bg-[#ECEFF2] dark:bg-[#23282F] overflow-hidden">
+                        <div className="relative h-2 w-full rounded-full bg-[#1E293B]/[0.07] dark:bg-white/[0.08] overflow-hidden">
                           <div
-                            className="h-full rounded-sm transition-all duration-300"
+                            className="h-full rounded-full transition-all duration-300"
                             style={{
                               width: `${Math.min(100, ku.sharePct)}%`,
                               backgroundColor: ku.color,
@@ -1389,9 +1405,9 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
               </section>
 
               {/* ROW 2: 2-Column Speedometer Gauges (Расбаланс газа | Расход энергии УРЭ) */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 {/* Gauge 1: Gas Imbalance */}
-                <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-2.5 flex flex-col justify-between">
+                <section className="glass-card rounded-2xl px-4 py-3 flex flex-col justify-between">
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
                       Расбаланс газа
@@ -1436,7 +1452,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                     />
                   </div>
 
-                  <div className="pt-2 border-t border-[#ECEFF2] dark:border-[#2A3038] flex items-center justify-between text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                  <div className="pt-2 border-t border-[#1E293B]/[0.06] dark:border-white/[0.07] flex items-center justify-between text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
                     <span>
                       Пред.:{' '}
                       {hasComparison && dataset.previous
@@ -1450,7 +1466,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                 </section>
 
                 {/* Gauge 2: Specific Energy Consumption (УРЭ) */}
-                <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-2.5 flex flex-col justify-between">
+                <section className="glass-card rounded-2xl px-4 py-3 flex flex-col justify-between">
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
                       Расход энергии (УРЭ)
@@ -1487,7 +1503,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                     />
                   </div>
 
-                  <div className="pt-2 border-t border-[#ECEFF2] dark:border-[#2A3038] flex items-center justify-between text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                  <div className="pt-2 border-t border-[#1E293B]/[0.06] dark:border-white/[0.07] flex items-center justify-between text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
                     <span>Эл.эн.: {formatSpacedInt(dataset.current.elecKwh)} кВт·ч</span>
                     <span>
                       Пред.: {ureScale.prev !== null ? formatRuNum(ureScale.prev, 3) : '—'}
@@ -1497,9 +1513,9 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
               </div>
 
               {/* ROW 3: 2-Column Bottom Block (Входной газ УЗГ | Плотность газа) */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 flex-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 flex-1">
                 {/* Col 1: Input Gas (УЗГ) */}
-                <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-2.5 flex flex-col justify-between gap-2">
+                <section className="glass-card rounded-2xl px-4 py-3 flex flex-col justify-between gap-2">
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
                       Входной газ (УЗГ)
@@ -1528,7 +1544,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="pt-1.5 border-t border-[#ECEFF2] dark:border-[#2A3038] flex flex-wrap items-center justify-between gap-1 text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                  <div className="pt-1.5 border-t border-[#1E293B]/[0.06] dark:border-white/[0.07] flex flex-wrap items-center justify-between gap-1 text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
                     <span>
                       Счётчик: {latestUzgMeter !== null ? formatSpacedInt(latestUzgMeter) : '—'}
                     </span>
@@ -1545,7 +1561,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                 </section>
 
                 {/* Col 2: Density Control */}
-                <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-2.5 flex flex-col justify-between gap-2">
+                <section className="glass-card rounded-2xl px-4 py-3 flex flex-col justify-between gap-2">
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
                       Плотность газа
@@ -1608,7 +1624,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="pt-1.5 border-t border-[#ECEFF2] dark:border-[#2A3038] flex items-center justify-between text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                  <div className="pt-1.5 border-t border-[#1E293B]/[0.06] dark:border-white/[0.07] flex items-center justify-between text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
                     <span>
                       Коридор: {formatRuNum(densitySummary.settings.greenMinPct, 1)}…
                       {formatRuNum(densitySummary.settings.greenMaxPct, 1)}%
@@ -1624,7 +1640,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
             </div>
 
             {/* RIGHT 5 COLUMNS: Реализация газа (Full-Height Panel) */}
-            <section className="xl:col-span-5 bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 flex flex-col justify-between gap-3">
+            <section className="xl:col-span-5 glass-card rounded-2xl p-4 flex flex-col justify-between gap-3">
               {/* Top: Title + Chart Toggle */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -1634,7 +1650,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                   <DeltaDisplay delta={dataset.deltas.soldM3} higherIsBetter={true} />
                 </div>
 
-                <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#ECEFF2] dark:bg-[#121417] rounded-md">
+                <div className="inline-flex items-center gap-0.5 p-0.5 glass-segmented rounded-lg">
                   {(
                     [
                       { id: 'bar', label: 'Столбцы' },
@@ -1646,10 +1662,10 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                       key={m.id}
                       type="button"
                       onClick={() => setRealizationChartMode(m.id)}
-                      className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                      className={`px-2 py-0.5 text-[11px] font-medium rounded-md transition-all duration-150 whitespace-nowrap ${
                         realizationChartMode === m.id
-                          ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
-                          : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                          ? 'glass-tab-active font-semibold'
+                          : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
                       }`}
                     >
                       {m.label}
@@ -1659,7 +1675,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
               </div>
 
               {/* Key Sales Numbers */}
-              <div className="grid grid-cols-2 gap-3 pb-2.5 border-b border-[#ECEFF2] dark:border-[#2A3038]">
+              <div className="grid grid-cols-2 gap-3 pb-2.5 border-b border-[#1E293B]/[0.06] dark:border-white/[0.07]">
                 <div>
                   <div className="text-2xl font-bold font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] leading-tight">
                     {formatSpacedInt(dataset.current.soldM3)}{' '}
@@ -1763,7 +1779,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                         dataKey="avgSoldM3"
                         name="Реализация"
                         fill={lemonFill}
-                        radius={[3, 3, 0, 0]}
+                        radius={[5, 5, 0, 0]}
                         maxBarSize={24}
                       />
                     </BarChart>
@@ -1846,7 +1862,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                           dataKey="soldM3"
                           name="Реализация"
                           fill={lemonFill}
-                          radius={[3, 3, 0, 0]}
+                          radius={[5, 5, 0, 0]}
                           maxBarSize={26}
                         />
                       ) : (
@@ -1889,8 +1905,8 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
               </div>
 
               {/* Payment Mix Breakdown */}
-              <div className="pt-2.5 border-t border-[#ECEFF2] dark:border-[#2A3038] space-y-2">
-                <div className="h-2 w-full rounded-sm overflow-hidden flex bg-[#ECEFF2] dark:bg-[#23282F]">
+              <div className="pt-2.5 border-t border-[#1E293B]/[0.06] dark:border-white/[0.07] space-y-2">
+                <div className="h-2.5 w-full rounded-full overflow-hidden flex bg-[#1E293B]/[0.07] dark:bg-white/[0.08]">
                   {dataset.payments.map((p) =>
                     p.sharePct > 0.2 ? (
                       <div
@@ -1910,7 +1926,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                     <div key={p.key} className="flex items-center justify-between gap-1.5">
                       <span className="inline-flex items-center gap-1.5 min-w-0">
                         <span
-                          className="w-2 h-2 rounded-[2px] shrink-0"
+                          className="w-2 h-2 rounded-full shrink-0"
                           style={{ backgroundColor: isDark ? p.colorDark : p.colorLight }}
                           aria-hidden="true"
                         />
@@ -1930,8 +1946,8 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
               </div>
 
               {/* Day / Night Split */}
-              <div className="pt-2 border-t border-[#ECEFF2] dark:border-[#2A3038] space-y-1.5">
-                <div className="h-1.5 w-full rounded-sm overflow-hidden flex bg-[#ECEFF2] dark:bg-[#23282F]">
+              <div className="pt-2 border-t border-[#1E293B]/[0.06] dark:border-white/[0.07] space-y-1.5">
+                <div className="h-2 w-full rounded-full overflow-hidden flex bg-[#1E293B]/[0.07] dark:bg-white/[0.08]">
                   <div
                     style={{ width: `${daySharePct}%`, backgroundColor: lemonFill }}
                     title={`День: ${formatSpacedInt(dataset.current.daySoldM3)} м³`}
@@ -1965,8 +1981,8 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
           </div>
 
           {/* COMPACT FOOTER TOGGLE BAR: Keeps Primary View Strictly 1-Screen, Expands Shift Table & Full Signals on Click */}
-          <div ref={detailsSectionRef} className="space-y-3">
-            <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div ref={detailsSectionRef} className="space-y-3.5">
+            <div className="glass-card rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex flex-wrap items-center gap-3 text-[#5B6470] dark:text-[#A7B0BA]">
                 <span>
                   Смен в периоде:{' '}
@@ -2025,12 +2041,12 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
             </div>
 
             {detailsOpen && (
-              <div className="space-y-3">
+              <div className="space-y-3.5">
                 {/* Full Diagnostic Signals (Attention vs Positive) */}
                 {(diagnostics.issues.length > 0 || diagnostics.improvements.length > 0) && (
-                  <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-4 grid grid-cols-1 md:grid-cols-2 gap-5">
+                  <section className="glass-card rounded-2xl p-4 grid grid-cols-1 md:grid-cols-2 gap-5">
                     <div className="space-y-2">
-                      <div className="text-[11px] font-semibold text-[#DC2626] dark:text-[#F87171]">
+                      <div className="text-[11px] font-semibold text-[#B91C1C] dark:text-[#F87171]">
                         Требует внимания
                       </div>
                       {diagnostics.issues.length === 0 ? (
@@ -2074,7 +2090,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                       )}
                     </div>
 
-                    <div className="space-y-2 md:border-l md:border-[#ECEFF2] md:dark:border-[#2A3038] md:pl-5">
+                    <div className="space-y-2 md:border-l md:border-[#1E293B]/[0.06] md:dark:border-white/[0.07] md:pl-5">
                       <div className="text-[11px] font-semibold text-[#2E8B3C] dark:text-[#46B958]">
                         Улучшения и стабильные показатели
                       </div>
@@ -2100,19 +2116,19 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                   </section>
                 )}
 
-                {/* Clickable Period Shifts Table */}
-                <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
-                  <div className="px-4 py-2.5 border-b border-[#ECEFF2] dark:border-[#2A3038] flex flex-wrap items-center justify-between gap-2">
+                {/* Clickable Period Shifts Table (Denser Glass for high table legibility) */}
+                <section className="glass-card-dense rounded-2xl overflow-hidden">
+                  <div className="px-4 py-2.5 border-b border-[#1E293B]/[0.06] dark:border-white/[0.07] flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
                       Смены за период (клик по строке — подробный разбор смены)
                     </div>
-                    <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#ECEFF2] dark:bg-[#121417] rounded-md">
+                    <div className="inline-flex items-center gap-0.5 p-0.5 glass-segmented rounded-lg">
                       <button
                         type="button"
                         onClick={() => setShiftsTableFilter('all')}
-                        className={`px-2.5 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                        className={`px-2.5 py-0.5 text-[11px] font-medium rounded-md transition-all duration-150 whitespace-nowrap ${
                           shiftsTableFilter === 'all'
-                            ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
+                            ? 'glass-tab-active font-semibold'
                             : 'text-[#5B6470] dark:text-[#A7B0BA]'
                         }`}
                       >
@@ -2121,9 +2137,9 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setShiftsTableFilter('issues')}
-                        className={`px-2.5 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                        className={`px-2.5 py-0.5 text-[11px] font-medium rounded-md transition-all duration-150 whitespace-nowrap ${
                           shiftsTableFilter === 'issues'
-                            ? 'bg-white dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] font-semibold shadow-xs'
+                            ? 'glass-tab-active font-semibold'
                             : 'text-[#5B6470] dark:text-[#A7B0BA]'
                         }`}
                       >
@@ -2140,7 +2156,7 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                     <div className="overflow-x-auto">
                       <table className="w-full text-xs">
                         <thead>
-                          <tr className="border-b border-[#ECEFF2] dark:border-[#2A3038] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] bg-[#F8F9FA] dark:bg-[#16191D]">
+                          <tr className="border-b border-[#1E293B]/[0.06] dark:border-white/[0.07] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] bg-white/40 dark:bg-white/[0.02]">
                             <th className="text-left font-medium px-3 py-2">Дата / Смена</th>
                             <th className="text-left font-medium px-3 py-2">Машинист</th>
                             <th className="text-right font-medium px-3 py-2">Реал., м³</th>
@@ -2151,14 +2167,14 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                             <th className="text-right font-medium px-3 py-2">Статус</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-[#ECEFF2] dark:divide-[#2A3038]">
+                        <tbody className="divide-y divide-[#1E293B]/[0.05] dark:divide-white/[0.06]">
                           {visiblePeriodShifts.map((s) => {
                             const hasIssue = s.imbalanceSignal === 'red' || s.warnings.length > 0;
                             return (
                               <tr
                                 key={s.id}
                                 onClick={() => openShiftDebrief(s.id)}
-                                className="cursor-pointer hover:bg-[#F8F9FA] dark:hover:bg-[#23282F] transition-colors"
+                                className="cursor-pointer hover:bg-white/75 dark:hover:bg-white/[0.05] transition-colors"
                               >
                                 <td className="px-3 py-2 font-mono tabular-nums font-medium text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap">
                                   {s.dateRu} · {s.shiftLabel}

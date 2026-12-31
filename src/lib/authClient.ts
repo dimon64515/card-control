@@ -25,7 +25,7 @@ export const DEFAULT_OPERATOR_USER: AuthUser = {
   isDefaultOperator: true,
 };
 
-export type ActivityModule = 'auth' | 'equipment' | 'cards' | 'users' | 'system';
+export type ActivityModule = 'auth' | 'equipment' | 'cards' | 'cashier' | 'users' | 'system';
 
 export interface ActivityLogEntry {
   id: string;
