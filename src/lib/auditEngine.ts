@@ -299,9 +299,11 @@ export function runAuditAnalysis(
       }
     }
     const sharePct = assignedTotal > 0 ? (topCount / assignedTotal) * 100 : 0;
+    const minSwipesConc = Math.max(5, rules.minSwipesForConcentration);
     const isConcentrated =
       stationUniqueFillers.size >= 2 &&
-      assignedTotal >= rules.minSwipesForConcentration &&
+      assignedTotal >= minSwipesConc &&
+      topCount >= 5 &&
       sharePct >= rules.operatorConcentrationPct;
 
     cardConcentrationMap.set(cardNum, {
@@ -368,16 +370,19 @@ export function runAuditAnalysis(
       }
 
       const cardTotal = cardTotalCountMap.get(receipt.cardNumber) ?? 1;
+      // Shelf POS automatically sets change = 5% discount on ~60% of ordinary cash receipts;
+      // only flag it when paired with a shift repeat or rapid repeat so ordinary cash customers are not spammed.
       if (
         rules.enableCashDiscountRule &&
         item.isCashExactDiscount &&
-        (!rules.cashRuleOnlyRepeatedCards || cardTotal >= 2)
+        (!rules.cashRuleOnlyRepeatedCards || cardTotal >= 2) &&
+        (shiftSwipes >= rules.maxSwipesPerShift || item.isRapidRepeat)
       ) {
         flags.push({
           code: 'cash_discount_change',
-          label: 'Наличные: сдача = скидке 5%',
-          detail: `Сдача ${receipt.change.toFixed(2)} ₽ при расчётной скидке ${receipt.estimatedDiscount.toFixed(2)} ₽`,
-          severity: shiftSwipes >= rules.maxSwipesPerShift || item.isRapidRepeat ? 'high' : 'medium',
+          label: 'Сдача равна скидке (нал.)',
+          detail: `Клиент внёс полную сумму наличными без скидки: сдача ${receipt.change.toFixed(2)} ₽ совпала со скидкой 5% (${receipt.estimatedDiscount.toFixed(2)} ₽)`,
+          severity: 'high',
         });
       }
 
@@ -388,16 +393,6 @@ export function runAuditAnalysis(
           label: 'Привязка к наполнителю',
           detail: `${Math.round(conc.topFillerSharePct)}% проведений карты у ${conc.topFillerName}`,
           severity: 'high',
-        });
-      }
-
-      const nightSwipes = cardDeepNightCountMap.get(receipt.cardNumber) ?? 0;
-      if (item.isDeepNight && nightSwipes >= rules.minDeepNightSwipes) {
-        flags.push({
-          code: 'night_burst',
-          label: 'Ночная серия',
-          detail: `${nightSwipes} ночных провед. (${pad2(rules.deepNightStartHour)}:00–${pad2(rules.deepNightEndHour)}:00)`,
-          severity: 'medium',
         });
       }
     }
@@ -608,7 +603,6 @@ export function runAuditAnalysis(
       if (flags.some((f) => f.code === 'cash_discount_change')) {
         riskScore += 15 + Math.min(cashExactDiscountCount * 2, 20);
       }
-      if (flags.some((f) => f.code === 'night_burst')) riskScore += 12;
 
       const bTime = flags.find((f) => f.code === 'behavior_time');
       if (bTime) riskScore += 18;

@@ -28,6 +28,7 @@ import {
   createAuthMiddleware,
   getClientIp,
 } from './server/authRouter.ts';
+import { stationLiveHub } from './server/liveEvents.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -70,6 +71,12 @@ async function createApp() {
 
   // Auth, RBAC users management, and activity audit log routes
   app.use('/api', createAuthAndAdminRouter(authStore, activityLog));
+
+  // Live LAN synchronization stream (Server-Sent Events, role-filtered)
+  app.get('/api/events', resolveActorOrOperator, (req: Request, res: Response) => {
+    const actor = (req as AuthenticatedRequest).authUser!;
+    stationLiveHub.subscribe(req, res, actor.role);
+  });
 
   // Start server-side background scheduler (Shelf auto-sync + optional Telegram shift digest)
   startStationBackgroundScheduler(ROOT_DIR, cardsStore, activityLog);

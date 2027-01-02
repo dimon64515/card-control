@@ -33,10 +33,10 @@ export const DEFAULT_AUDIT_RULES: AuditRules = {
   maxSwipesPerDay: 4,
   minIntervalMinutes: 15,
   cashChangeToleranceRub: 1.0,
-  enableCashDiscountRule: true,
+  enableCashDiscountRule: false,
   cashRuleOnlyRepeatedCards: true,
-  minSwipesForConcentration: 4,
-  operatorConcentrationPct: 75,
+  minSwipesForConcentration: 6,
+  operatorConcentrationPct: 80,
   fillerDeviationPct: 140,
   deepNightStartHour: 0,
   deepNightEndHour: 6,
@@ -75,13 +75,33 @@ export function loadStoredReports(): ReportDataset[] {
   return safeRead<ReportDataset[]>(KEYS.reports, []);
 }
 
+const MAX_LOCAL_REPORTS_CHARS = 1_800_000;
+
 export function saveStoredReports(reports: ReportDataset[]): boolean {
-  // If quota exceeded with many large reports, keep the most recent ones cleanly
-  if (safeWrite(KEYS.reports, reports)) return true;
-  if (reports.length > 1) {
-    return safeWrite(KEYS.reports, reports.slice(0, 3));
+  // Guard against browser 5 MB localStorage quota when server holds up to 12 full CSV reports
+  try {
+    const full = JSON.stringify(reports);
+    if (full.length <= MAX_LOCAL_REPORTS_CHARS) {
+      localStorage.setItem(KEYS.reports, full);
+      return true;
+    }
+    for (const keepCount of [3, 1]) {
+      const subset = reports.slice(0, keepCount);
+      const subStr = JSON.stringify(subset);
+      if (subStr.length <= MAX_LOCAL_REPORTS_CHARS) {
+        localStorage.setItem(KEYS.reports, subStr);
+        return true;
+      }
+    }
+    // Too large even for 1 report — clear stale browser cache and rely on server disk store
+    localStorage.removeItem(KEYS.reports);
+    return false;
+  } catch {
+    if (reports.length > 1) {
+      return safeWrite(KEYS.reports, reports.slice(0, 1));
+    }
+    return false;
   }
-  return false;
 }
 
 export function loadActiveReportId(): string | null {

@@ -124,26 +124,26 @@ export const DEFAULT_EMPLOYEES: ScheduleEmployee[] = [
     id: 'emp_1',
     groupId: 'machinists',
     tabNumber: '1',
-    fullName: 'Кухно Александр Викторович',
-    position: 'Машинист компрессорных',
+    fullName: 'Стажёр',
+    position: 'Машинист компрессорных установок 3 разряда',
     topRowLabel: 'Всего',
-    defaultDay1Role: 'H8',
+    defaultDay1Role: 'V',
   },
   {
     id: 'emp_2',
     groupId: 'machinists',
     tabNumber: '2',
     fullName: 'Лисовик Алексей Юрьевич',
-    position: 'Машинист компрессорных',
+    position: 'Машинист компрессорных установок 3 разряда',
     topRowLabel: 'Всего',
-    defaultDay1Role: 'V',
+    defaultDay1Role: 'H8',
   },
   {
     id: 'emp_3',
     groupId: 'machinists',
     tabNumber: '3',
     fullName: 'Яланский Игорь Васильевич',
-    position: 'Машинист компрессорных',
+    position: 'Машинист компрессорных установок 3 разряда',
     topRowLabel: 'Всего',
     defaultDay1Role: 'V',
   },
@@ -152,7 +152,7 @@ export const DEFAULT_EMPLOYEES: ScheduleEmployee[] = [
     groupId: 'machinists',
     tabNumber: '4',
     fullName: 'Бабаев Зияфет Овез',
-    position: 'Машинист компрессорных',
+    position: 'Машинист компрессорных установок 3 разряда',
     topRowLabel: 'Всего',
     defaultDay1Role: 'S24',
   },
@@ -162,36 +162,36 @@ export const DEFAULT_EMPLOYEES: ScheduleEmployee[] = [
     groupId: 'fillers',
     tabNumber: '5',
     fullName: 'Косаева Валерия Алексеевна',
-    position: 'Наполнитель баллонов 3',
+    position: 'Наполнитель баллонов 3 разряда',
     topRowLabel: 'Всего',
-    defaultDay1Role: 'D12',
+    defaultDay1Role: 'N4',
   },
   {
     id: 'emp_6',
     groupId: 'fillers',
     tabNumber: '6',
     fullName: 'Хасанова Мария Игоревна',
-    position: 'Наполнитель баллонов 3',
+    position: 'Наполнитель баллонов 3 разряда',
     topRowLabel: 'Всего',
-    defaultDay1Role: 'N4',
+    defaultDay1Role: 'H8',
   },
   {
     id: 'emp_7',
     groupId: 'fillers',
     tabNumber: '7',
     fullName: 'Яланская Луиза Игоревна',
-    position: 'Наполнитель баллонов 3',
+    position: 'Наполнитель баллонов 3 разряда / смена 2',
     topRowLabel: 'Всего',
-    defaultDay1Role: 'V',
+    defaultDay1Role: 'D12',
   },
   {
     id: 'emp_8',
     groupId: 'fillers',
     tabNumber: '8',
     fullName: 'Федорова Виолетта Олеговна',
-    position: 'Наполнитель баллонов 3',
+    position: 'Наполнитель баллонов 3 разряда / смена 4',
     topRowLabel: 'Всего',
-    defaultDay1Role: 'H8',
+    defaultDay1Role: 'V',
   },
   // Group 3: Заправщики (день/ночь 12ч)
   {
@@ -199,36 +199,36 @@ export const DEFAULT_EMPLOYEES: ScheduleEmployee[] = [
     groupId: 'refuelers',
     tabNumber: '9',
     fullName: 'Казаченко Владимир Викторович',
-    position: 'Заправщик / СМЕНА 2',
+    position: 'Заправщик',
     topRowLabel: 'Всего',
-    defaultDay1Role: 'D12',
+    defaultDay1Role: 'V',
   },
   {
     id: 'emp_10',
     groupId: 'refuelers',
     tabNumber: '10',
     fullName: 'Загуменнов Николай Владимирович',
-    position: 'Заправщик / СМЕНА 1',
+    position: 'Заправщик',
     topRowLabel: 'Всего',
-    defaultDay1Role: 'H8',
+    defaultDay1Role: 'N4',
   },
   {
     id: 'emp_11',
     groupId: 'refuelers',
     tabNumber: '11',
     fullName: 'Казаченко Виктор Викторович',
-    position: 'Заправщик / СМЕНА 3',
+    position: 'Заправщик',
     topRowLabel: 'Всего',
-    defaultDay1Role: 'V',
+    defaultDay1Role: 'H8',
   },
   {
     id: 'emp_12',
     groupId: 'refuelers',
     tabNumber: '12',
     fullName: 'Чуприков Даниил Сергеевич',
-    position: 'Заправщик / СМЕНА 4',
+    position: 'Заправщик',
     topRowLabel: 'День',
-    defaultDay1Role: 'N4',
+    defaultDay1Role: 'D12',
   },
 ];
 
@@ -246,9 +246,25 @@ function makeRow(days: number, spec: Record<number, ShiftCell>): ShiftCell[] {
 function build24hRow(
   days: number,
   startDays: number[],
-  options?: { day1H8?: boolean; otDays?: number[]; otTint?: 'green' | 'teal' }
+  options?: {
+    day1H8?: boolean;
+    otDays?: number[];
+    otTint?: 'green' | 'teal';
+    emptyDays?: number[];
+    d8Days?: number[];
+  }
 ): ShiftCell[] {
   const spec: Record<number, ShiftCell> = {};
+  if (options?.emptyDays) {
+    for (const d of options.emptyDays) {
+      spec[d] = { code: 'EMPTY' };
+    }
+  }
+  if (options?.d8Days) {
+    for (const d of options.d8Days) {
+      spec[d] = { code: 'D8' };
+    }
+  }
   if (options?.day1H8) {
     spec[1] = { code: 'H8' };
   }
@@ -358,6 +374,252 @@ export function buildSampleDecember2026Month(): MonthScheduleData {
   };
 }
 
+/**
+ * Approved January 2027 schedule:
+ * - Machinists: Стажёр (112h incl. 40h D8 training on 15–19, S24 on 20,24,28), Лисовик (224h), Яланский (216h), Бабаев (232h) -> every day = 24h main
+ * - Fillers:    Косаева (180h), Хасанова (188h), Яланская (192h), Федорова (184h) -> every day = 24h
+ * - Refuelers:  Казаченко Вл. (184h), Загуменнов (180h), Казаченко Вик. (188h), Чуприков (192h) -> every day = 24h
+ * - Highlighted days: red 1–10 (New Year holidays), gray 16,17,23,24,30,31 (weekends)
+ */
+export function buildJanuary2027Month(): MonthScheduleData {
+  const days = 31;
+  const cells: Record<string, ShiftCell[]> = {
+    // Group 1: Machinists (24h)
+    emp_1: build24hRow(days, [20, 24, 28], {
+      emptyDays: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+      d8Days: [15, 16, 17, 18, 19],
+    }),
+    emp_2: build24hRow(days, [3, 6, 9, 12, 15, 18, 22, 26, 30], { day1H8: true }),
+    emp_3: build24hRow(days, [2, 5, 8, 11, 14, 17, 21, 25, 29]),
+    emp_4: build24hRow(days, [1, 4, 7, 10, 13, 16, 19, 23, 27, 31]),
+
+    // Group 2: Fillers (12h)
+    emp_5: build12hRow(days, [4, 8, 12, 16, 20, 24, 28], [1, 5, 9, 13, 17, 21, 25, 29]),
+    emp_6: build12hRow(days, [3, 7, 11, 15, 19, 23, 27, 31], [4, 8, 12, 16, 20, 24, 28], {
+      day1H8: true,
+    }),
+    emp_7: build12hRow(days, [1, 5, 9, 13, 17, 21, 25, 29], [2, 6, 10, 14, 18, 22, 26, 30]),
+    emp_8: build12hRow(days, [2, 6, 10, 14, 18, 22, 26, 30], [3, 7, 11, 15, 19, 23, 27, 31]),
+
+    // Group 3: Refuelers (12h)
+    emp_9: build12hRow(days, [2, 6, 10, 14, 18, 22, 26, 30], [3, 7, 11, 15, 19, 23, 27, 31]),
+    emp_10: build12hRow(days, [4, 8, 12, 16, 20, 24, 28], [1, 5, 9, 13, 17, 21, 25, 29]),
+    emp_11: build12hRow(days, [3, 7, 11, 15, 19, 23, 27, 31], [4, 8, 12, 16, 20, 24, 28], {
+      day1H8: true,
+    }),
+    emp_12: build12hRow(days, [1, 5, 9, 13, 17, 21, 25, 29], [2, 6, 10, 14, 18, 22, 26, 30]),
+  };
+
+  return {
+    monthKey: '2027-01',
+    cells,
+    highlightedDays: {
+      red: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+      gray: [16, 17, 23, 24, 30, 31],
+    },
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export const JANUARY_2027_MIGRATION_ID = 'schedule_2027_01';
+
+function normalizePersonKey(name: string): string {
+  return (name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/\s+/g, ' ');
+}
+
+function cloneCellsRecord(cells: Record<string, ShiftCell[]>): Record<string, ShiftCell[]> {
+  const out: Record<string, ShiftCell[]> = {};
+  for (const [k, row] of Object.entries(cells)) {
+    out[k] = row.map((c) => ({ ...c }));
+  }
+  return out;
+}
+
+/**
+ * One-time non-destructive schedule migrations applied automatically on server startup / CLI update.
+ * Records completed migration IDs in `doc.appliedMigrations` so manual user edits afterwards
+ * are never overwritten.
+ */
+export function applyPendingScheduleMigrations(doc: ShiftScheduleDocument): {
+  changed: boolean;
+  doc: ShiftScheduleDocument;
+  appliedIds: string[];
+} {
+  const applied = Array.isArray(doc.appliedMigrations)
+    ? doc.appliedMigrations.filter((x): x is string => typeof x === 'string')
+    : [];
+  const appliedSet = new Set(applied);
+
+  if (appliedSet.has(JANUARY_2027_MIGRATION_ID)) {
+    return { changed: false, doc, appliedIds: [] };
+  }
+
+  const jan2027Template = buildJanuary2027Month();
+  const nextEmployees: ScheduleEmployee[] = doc.employees.map((e) => ({ ...e }));
+  const usedIds = new Set<string>();
+  const templateToTargetId = new Map<string, string>();
+
+  const findExistingMatch = (tpl: ScheduleEmployee): ScheduleEmployee | undefined => {
+    const tplNorm = normalizePersonKey(tpl.fullName);
+    const tplTwoWords = tplNorm.split(' ').slice(0, 2).join(' ');
+
+    if (tpl.id === 'emp_1') {
+      // Tab 1 is "Стажёр" in Jan 2027: match an existing "Стажёр", else emp_1 / tab 1 machinist
+      const byTraineeName = nextEmployees.find(
+        (e) =>
+          !usedIds.has(e.id) &&
+          e.groupId === 'machinists' &&
+          normalizePersonKey(e.fullName).includes('стажер')
+      );
+      if (byTraineeName) return byTraineeName;
+
+      const byIdOrTab = nextEmployees.find(
+        (e) =>
+          !usedIds.has(e.id) &&
+          e.groupId === 'machinists' &&
+          (e.id === 'emp_1' || String(e.tabNumber).trim() === '1')
+      );
+      if (byIdOrTab) return byIdOrTab;
+      return undefined;
+    }
+
+    // Exact normalized name match
+    const exact = nextEmployees.find(
+      (e) => !usedIds.has(e.id) && normalizePersonKey(e.fullName) === tplNorm
+    );
+    if (exact) return exact;
+
+    // Surname + First name match within same group
+    const byTwoWords = nextEmployees.find(
+      (e) =>
+        !usedIds.has(e.id) &&
+        e.groupId === tpl.groupId &&
+        normalizePersonKey(e.fullName).split(' ').slice(0, 2).join(' ') === tplTwoWords
+    );
+    if (byTwoWords) return byTwoWords;
+
+    // Fallback by template id or tabNumber in same group
+    const byId = nextEmployees.find((e) => !usedIds.has(e.id) && e.id === tpl.id);
+    if (byId) return byId;
+
+    return nextEmployees.find(
+      (e) =>
+        !usedIds.has(e.id) &&
+        e.groupId === tpl.groupId &&
+        String(e.tabNumber).trim() === tpl.tabNumber
+    );
+  };
+
+  for (const tpl of DEFAULT_EMPLOYEES) {
+    const matched = findExistingMatch(tpl);
+    if (matched) {
+      usedIds.add(matched.id);
+      templateToTargetId.set(tpl.id, matched.id);
+
+      // Update default old placeholder "Кухно ..." on tab 1 to "Стажёр" (without overwriting any real custom replacement name)
+      if (tpl.id === 'emp_1') {
+        const matchedNorm = normalizePersonKey(matched.fullName);
+        if (matchedNorm.startsWith('кухно')) {
+          matched.fullName = tpl.fullName;
+          matched.position = tpl.position;
+        }
+        // Tab 1 enters main 24h rotation from Jan 20, so must not be excluded by isTrainee flag
+        if (matched.isTrainee) {
+          matched.isTrainee = undefined;
+        }
+      }
+    } else {
+      const inserted: ScheduleEmployee = { ...tpl };
+      if (nextEmployees.some((e) => e.id === inserted.id)) {
+        inserted.id = `${tpl.id}_jan2027`;
+      }
+      if (tpl.id === 'emp_1') {
+        const firstMachIdx = nextEmployees.findIndex((e) => e.groupId === 'machinists');
+        if (firstMachIdx >= 0) {
+          nextEmployees.splice(firstMachIdx, 0, inserted);
+        } else {
+          nextEmployees.unshift(inserted);
+        }
+      } else {
+        nextEmployees.push(inserted);
+      }
+      usedIds.add(inserted.id);
+      templateToTargetId.set(tpl.id, inserted.id);
+    }
+  }
+
+  const existingJan = doc.months['2027-01'];
+  const mappedCells: Record<string, ShiftCell[]> = {};
+  for (const [tplId, row] of Object.entries(jan2027Template.cells)) {
+    const targetId = templateToTargetId.get(tplId) ?? tplId;
+    mappedCells[targetId] = row.map((c) => ({ ...c }));
+  }
+  for (const emp of nextEmployees) {
+    if (!mappedCells[emp.id]) {
+      const prevRow = existingJan?.cells?.[emp.id];
+      mappedCells[emp.id] = Array.from({ length: 31 }, (_, i) =>
+        prevRow?.[i] ? { ...prevRow[i] } : { code: 'V' }
+      );
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextJanMonth: MonthScheduleData = {
+    monthKey: '2027-01',
+    cells: mappedCells,
+    highlightedDays: jan2027Template.highlightedDays,
+    updatedAt: nowIso,
+  };
+
+  const existingJanVersions = doc.versions?.['2027-01'] ?? [];
+  const nextJanVersions = [...existingJanVersions];
+  if (existingJan?.cells && Object.keys(existingJan.cells).length > 0) {
+    nextJanVersions.unshift({
+      id: `ver_pre_mig_2027_01_${Date.now()}`,
+      monthKey: '2027-01',
+      createdAt: nowIso,
+      label: 'До загрузки утверждённого графика (январь 2027)',
+      reason: 'auto_before_autofill',
+      cells: cloneCellsRecord(existingJan.cells),
+    });
+  }
+  if (!nextJanVersions.some((v) => v.id === 'ver_baseline_2027_01')) {
+    nextJanVersions.push({
+      id: 'ver_baseline_2027_01',
+      monthKey: '2027-01',
+      createdAt: nowIso,
+      label: 'Утверждённый график (январь 2027)',
+      reason: 'baseline',
+      cells: cloneCellsRecord(mappedCells),
+    });
+  }
+
+  appliedSet.add(JANUARY_2027_MIGRATION_ID);
+
+  return {
+    changed: true,
+    appliedIds: [JANUARY_2027_MIGRATION_ID],
+    doc: {
+      ...doc,
+      updatedAt: nowIso,
+      employees: nextEmployees,
+      months: {
+        ...doc.months,
+        '2027-01': nextJanMonth,
+      },
+      versions: {
+        ...(doc.versions ?? {}),
+        '2027-01': nextJanVersions.slice(0, 25),
+      },
+      appliedMigrations: Array.from(appliedSet),
+    },
+  };
+}
+
 export function buildDefaultVacations2026(): Record<string, EmployeeVacationRecord> {
   return {
     emp_1: {
@@ -397,18 +659,16 @@ export function buildDefaultVacations2026(): Record<string, EmployeeVacationReco
 
 export function createDefaultScheduleDocument(): ShiftScheduleDocument {
   const dec2026 = buildSampleDecember2026Month();
-  const baselineCells: Record<string, ShiftCell[]> = {};
-  for (const [k, row] of Object.entries(dec2026.cells)) {
-    baselineCells[k] = row.map((c) => ({ ...c }));
-  }
+  const jan2027 = buildJanuary2027Month();
   return {
     version: 1,
-    updatedAt: dec2026.updatedAt,
+    updatedAt: jan2027.updatedAt,
     header: { ...DEFAULT_HEADER },
     groups: DEFAULT_GROUPS.map((g) => ({ ...g })),
     employees: DEFAULT_EMPLOYEES.map((e) => ({ ...e })),
     months: {
       '2026-12': dec2026,
+      '2027-01': jan2027,
     },
     versions: {
       '2026-12': [
@@ -418,7 +678,17 @@ export function createDefaultScheduleDocument(): ShiftScheduleDocument {
           createdAt: dec2026.updatedAt,
           label: 'Исходный график (утверждённый)',
           reason: 'baseline',
-          cells: baselineCells,
+          cells: cloneCellsRecord(dec2026.cells),
+        },
+      ],
+      '2027-01': [
+        {
+          id: 'ver_baseline_2027_01',
+          monthKey: '2027-01',
+          createdAt: jan2027.updatedAt,
+          label: 'Утверждённый график (январь 2027)',
+          reason: 'baseline',
+          cells: cloneCellsRecord(jan2027.cells),
         },
       ],
     },
@@ -429,5 +699,6 @@ export function createDefaultScheduleDocument(): ShiftScheduleDocument {
     vacationsByYear: {
       '2026': buildDefaultVacations2026(),
     },
+    appliedMigrations: [JANUARY_2027_MIGRATION_ID],
   };
 }

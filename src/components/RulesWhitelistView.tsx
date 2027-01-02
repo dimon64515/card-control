@@ -1,12 +1,40 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, RotateCcw, Trash2 } from 'lucide-react';
-import { AuditRules, CardProfile, CardStatus, InspectorTarget } from '../types/audit';
+import { Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
+import {
+  AuditRules,
+  CardProfile,
+  CardStatus,
+  InspectorTarget,
+  ShelfPeriodPreset,
+  ShelfServerStatus,
+  ShelfSyncSchedule,
+  ShelfSyncSettings,
+} from '../types/audit';
 import { DEFAULT_AUDIT_RULES } from '../lib/storage';
+import { isoToRuDate } from '../lib/formatters';
+import { presetRangeSummary, resolveShelfDateRange } from '../lib/shelfClient';
 import { CardStatusText } from './StatusText';
+
+const PRESETS: ShelfPeriodPreset[] = ['today', 'yesterday', '7d', '14d', 'month', 'custom'];
+
+function formatSyncTimestamp(iso: string | null): string {
+  if (!iso) return 'ещё не выполнялась';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
 
 interface RulesWhitelistViewProps {
   rules: AuditRules;
   cardProfiles: Record<string, CardProfile>;
+  shelfStatus: ShelfServerStatus | null;
+  shelfSync: ShelfSyncSettings;
+  isSyncingShelf: boolean;
+  uploadError: string | null;
+  uploadSuccess: string | null;
+  onUpdateShelfSync: (next: ShelfSyncSettings) => void;
+  onSyncShelf: () => Promise<void>;
   onUpdateRules: (next: AuditRules) => void;
   onUpdateCardProfile: (cardNumber: string, status: CardStatus, comment: string) => void;
   onDeleteCardProfile: (cardNumber: string) => void;
@@ -16,6 +44,13 @@ interface RulesWhitelistViewProps {
 export function RulesWhitelistView({
   rules,
   cardProfiles,
+  shelfStatus,
+  shelfSync,
+  isSyncingShelf,
+  uploadError,
+  uploadSuccess,
+  onUpdateShelfSync,
+  onSyncShelf,
   onUpdateRules,
   onUpdateCardProfile,
   onDeleteCardProfile,
@@ -25,6 +60,8 @@ export function RulesWhitelistView({
   const [newCardStatus, setNewCardStatus] = useState<CardStatus>('whitelist');
   const [newCardComment, setNewCardComment] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+
+  const resolvedRange = useMemo(() => resolveShelfDateRange(shelfSync), [shelfSync]);
 
   const taggedCards = useMemo(() => {
     return Object.values(cardProfiles)
@@ -51,6 +88,183 @@ export function RulesWhitelistView({
 
   return (
     <div className="space-y-6">
+      {uploadError && (
+        <div className="bg-[#FEF2F2] dark:bg-[#2A1519] border border-[#DC2626] dark:border-[#F87171]/60 rounded-lg px-4 py-3 text-xs text-[#DC2626] dark:text-[#FCA5A5] font-medium">
+          {uploadError}
+        </div>
+      )}
+      {uploadSuccess && (
+        <div className="bg-[#EDF7EF] dark:bg-[#16291A] border border-[#2E8B3C] dark:border-[#46B958]/60 rounded-lg px-4 py-3 text-xs text-[#2E8B3C] dark:text-[#46B958] font-medium">
+          {uploadSuccess}
+        </div>
+      )}
+
+      {/* Online Shelf GasStation Sync */}
+      <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
+              Онлайн-синхронизация Shelf GasStation
+            </h2>
+            <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA] mt-0.5">
+              Автоматическое получение чеков с{' '}
+              <span className="font-mono text-[#121417] dark:text-[#F3F5F7]">
+                {shelfStatus?.baseUrl ?? 'https://kabinet.gaz-limon.crazedns.ru'}
+              </span>{' '}
+              · смены подтягиваются из «Журнала показателей»
+            </p>
+          </div>
+          <div className="text-xs font-medium whitespace-nowrap shrink-0">
+            {shelfStatus === null ? (
+              <span className="text-[#5B6470] dark:text-[#A7B0BA]">Локальный сервер не обнаружен</span>
+            ) : shelfStatus.configured ? (
+              <span className="text-[#2E8B3C] dark:text-[#46B958]">Подключено (.env)</span>
+            ) : (
+              <span className="text-[#9A7B00] dark:text-[#E6C800]">Требуется настройка .env</span>
+            )}
+          </div>
+        </div>
+
+        {shelfStatus && !shelfStatus.configured && (
+          <div className="bg-[#FDF8D6] dark:bg-[#2E2B14] border border-[#E6C800]/60 dark:border-[#E6C800]/40 rounded-md px-4 py-3 text-xs text-[#5B6470] dark:text-[#A7B0BA] space-y-1">
+            <p className="font-medium text-[#121417] dark:text-[#F3F5F7]">
+              Укажите <span className="font-mono">SHELF_LOGIN</span> и{' '}
+              <span className="font-mono">SHELF_PASSWORD</span> в локальном файле{' '}
+              <span className="font-mono">.env</span> и перезапустите сервер.
+            </p>
+          </div>
+        )}
+
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 pt-1">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-[#ECEFF2] dark:bg-[#23282F] rounded-lg w-fit">
+            {PRESETS.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => onUpdateShelfSync({ ...shelfSync, preset })}
+                className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap ${
+                  shelfSync.preset === preset
+                    ? 'bg-[#E6C800] text-[#121417] font-semibold'
+                    : 'font-medium text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
+                }`}
+              >
+                {presetRangeSummary(preset)}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <label className="inline-flex items-center gap-2 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+              <span>Автообновление:</span>
+              <select
+                aria-label="Расписание автообновления Shelf"
+                value={shelfSync.schedule}
+                onChange={(e) =>
+                  onUpdateShelfSync({
+                    ...shelfSync,
+                    schedule: e.target.value as ShelfSyncSchedule,
+                  })
+                }
+                className="px-2.5 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7]"
+              >
+                <option value="off">Вручную</option>
+                <option value="15m">Каждые 15 мин</option>
+                <option value="60m">Каждый час</option>
+                <option value="shift">После пересменки (08:05 / 20:05)</option>
+              </select>
+            </label>
+
+            <button
+              type="button"
+              disabled={!shelfStatus?.configured || isSyncingShelf}
+              onClick={() => void onSyncShelf()}
+              className={`inline-flex items-center gap-2 px-4 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                shelfStatus?.configured && !isSyncingShelf
+                  ? 'bg-[#E6C800] text-[#121417] hover:bg-[#F2D829]'
+                  : 'bg-[#ECEFF2] dark:bg-[#23282F] text-[#7A8491] dark:text-[#7B8591] cursor-not-allowed'
+              }`}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingShelf ? 'animate-spin' : ''}`} />
+              {isSyncingShelf ? 'Обновление...' : 'Обновить с Shelf'}
+            </button>
+          </div>
+        </div>
+
+        {shelfSync.preset === 'custom' && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-[#D4DAE1] dark:border-[#3A414B]">
+            <div>
+              <label className="block text-[11px] font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
+                Дата с
+              </label>
+              <input
+                type="date"
+                value={shelfSync.customDateBegin}
+                onChange={(e) =>
+                  onUpdateShelfSync({ ...shelfSync, customDateBegin: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
+                Время с
+              </label>
+              <input
+                type="time"
+                value={shelfSync.customTimeBegin}
+                onChange={(e) =>
+                  onUpdateShelfSync({ ...shelfSync, customTimeBegin: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
+                Дата по
+              </label>
+              <input
+                type="date"
+                value={shelfSync.customDateEnd}
+                onChange={(e) =>
+                  onUpdateShelfSync({ ...shelfSync, customDateEnd: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#5B6470] dark:text-[#A7B0BA] mb-1">
+                Время по
+              </label>
+              <input
+                type="time"
+                value={shelfSync.customTimeEnd}
+                onChange={(e) =>
+                  onUpdateShelfSync({ ...shelfSync, customTimeEnd: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]"
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="pt-3 border-t border-[#D4DAE1] dark:border-[#3A414B] flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+          <span>
+            Период запроса:{' '}
+            <span className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
+              {isoToRuDate(resolvedRange.dateBegin)} {resolvedRange.timeBegin} —{' '}
+              {isoToRuDate(resolvedRange.dateEnd)} {resolvedRange.timeEnd}
+            </span>
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            Последняя синхронизация:{' '}
+            <span className="font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
+              {formatSyncTimestamp(shelfSync.lastSyncedAt)}
+            </span>
+          </span>
+        </div>
+      </section>
+
       {/* Rules Configuration */}
       <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
         <div className="px-5 py-4 border-b border-[#D4DAE1] dark:border-[#3A414B] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -162,11 +376,14 @@ export function RulesWhitelistView({
           {/* Cash 5% Change */}
           <div className="space-y-3">
             <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7] pb-1.5 border-b border-[#D4DAE1] dark:border-[#3A414B]">
-              Наличные чеки со сдачей ~5% (скидка)
+              Признак «карманной» карты (наличные)
             </h3>
+            <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] leading-relaxed">
+              В кассе Shelf обычная оплата наличными без ввода купюры часто даёт сдачу ровно 5%, поэтому правило по умолчанию выключено. При включении срабатывает только в связке с повторами или серией в смене.
+            </p>
             <div className="space-y-2.5">
               <label className="flex items-center justify-between gap-3 text-xs text-[#5B6470] dark:text-[#A7B0BA] cursor-pointer">
-                <span>Включить проверку сдачи = скидке 5%</span>
+                <span>Отмечать чеки, где сдача равна скидке 5%</span>
                 <input
                   type="checkbox"
                   checked={rules.enableCashDiscountRule}
@@ -260,57 +477,6 @@ export function RulesWhitelistView({
             </div>
           </div>
 
-          {/* Deep Night Activity */}
-          <div className="space-y-3">
-            <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7] pb-1.5 border-b border-[#D4DAE1] dark:border-[#3A414B]">
-              Ночная активность
-            </h3>
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-3">
-                <label className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-                  Глубокая ночь (с часа — до часа)
-                </label>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="number"
-                    min={0}
-                    max={23}
-                    value={rules.deepNightStartHour}
-                    onChange={(e) =>
-                      setField('deepNightStartHour', Math.min(23, Math.max(0, Number(e.target.value) || 0)))
-                    }
-                    className="w-14 px-2 py-1 text-xs font-mono tabular-nums text-right bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7]"
-                  />
-                  <span className="text-xs text-[#7A8491] dark:text-[#7B8591]">—</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={23}
-                    value={rules.deepNightEndHour}
-                    onChange={(e) =>
-                      setField('deepNightEndHour', Math.min(23, Math.max(0, Number(e.target.value) || 6)))
-                    }
-                    className="w-14 px-2 py-1 text-xs font-mono tabular-nums text-right bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7]"
-                  />
-                </div>
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <label className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">
-                  Мин. ночных проведений карты (≥)
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={20}
-                  value={rules.minDeepNightSwipes}
-                  onChange={(e) =>
-                    setField('minDeepNightSwipes', Math.max(1, Number(e.target.value) || 2))
-                  }
-                  className="w-20 px-2.5 py-1 text-xs font-mono tabular-nums text-right bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7]"
-                />
-              </div>
-            </div>
-          </div>
         </div>
       </section>
 

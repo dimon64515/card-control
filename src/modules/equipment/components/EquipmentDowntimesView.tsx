@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  CalendarDays,
   Clock,
   Download,
   Edit3,
@@ -10,6 +11,7 @@ import {
   RotateCcw,
   Search,
   Trash2,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -29,6 +31,10 @@ import {
   parseManualDurationToMin,
 } from '../downtimeEngine';
 import { formatMeterHM, isoToRuDate } from '../formulaEngine';
+import {
+  CompressorMaintenanceStatus,
+  computeStationMaintenance,
+} from '../maintenanceEngine';
 import {
   createDowntimeOnServer,
   deleteDowntimeOnServer,
@@ -85,6 +91,21 @@ function formatMinToHM(totalMin: number | null | undefined): string {
   const h = Math.floor(totalMin / 60);
   const m = Math.round(totalMin % 60);
   return `${h}:${String(m).padStart(2, '0')}`;
+}
+
+function formatDaysRu(days: number): string {
+  const abs = Math.abs(Math.round(days));
+  const mod100 = abs % 100;
+  const mod10 = abs % 10;
+  if (mod100 >= 11 && mod100 <= 14) return `${abs} дней`;
+  if (mod10 === 1) return `${abs} день`;
+  if (mod10 >= 2 && mod10 <= 4) return `${abs} дня`;
+  return `${abs} дней`;
+}
+
+function formatHoursRu(hours: number): string {
+  const rounded = Math.round(hours * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace('.', ',');
 }
 
 export const EquipmentDowntimesView: React.FC<EquipmentDowntimesViewProps> = ({
@@ -172,6 +193,11 @@ export const EquipmentDowntimesView: React.FC<EquipmentDowntimesViewProps> = ({
       ku3Str: ku3 !== null ? `${formatMeterHM(ku3)}:00` : '',
     };
   }, [doc.entries]);
+
+  const maintenance = useMemo(
+    () => computeStationMaintenance(doc, operatorWindow.todayIso),
+    [doc, operatorWindow.todayIso]
+  );
 
   const enrichedRows = useMemo(() => {
     return downtimes.map((entry) => {
@@ -312,6 +338,31 @@ export const EquipmentDowntimesView: React.FC<EquipmentDowntimesViewProps> = ({
     });
     setModalOpen(true);
   }, [operatorWindow.todayIso]);
+
+  const openMaintenanceModal = useCallback(
+    (unit: CompressorMaintenanceStatus) => {
+      const now = getNowLocalDateAndTime();
+      const unitLabelNum = unit.unitId === 'ku1' ? '1' : unit.unitId === 'ku2' ? '2' : '3';
+      setEditingEntry(null);
+      setFormError(null);
+      setForm({
+        startIsoDate: operatorWindow.todayIso || now.isoDate,
+        startTime: '08:00',
+        endIsoDate: operatorWindow.todayIso || now.isoDate,
+        endTime: now.timeHHMM,
+        manualDurationStr: '',
+        reason: `ТО СКУ ${unitLabelNum}`,
+        actions: 'Плановое техническое обслуживание компрессорной установки',
+        machinist: '',
+        ku1Hours: unit.unitId === 'ku1' ? latestMeters.ku1Str : '',
+        ku2Hours: unit.unitId === 'ku2' ? latestMeters.ku2Str : '',
+        ku3Hours: unit.unitId === 'ku3' ? latestMeters.ku3Str : '',
+        isCritical: false,
+      });
+      setModalOpen(true);
+    },
+    [latestMeters.ku1Str, latestMeters.ku2Str, latestMeters.ku3Str, operatorWindow.todayIso]
+  );
 
   const openEditModal = useCallback((entry: EquipmentDowntimeEntry) => {
     setEditingEntry(entry);
@@ -578,6 +629,203 @@ export const EquipmentDowntimesView: React.FC<EquipmentDowntimesViewProps> = ({
           </button>
         </div>
       </HeaderPortal>
+
+      {/* Compressor Scheduled Maintenance (ТО) Tracker */}
+      {maintenance.enabled && (() => {
+        const nearestUnit =
+          maintenance.units.find((u) => u.unitId === maintenance.nearestUnitId) ?? null;
+
+        return (
+          <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-[#D4DAE1] dark:border-[#3A414B] flex flex-wrap items-center justify-between gap-2 bg-[#F8FAFC] dark:bg-[#161A1F]">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                <span className="inline-flex items-center gap-2">
+                  <Wrench className="w-3.5 h-3.5 text-[#B45309] dark:text-[#E6C800]" />
+                  <span>Регламентное ТО компрессоров (интервал {maintenance.intervalHours} м/ч)</span>
+                </span>
+                {nearestUnit && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums ${
+                      nearestUnit.status === 'overdue'
+                        ? 'text-[#DC2626] dark:text-[#F87171] font-semibold'
+                        : nearestUnit.status === 'soon'
+                          ? 'text-[#B45309] dark:text-[#FBBF24] font-semibold'
+                          : 'text-[#121417] dark:text-[#F3F5F7] font-medium'
+                    }`}
+                  >
+                    <CalendarDays className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                    <span>
+                      Ближайшее ТО: <strong>{nearestUnit.unitLabel}</strong>
+                      {nearestUnit.status === 'overdue'
+                        ? ' — требуется сейчас'
+                        : nearestUnit.estimatedDateIso
+                          ? ` · ~${isoToRuDate(nearestUnit.estimatedDateIso)} (${
+                              nearestUnit.estimatedDaysLeft === 0
+                                ? 'сегодня'
+                                : `через ~${formatDaysRu(nearestUnit.estimatedDaysLeft ?? 0)}`
+                            })`
+                          : nearestUnit.hoursRemaining !== null
+                            ? ` · осталось ${formatHoursRu(nearestUnit.hoursRemaining)} м/ч`
+                            : ''}
+                    </span>
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                {maintenance.overdueCount > 0 ? (
+                  <span className="text-[#DC2626] dark:text-[#F87171] font-semibold">
+                    Просрочено ТО: {maintenance.overdueCount}
+                  </span>
+                ) : maintenance.soonCount > 0 ? (
+                  <span className="text-[#B45309] dark:text-[#FBBF24] font-semibold">
+                    Скоро ТО: {maintenance.soonCount}
+                  </span>
+                ) : (
+                  <span className="text-[#2E8B3C] dark:text-[#46B958] font-medium">
+                    Все установки в регламенте
+                  </span>
+                )}
+                {' · '}порог предупреждения {maintenance.warnBeforeHours} м/ч
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[#D4DAE1] dark:divide-[#3A414B]">
+              {maintenance.units.map((u) => {
+                const isNearest = maintenance.nearestUnitId === u.unitId && u.status !== 'unknown';
+                const barColor =
+                  u.status === 'overdue'
+                    ? 'bg-[#DC2626]'
+                    : u.status === 'soon'
+                      ? 'bg-[#D97706]'
+                      : u.status === 'ok'
+                        ? 'bg-[#2E8B3C]'
+                        : 'bg-[#94A3B8]';
+                const statusText =
+                  u.status === 'overdue'
+                    ? `Просрочка ${formatHoursRu(Math.abs(u.hoursRemaining ?? 0))} м/ч`
+                    : u.status === 'soon'
+                      ? `Осталось ${formatHoursRu(u.hoursRemaining ?? 0)} м/ч`
+                      : u.status === 'ok'
+                        ? `Осталось ${formatHoursRu(u.hoursRemaining ?? 0)} м/ч`
+                        : 'Нет показаний';
+                const statusClass =
+                  u.status === 'overdue'
+                    ? 'text-[#DC2626] dark:text-[#F87171]'
+                    : u.status === 'soon'
+                      ? 'text-[#B45309] dark:text-[#FBBF24]'
+                      : u.status === 'ok'
+                        ? 'text-[#2E8B3C] dark:text-[#46B958]'
+                        : 'text-[#7A8491]';
+
+                return (
+                  <div key={u.unitId} className="px-4 py-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-baseline gap-2 min-w-0">
+                        <span className="text-xs font-bold text-[#121417] dark:text-[#F3F5F7]">
+                          {u.unitLabel}
+                        </span>
+                        <span className={`text-[11px] font-semibold font-mono tabular-nums ${statusClass}`}>
+                          {statusText}
+                        </span>
+                        {isNearest && (
+                          <span className="text-[10px] font-semibold uppercase tracking-wide text-[#B45309] dark:text-[#E6C800]">
+                            · ближайшее
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openMaintenanceModal(u)}
+                        className="px-2 py-0.5 text-[11px] font-medium text-[#121417] dark:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#23282F] hover:bg-[#E6C800] hover:text-[#121417] border border-[#D4DAE1] dark:border-[#3A414B] rounded transition-colors whitespace-nowrap shrink-0"
+                        title={`Зафиксировать проведение ТО для ${u.unitLabel}`}
+                      >
+                        Зафиксировать ТО
+                      </button>
+                    </div>
+
+                    <div className="h-1.5 w-full rounded-full bg-[#ECEFF2] dark:bg-[#2B313A] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                        style={{ width: `${Math.min(100, Math.max(2, u.progressPct))}%` }}
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px] text-[#5B6470] dark:text-[#A7B0BA] font-mono tabular-nums">
+                      <span>
+                        Счётчик:{' '}
+                        <strong className="text-[#121417] dark:text-[#F3F5F7]">
+                          {u.currentHours !== null ? `${Math.round(u.currentHours)} ч` : '—'}
+                        </strong>
+                        {u.nextToAtHours !== null ? ` / ${Math.round(u.nextToAtHours)} ч` : ''}
+                      </span>
+                      <span
+                        title={
+                          u.avgDailySampleDays > 0
+                            ? `Среднесуточная наработка за последние ${formatDaysRu(u.avgDailySampleDays)}`
+                            : undefined
+                        }
+                      >
+                        {u.avgDailyHours >= 0.1
+                          ? `~${formatHoursRu(u.avgDailyHours)} ч/сут`
+                          : 'Простой'}
+                      </span>
+                    </div>
+
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums pt-0.5 border-t border-[#ECEFF2] dark:border-[#262C35]"
+                      title={
+                        u.hoursRemaining !== null && u.hoursRemaining > 0 && u.avgDailyHours >= 0.1
+                          ? `Расчёт: ${formatHoursRu(u.hoursRemaining)} м/ч ÷ ${formatHoursRu(u.avgDailyHours)} ч/сут (за ${formatDaysRu(u.avgDailySampleDays)})`
+                          : undefined
+                      }
+                    >
+                      <span className="inline-flex items-center gap-1 text-[#5B6470] dark:text-[#A7B0BA] font-sans">
+                        <CalendarDays className="w-3 h-3 shrink-0" />
+                        <span>Примерная дата ТО:</span>
+                      </span>
+                      {u.status === 'overdue' ? (
+                        <span className="font-semibold text-[#DC2626] dark:text-[#F87171]">
+                          Требуется сейчас
+                        </span>
+                      ) : u.estimatedDateIso ? (
+                        <span
+                          className={`font-semibold ${
+                            u.status === 'soon'
+                              ? 'text-[#B45309] dark:text-[#FBBF24]'
+                              : 'text-[#121417] dark:text-[#F3F5F7]'
+                          }`}
+                        >
+                          ~{isoToRuDate(u.estimatedDateIso)}{' '}
+                          <span className="font-normal text-[#5B6470] dark:text-[#A7B0BA]">
+                            (
+                            {u.estimatedDaysLeft === 0
+                              ? 'сегодня'
+                              : `через ~${formatDaysRu(u.estimatedDaysLeft ?? 0)}`}
+                            )
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="text-[#7A8491] dark:text-[#8E98A4]">
+                          {u.currentHours !== null ? 'Нет наработки' : '—'}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="text-[11px] text-[#7A8491] dark:text-[#8E98A4] truncate">
+                      {u.lastToSource === 'downtime' && u.lastToDateIso
+                        ? `Посл. ТО: ${isoToRuDate(u.lastToDateIso)}${u.lastToHours !== null ? ` (${Math.round(u.lastToHours)} ч)` : ''}`
+                        : u.lastToSource === 'manual' && u.lastToHours !== null
+                          ? `База ТО (ручная): ${Math.round(u.lastToHours)} ч`
+                          : u.lastToDateIso
+                            ? `Расчёт по кратности ${maintenance.intervalHours} ч (посл. запись: ${isoToRuDate(u.lastToDateIso)})`
+                            : 'Посл. ТО в журнале не найдено — расчёт по кратности'}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Flat Single-Elevation KPI Strip */}
       <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#D4DAE1] dark:divide-[#3A414B]">

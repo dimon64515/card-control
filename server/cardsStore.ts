@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { writeJsonAtomicSync } from './fileLock.ts';
 import type {
   AuditRules,
   CardProfile,
@@ -161,15 +162,7 @@ export class CardsAuditStore {
       updatedAt: new Date().toISOString(),
     };
 
-    const serialized = JSON.stringify(next);
-    if (Buffer.byteLength(serialized, 'utf-8') > MAX_CARDS_JSON_BYTES) {
-      throw new Error('Размер хранилища отчётов по картам превышает 25 МБ.');
-    }
-
-    fs.mkdirSync(this.dataDir, { recursive: true });
-    const tmpPath = `${this.filePath}.tmp`;
-    fs.writeFileSync(tmpPath, serialized, 'utf-8');
-    fs.renameSync(tmpPath, this.filePath);
+    writeJsonAtomicSync(this.filePath, next, { maxBytes: MAX_CARDS_JSON_BYTES });
     return next;
   }
 

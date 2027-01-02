@@ -38,7 +38,7 @@ import {
   patchEquipmentShift,
   persistEquipmentJournal,
 } from './storageClient';
-import { EquipmentJournalCardsTestView } from './components/EquipmentJournalCardsTestView';
+import { EquipmentJournalCardsView } from './components/EquipmentJournalCardsView';
 import { EquipmentAnalyticsView } from './components/EquipmentAnalyticsView';
 import { EquipmentSettingsView } from './components/EquipmentSettingsView';
 import { EquipmentDensityControlView } from './components/EquipmentDensityControlView';
@@ -57,6 +57,8 @@ export interface EquipmentModuleProps {
   shelfConfigured: boolean;
   userRole: UserRole;
   onEntriesSync?: (entries: EquipmentShiftEntry[]) => void;
+  onDocSync?: (doc: EquipmentJournalDocument) => void;
+  liveRefreshTick?: number;
   onMetaChange?: (meta: {
     shiftCount: number;
     downtimeCount: number;
@@ -82,6 +84,8 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
   shelfConfigured,
   userRole,
   onEntriesSync,
+  onDocSync,
+  liveRefreshTick,
   onMetaChange,
 }) => {
   const [doc, setDoc] = useState<EquipmentJournalDocument | null>(null);
@@ -188,9 +192,21 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
 
   // Automatically sync equipment entries up to App.tsx so Cards Check module pulls personnel live
   useEffect(() => {
-    if (!doc || !onEntriesSync) return;
-    onEntriesSync(doc.entries);
-  }, [doc, onEntriesSync]);
+    if (!doc) return;
+    if (onEntriesSync) onEntriesSync(doc.entries);
+    if (onDocSync) onDocSync(doc);
+  }, [doc, onDocSync, onEntriesSync]);
+
+  // Silent reload when another workstation updates equipment over LAN (SSE)
+  const prevLiveTickRef = useRef<number>(liveRefreshTick ?? 0);
+  useEffect(() => {
+    const tick = liveRefreshTick ?? 0;
+    if (tick === prevLiveTickRef.current) return;
+    prevLiveTickRef.current = tick;
+    if (!didHydrateRef.current) return;
+    if (pendingDocRef.current || inFlightFullSaveRef.current || saveTimerRef.current) return;
+    void reloadFromServer();
+  }, [liveRefreshTick, reloadFromServer]);
 
   const commitFullSaveNow = useCallback(
     (nextDoc: EquipmentJournalDocument): Promise<void> => {
@@ -886,7 +902,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
         )}
 
         {activeSubView === 'journal' && (
-          <EquipmentJournalCardsTestView
+          <EquipmentJournalCardsView
             doc={doc}
             computedRows={computedRows}
             selectedMonth={selectedMonth}
@@ -955,6 +971,7 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
         {activeSubView === 'analytics' && (
           <EquipmentAnalyticsView
             computedRows={computedRows}
+            downtimes={doc.downtimes || []}
             selectedMonth={selectedMonth}
             availableMonths={availableMonths}
             onSelectMonth={setSelectedMonth}

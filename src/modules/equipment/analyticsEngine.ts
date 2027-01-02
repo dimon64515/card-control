@@ -1,4 +1,9 @@
-import { ComputedEquipmentRow, ComputedShiftRow, EquipmentShiftKind } from './types';
+import {
+  ComputedEquipmentRow,
+  ComputedShiftRow,
+  EquipmentDowntimeEntry,
+  EquipmentShiftKind,
+} from './types';
 import { addDaysIso, formatMonthLabelRu, isoToRuDate } from './formulaEngine';
 
 export type PeriodPreset =
@@ -1384,4 +1389,165 @@ export function buildShiftDebrief(
     nearbyShifts,
   };
 }
+
+export interface MachinistKpiRow {
+  name: string;
+  shiftsCount: number;
+  totalSoldM3: number;
+  totalElecKwh: number;
+  avgUre: number;
+  kuTotalHours: number;
+  kuSpreadPct: number;
+  redImbalanceShifts: number;
+  downtimesCount: number;
+}
+
+export interface FillerKpiRow {
+  name: string;
+  shiftsCount: number;
+  totalSoldM3: number;
+  totalVehicles: number;
+  avgSoldPerShift: number;
+  avgFillM3: number;
+  cashSharePct: number;
+}
+
+export interface PersonnelLeaderboardData {
+  machinists: MachinistKpiRow[];
+  fillers: FillerKpiRow[];
+  bestUre: number | null;
+}
+
+function surnameKey(name: string): string {
+  return name.trim().toLowerCase().split(/\s+/)[0] || '';
+}
+
+export function computePersonnelLeaderboard(
+  shifts: ComputedShiftRow[],
+  downtimes: EquipmentDowntimeEntry[] = [],
+  dateRange?: DateRange
+): PersonnelLeaderboardData {
+  const machMap = new Map<
+    string,
+    {
+      name: string;
+      shiftsCount: number;
+      totalSoldM3: number;
+      totalElecKwh: number;
+      ku1Min: number;
+      ku2Min: number;
+      ku3Min: number;
+      redImbalanceShifts: number;
+    }
+  >();
+
+  const fillMap = new Map<
+    string,
+    {
+      name: string;
+      shiftsCount: number;
+      totalSoldM3: number;
+      totalVehicles: number;
+      totalCashM3: number;
+    }
+  >();
+
+  for (const s of shifts) {
+    const mName = (s.entry.machinist || '').trim();
+    if (mName) {
+      const mKey = mName.toLowerCase();
+      const cur = machMap.get(mKey) || {
+        name: mName,
+        shiftsCount: 0,
+        totalSoldM3: 0,
+        totalElecKwh: 0,
+        ku1Min: 0,
+        ku2Min: 0,
+        ku3Min: 0,
+        redImbalanceShifts: 0,
+      };
+      cur.shiftsCount += 1;
+      cur.totalSoldM3 += s.soldTotalM3;
+      cur.totalElecKwh += s.elecConsumedKwh;
+      cur.ku1Min += s.ku1DeltaMin ?? 0;
+      cur.ku2Min += s.ku2DeltaMin ?? 0;
+      cur.ku3Min += s.ku3DeltaMin ?? 0;
+      if (s.imbalanceSignal === 'red') cur.redImbalanceShifts += 1;
+      machMap.set(mKey, cur);
+    }
+
+    const fName = (s.entry.filler || '').trim();
+    if (fName) {
+      const fKey = fName.toLowerCase();
+      const cur = fillMap.get(fKey) || {
+        name: fName,
+        shiftsCount: 0,
+        totalSoldM3: 0,
+        totalVehicles: 0,
+        totalCashM3: 0,
+      };
+      cur.shiftsCount += 1;
+      cur.totalSoldM3 += s.soldTotalM3;
+      cur.totalVehicles += s.entry.vehiclesCount ?? 0;
+      cur.totalCashM3 += s.entry.soldCashM3 ?? 0;
+      fillMap.set(fKey, cur);
+    }
+  }
+
+  // Count downtimes per machinist surname within period
+  const dtBySurname = new Map<string, number>();
+  for (const d of downtimes) {
+    const refIso = d.startIsoDate || d.endIsoDate || '';
+    if (dateRange && refIso) {
+      if (refIso < dateRange.startIso || refIso > dateRange.endIso) continue;
+    }
+    const sk = surnameKey(d.machinist || '');
+    if (!sk) continue;
+    dtBySurname.set(sk, (dtBySurname.get(sk) || 0) + 1);
+  }
+
+  const machinists: MachinistKpiRow[] = Array.from(machMap.values())
+    .map((m) => {
+      const kuTotalMin = m.ku1Min + m.ku2Min + m.ku3Min;
+      const shares =
+        kuTotalMin > 0
+          ? [(m.ku1Min / kuTotalMin) * 100, (m.ku2Min / kuTotalMin) * 100, (m.ku3Min / kuTotalMin) * 100]
+          : [0, 0, 0];
+      const kuSpreadPct = kuTotalMin > 0 ? Math.round((Math.max(...shares) - Math.min(...shares)) * 10) / 10 : 0;
+      const avgUre = m.totalSoldM3 > 0 ? Math.round((m.totalElecKwh / m.totalSoldM3) * 1000) / 1000 : 0;
+      return {
+        name: m.name,
+        shiftsCount: m.shiftsCount,
+        totalSoldM3: Math.round(m.totalSoldM3 * 10) / 10,
+        totalElecKwh: Math.round(m.totalElecKwh),
+        avgUre,
+        kuTotalHours: Math.round((kuTotalMin / 60) * 10) / 10,
+        kuSpreadPct,
+        redImbalanceShifts: m.redImbalanceShifts,
+        downtimesCount: dtBySurname.get(surnameKey(m.name)) || 0,
+      };
+    })
+    .sort((a, b) => {
+      if (b.shiftsCount !== a.shiftsCount) return b.shiftsCount - a.shiftsCount;
+      return (a.avgUre || 99) - (b.avgUre || 99);
+    });
+
+  const fillers: FillerKpiRow[] = Array.from(fillMap.values())
+    .map((f) => ({
+      name: f.name,
+      shiftsCount: f.shiftsCount,
+      totalSoldM3: Math.round(f.totalSoldM3 * 10) / 10,
+      totalVehicles: f.totalVehicles,
+      avgSoldPerShift: f.shiftsCount > 0 ? Math.round((f.totalSoldM3 / f.shiftsCount) * 10) / 10 : 0,
+      avgFillM3: f.totalVehicles > 0 ? Math.round((f.totalSoldM3 / f.totalVehicles) * 10) / 10 : 0,
+      cashSharePct: f.totalSoldM3 > 0 ? Math.round((f.totalCashM3 / f.totalSoldM3) * 1000) / 10 : 0,
+    }))
+    .sort((a, b) => b.totalSoldM3 - a.totalSoldM3);
+
+  const validUres = machinists.filter((m) => m.avgUre > 0).map((m) => m.avgUre);
+  const bestUre = validUres.length > 0 ? Math.min(...validUres) : null;
+
+  return { machinists, fillers, bestUre };
+}
+
 

@@ -5,6 +5,7 @@ import {
   CardProfile,
   CardStatus,
   InspectorTarget,
+  RiskFlag,
 } from '../types/audit';
 import {
   formatDecimal,
@@ -13,9 +14,37 @@ import {
   formatMoney,
   formatPct,
   formatShortDateTimeFromUtcMs,
+  isoToRuDate,
+  toIsoDateFromUtcMs,
 } from '../lib/formatters';
 import { CardStatusText, RiskLevelText, shiftTypeRuLabel } from './StatusText';
 import { isBehaviorFlagCode } from '../lib/cardBehaviorAnalyzer';
+import { CardDossierCharts } from './CardDossierCharts';
+
+const CASH_DISCOUNT_HINT =
+  'Клиент внёс полную сумму наличными без скидки, а кассир провёл карту 5% — поэтому сдача по кассе совпала со скидкой';
+
+function formatDeviationHashtag(code: string, label: string): string {
+  switch (code) {
+    case 'behavior_time':
+      return '#нетипичное время';
+    case 'behavior_frequency':
+      return '#сбой частоты';
+    case 'behavior_payment':
+      return '#нетипичные наличные';
+    case 'behavior_cashier': {
+      const low = label.toLowerCase();
+      if (low.includes('частота')) return '#частота у кассира';
+      if (low.includes('перекос')) return '#перекос по кассиру';
+      if (low.includes('сквозная')) return '#сквозная карта';
+      return '#нетипичный кассир';
+    }
+    case 'rapid_repeat':
+      return '#быстрый повтор';
+    default:
+      return `#${label.toLowerCase()}`;
+  }
+}
 
 interface InspectorDrawerProps {
   target: InspectorTarget;
@@ -36,6 +65,7 @@ export function InspectorDrawer({
 }: InspectorDrawerProps) {
   const [commentDraft, setCommentDraft] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
+  const [selectedIsoDate, setSelectedIsoDate] = useState<string | null>(null);
 
   const cardNumber = target?.type === 'card' ? target.cardNumber : null;
 
@@ -43,6 +73,7 @@ export function InspectorDrawer({
     if (cardNumber) {
       setCommentDraft(cardProfiles[cardNumber]?.comment ?? '');
       setSavedNotice(false);
+      setSelectedIsoDate(null);
     }
   }, [cardNumber, cardProfiles]);
 
@@ -64,6 +95,11 @@ export function InspectorDrawer({
     if (target?.type !== 'card') return [];
     return analysis.receipts.filter((r) => r.cardNumber === target.cardNumber);
   }, [target, analysis.receipts]);
+
+  const visibleCardReceipts = useMemo(() => {
+    if (!selectedIsoDate) return cardReceipts;
+    return cardReceipts.filter((r) => toIsoDateFromUtcMs(r.timestampMs) === selectedIsoDate);
+  }, [cardReceipts, selectedIsoDate]);
 
   const fillerSummary = useMemo(() => {
     if (target?.type !== 'filler') return null;
@@ -96,7 +132,7 @@ export function InspectorDrawer({
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-[#121417]/35 dark:bg-black/70 backdrop-blur-[1px]">
       <div className="fixed inset-0" onClick={onClose} aria-hidden="true" />
-      <aside className="relative z-10 w-full max-w-2xl bg-white dark:bg-[#1B1F24] border-l border-[#D4DAE1] dark:border-[#3A414B] h-full flex flex-col">
+      <aside className="relative z-10 w-full max-w-3xl bg-white dark:bg-[#1B1F24] border-l border-[#D4DAE1] dark:border-[#3A414B] h-full flex flex-col">
         {/* Drawer Header */}
         <div className="px-6 py-4 bg-white dark:bg-[#23282F] border-b border-[#D4DAE1] dark:border-[#3A414B] flex items-start justify-between gap-4 shrink-0">
           <div className="min-w-0">
@@ -227,8 +263,8 @@ export function InspectorDrawer({
                         Быстрых: {cardSummary.rapidRepeatCount}
                       </p>
                     </div>
-                    <div>
-                      <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">Наличные / сдача 5%</p>
+                    <div title={CASH_DISCOUNT_HINT}>
+                      <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">Нал. / сдача = скидке</p>
                       <p className="text-lg font-bold font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
                         {cardSummary.cashSwipes} / {cardSummary.cashExactDiscountCount}
                       </p>
@@ -242,39 +278,60 @@ export function InspectorDrawer({
                         {formatMoney(cardSummary.totalDiscount)}
                       </p>
                       <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] tabular-nums">
-                        Ночных: {cardSummary.deepNightSwipes}
+                        Смен: {cardSummary.uniqueShiftsCount} · Дней: {cardSummary.uniqueDaysCount}
                       </p>
                     </div>
                   </div>
 
-                  {/* Automatic Behavioral Profile & Anomalies */}
+                  {/* Automatic Normal Behavior Profile & Deviations */}
                   {cardSummary.behavior && (
-                    <div className="space-y-2 pb-5 border-b border-[#D4DAE1] dark:border-[#3A414B]">
-                      <div className="flex items-baseline justify-between gap-3">
+                    <div className="rounded-lg border border-[#D4DAE1] dark:border-[#3A414B] bg-[#F8F9FB] dark:bg-[#23282F]/60 p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-3">
                         <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                          Поведение карты
+                          Обычное поведение карты
                         </h3>
-                        <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] text-right">
-                          {cardSummary.behavior.habitSummary}
-                        </span>
+                        {cardSummary.status === 'whitelist' ? (
+                          <span className="text-[11px] font-medium text-[#2E8B3C] dark:text-[#46B958]">
+                            Белый список
+                          </span>
+                        ) : cardSummary.behavior.anomalies.length > 0 ? (
+                          <span
+                            className={`text-[11px] font-semibold ${
+                              cardSummary.behavior.anomalies.some((a) => a.severity === 'high')
+                                ? 'text-[#DC2626] dark:text-[#F87171]'
+                                : 'text-[#9A7B00] dark:text-[#E6C800]'
+                            }`}
+                          >
+                            Отклонений: {cardSummary.behavior.anomalies.length}
+                          </span>
+                        ) : cardSummary.totalSwipes >= 4 ? (
+                          <span className="text-[11px] font-medium text-[#2E8B3C] dark:text-[#46B958]">
+                            Без отклонений
+                          </span>
+                        ) : null}
                       </div>
+
+                      <p className="text-xs leading-relaxed text-[#121417] dark:text-[#F3F5F7]">
+                        {cardSummary.behavior.habitSummary}
+                      </p>
+
                       {cardSummary.behavior.anomalies.length > 0 && (
-                        <div className="space-y-1.5 pt-0.5">
+                        <div className="space-y-2 pt-2.5 border-t border-[#D4DAE1]/80 dark:border-[#3A414B]/80">
                           {cardSummary.behavior.anomalies.map((a) => (
                             <div
                               key={a.code}
-                              className="flex items-baseline justify-between gap-3 text-xs py-1"
+                              className="flex flex-wrap sm:flex-nowrap items-baseline justify-between gap-2 text-xs"
                             >
                               <span
-                                className={
+                                className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 border ${
                                   a.severity === 'high'
-                                    ? 'font-semibold text-[#DC2626] dark:text-[#F87171] whitespace-nowrap'
-                                    : 'font-semibold text-[#9A7B00] dark:text-[#E6C800] whitespace-nowrap'
-                                }
+                                    ? 'bg-[#FEE2E2] dark:bg-[#F87171]/15 text-[#B91C1C] dark:text-[#FCA5A5] border-[#FECACA] dark:border-[#F87171]/30'
+                                    : 'bg-[#FEF3C7] dark:bg-[#E6C800]/15 text-[#92400E] dark:text-[#FDE047] border-[#FDE68A] dark:border-[#E6C800]/30'
+                                }`}
                               >
-                                {a.label}
+                                {formatDeviationHashtag(a.code, a.label)}
                               </span>
-                              <span className="text-[#5B6470] dark:text-[#A7B0BA] text-right">
+                              <span className="text-[#5B6470] dark:text-[#A7B0BA] sm:text-right leading-snug">
                                 {a.detail}
                               </span>
                             </div>
@@ -320,47 +377,38 @@ export function InspectorDrawer({
                     );
                   })()}
 
-                  {/* Operator Concentration Breakdown */}
-                  {cardSummary.fillerBreakdown.length > 0 && (
-                    <div className="space-y-2.5 pb-5 border-b border-[#D4DAE1] dark:border-[#3A414B]">
-                      <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                        Распределение по наполнителям
-                      </h3>
-                      <div className="space-y-2">
-                        {cardSummary.fillerBreakdown.map((fb) => (
-                          <div key={fb.fillerName} className="space-y-1">
-                            <div className="flex items-center justify-between text-xs">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onInspect({ type: 'filler', fillerName: fb.fillerName })
-                                }
-                                className="font-medium text-[#121417] dark:text-[#F3F5F7] hover:text-[#9A7B00] dark:hover:text-[#E6C800]"
-                              >
-                                {fb.fillerName}
-                              </button>
-                              <span className="font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
-                                {fb.count} чек. ({formatPct(fb.sharePct, 0)})
-                              </span>
-                            </div>
-                            <div className="h-1.5 w-full bg-[#ECEFF2] dark:bg-[#23282F] rounded-full overflow-hidden">
-                              <div
-                                className="h-full bg-[#E6C800] rounded-full"
-                                style={{ width: `${Math.min(100, fb.sharePct)}%` }}
-                              />
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
+                  {/* Visual Dossier: Activity Calendar, Payments, Time of Day, Cashiers */}
+                  {cardReceipts.length > 0 && (
+                    <CardDossierCharts
+                      cardSummary={cardSummary}
+                      cardReceipts={cardReceipts}
+                      selectedIsoDate={selectedIsoDate}
+                      onSelectIsoDate={setSelectedIsoDate}
+                      onSelectFiller={(fillerName) =>
+                        onInspect({ type: 'filler', fillerName })
+                      }
+                    />
                   )}
 
                   {/* Chronological Receipt Chain */}
                   <div className="space-y-2.5">
-                    <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                      Хронология проведений ({cardReceipts.length})
-                    </h3>
-                    <div className="border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-hidden">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                        {selectedIsoDate
+                          ? `Хронология за ${isoToRuDate(selectedIsoDate)} (${visibleCardReceipts.length} из ${cardReceipts.length})`
+                          : `Хронология проведений (${cardReceipts.length})`}
+                      </h3>
+                      {selectedIsoDate && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedIsoDate(null)}
+                          className="text-xs font-medium text-[#9A7B00] dark:text-[#E6C800] hover:underline whitespace-nowrap"
+                        >
+                          Показать все дни
+                        </button>
+                      )}
+                    </div>
+                    <div className="border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-x-auto">
                       <table className="w-full text-left border-collapse text-xs">
                         <thead>
                           <tr className="border-b border-[#D4DAE1] dark:border-[#3A414B] bg-[#ECEFF2] dark:bg-[#23282F] text-[#5B6470] dark:text-[#A7B0BA] font-medium">
@@ -368,78 +416,104 @@ export function InspectorDrawer({
                             <th className="py-2 px-2 text-right">Интервал</th>
                             <th className="py-2 px-2">Наполнитель</th>
                             <th className="py-2 px-2 text-right">Сумма</th>
-                            <th className="py-2 px-3 text-right">Сдача / Оплата</th>
+                            <th className="py-2 px-2 text-right">Оплата / Сдача</th>
+                            <th className="py-2 px-3">Отклонения</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#D4DAE1] dark:divide-[#2B313A]">
-                          {cardReceipts.map((r) => {
-                            const behaviorFlags = r.flags.filter((f) => isBehaviorFlagCode(f.code));
-                            const hasHighBehavior = behaviorFlags.some((f) => f.severity === 'high');
-                            const rowBg = r.isBehaviorAnomaly
-                              ? hasHighBehavior
-                                ? 'bg-[#FEE2E2]/45 dark:bg-[#F87171]/[0.09] hover:bg-[#FEE2E2]/70 dark:hover:bg-[#F87171]/[0.14]'
-                                : 'bg-[#FEF3C7]/45 dark:bg-[#E6C800]/[0.08] hover:bg-[#FEF3C7]/70 dark:hover:bg-[#E6C800]/[0.13]'
-                              : 'hover:bg-[#F4F5F7] dark:hover:bg-[#23282F]';
+                          {visibleCardReceipts.map((r) => {
+                            const rowTags: RiskFlag[] =
+                              r.cardStatus === 'whitelist'
+                                ? []
+                                : r.flags.filter(
+                                    (f) => isBehaviorFlagCode(f.code) || f.code === 'rapid_repeat'
+                                  );
+                            const hasHighTag = rowTags.some((f) => f.severity === 'high');
+                            const rowBg =
+                              rowTags.length > 0
+                                ? hasHighTag
+                                  ? 'bg-[#FEE2E2]/40 dark:bg-[#F87171]/[0.08] hover:bg-[#FEE2E2]/65 dark:hover:bg-[#F87171]/[0.13]'
+                                  : 'bg-[#FEF3C7]/40 dark:bg-[#E6C800]/[0.07] hover:bg-[#FEF3C7]/65 dark:hover:bg-[#E6C800]/[0.12]'
+                                : 'hover:bg-[#F4F5F7] dark:hover:bg-[#23282F]';
                             return (
-                            <tr key={r.id} className={rowBg}>
-                              <td className="py-2 px-3 font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap">
-                                {formatShortDateTimeFromUtcMs(r.timestampMs)}
-                                <div className="text-[10px] text-[#7A8491] dark:text-[#7B8591]">№ {r.docNumber}</div>
-                                {behaviorFlags.length > 0 && (
-                                  <div
-                                    className={`text-[10px] font-sans font-medium mt-0.5 ${
-                                      hasHighBehavior
-                                        ? 'text-[#DC2626] dark:text-[#F87171]'
-                                        : 'text-[#9A7B00] dark:text-[#E6C800]'
-                                    }`}
-                                  >
-                                    {behaviorFlags.map((f) => f.label).join(' · ')}
+                              <tr key={r.id} className={rowBg}>
+                                <td className="py-2 px-3 font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap align-top">
+                                  {formatShortDateTimeFromUtcMs(r.timestampMs)}
+                                  <div className="text-[10px] text-[#7A8491] dark:text-[#7B8591]">
+                                    № {r.docNumber}
                                   </div>
-                                )}
-                              </td>
-                              <td className="py-2 px-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                {r.prevCardGapSec !== null ? (
-                                  <span
+                                </td>
+                                <td className="py-2 px-2 text-right font-mono tabular-nums whitespace-nowrap align-top">
+                                  {r.prevCardGapSec !== null ? (
+                                    <span
+                                      className={
+                                        r.isRapidRepeat && r.cardStatus !== 'whitelist'
+                                          ? 'text-[#DC2626] dark:text-[#F87171] font-semibold'
+                                          : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                                      }
+                                    >
+                                      +{formatDurationSec(r.prevCardGapSec)}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[#BFC7D1] dark:text-[#3A414B]">—</span>
+                                  )}
+                                </td>
+                                <td className="py-2 px-2 whitespace-nowrap align-top">
+                                  <div className="text-[#121417] dark:text-[#F3F5F7]">
+                                    {r.fillerName || (
+                                      <span className="text-[#7A8491] dark:text-[#7B8591]">
+                                        Нет в табеле
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[10px] text-[#7A8491] dark:text-[#7B8591]">
+                                    {shiftTypeRuLabel(r.shiftType, r.shiftLabel)}
+                                    {r.machinistName ? ` · ${r.machinistName}` : ''}
+                                  </div>
+                                </td>
+                                <td className="py-2 px-2 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap align-top">
+                                  {formatMoney(r.amount)}
+                                </td>
+                                <td
+                                  className="py-2 px-2 text-right font-mono tabular-nums whitespace-nowrap align-top"
+                                  title={r.isCashExactDiscount ? CASH_DISCOUNT_HINT : undefined}
+                                >
+                                  <div
                                     className={
-                                      r.isRapidRepeat && r.cardStatus !== 'whitelist'
-                                        ? 'text-[#DC2626] dark:text-[#F87171] font-semibold'
+                                      r.isCashExactDiscount
+                                        ? 'text-[#9A7B00] dark:text-[#E6C800] font-semibold'
                                         : 'text-[#5B6470] dark:text-[#A7B0BA]'
                                     }
                                   >
-                                    +{formatDurationSec(r.prevCardGapSec)}
-                                  </span>
-                                ) : (
-                                  <span className="text-[#BFC7D1] dark:text-[#3A414B]">—</span>
-                                )}
-                              </td>
-                              <td className="py-2 px-2 whitespace-nowrap">
-                                <div className="text-[#121417] dark:text-[#F3F5F7]">
-                                  {r.fillerName || <span className="text-[#7A8491] dark:text-[#7B8591]">Нет в табеле</span>}
-                                </div>
-                                <div className="text-[10px] text-[#7A8491] dark:text-[#7B8591]">
-                                  {shiftTypeRuLabel(r.shiftType, r.shiftLabel)}
-                                  {r.machinistName ? ` · ${r.machinistName}` : ''}
-                                </div>
-                              </td>
-                              <td className="py-2 px-2 text-right font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap">
-                                {formatMoney(r.amount)}
-                              </td>
-                              <td className="py-2 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                                <div
-                                  className={
-                                    r.isCashExactDiscount
-                                      ? 'text-[#9A7B00] dark:text-[#E6C800] font-semibold'
-                                      : 'text-[#5B6470] dark:text-[#A7B0BA]'
-                                  }
-                                >
-                                  {formatMoney(r.change)}
-                                  {r.isCashExactDiscount ? ' (5%)' : ''}
-                                </div>
-                                <div className="text-[10px] text-[#7A8491] dark:text-[#7B8591] font-sans">
-                                  {r.paymentTypeRaw}
-                                </div>
-                              </td>
-                            </tr>
+                                    {formatMoney(r.change)}
+                                  </div>
+                                  <div className="text-[10px] text-[#7A8491] dark:text-[#7B8591] font-sans">
+                                    {r.paymentTypeRaw}
+                                    {r.isCashExactDiscount ? ' · сдача = скидке' : ''}
+                                  </div>
+                                </td>
+                                <td className="py-2 px-3 align-top">
+                                  {rowTags.length > 0 ? (
+                                    <div className="flex flex-wrap gap-1">
+                                      {rowTags.map((f) => (
+                                        <span
+                                          key={f.code}
+                                          title={f.detail}
+                                          className={`inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-medium whitespace-nowrap border ${
+                                            f.severity === 'high'
+                                              ? 'bg-[#FEE2E2] dark:bg-[#F87171]/15 text-[#B91C1C] dark:text-[#FCA5A5] border-[#FECACA] dark:border-[#F87171]/30'
+                                              : 'bg-[#FEF3C7] dark:bg-[#E6C800]/15 text-[#92400E] dark:text-[#FDE047] border-[#FDE68A] dark:border-[#E6C800]/30'
+                                          }`}
+                                        >
+                                          {formatDeviationHashtag(f.code, f.label)}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <span className="text-[#BFC7D1] dark:text-[#3A414B]">—</span>
+                                  )}
+                                </td>
+                              </tr>
                             );
                           })}
                         </tbody>
@@ -483,8 +557,11 @@ export function InspectorDrawer({
                   <p className="text-lg font-bold font-mono tabular-nums text-[#DC2626] dark:text-[#F87171]">
                     {fillerSummary.rapidRepeatCount}
                   </p>
-                  <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] tabular-nums">
-                    Нал. 5%: {fillerSummary.cashExactDiscountCount} (
+                  <p
+                    className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] tabular-nums"
+                    title={CASH_DISCOUNT_HINT}
+                  >
+                    Сдача = скидке: {fillerSummary.cashExactDiscountCount} (
                     {formatPct(fillerSummary.cashExactDiscountSharePct, 0)})
                   </p>
                 </div>
@@ -613,8 +690,8 @@ export function InspectorDrawer({
                     Повторов: {shiftSummary.repeatSwipesCount}
                   </p>
                 </div>
-                <div>
-                  <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">Быстрых / Нал. 5%</p>
+                <div title={CASH_DISCOUNT_HINT}>
+                  <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">Быстрых / Сдача = скидке</p>
                   <p className="text-lg font-bold font-mono tabular-nums text-[#DC2626] dark:text-[#F87171]">
                     {shiftSummary.rapidRepeatCount} / {shiftSummary.cashExactDiscountCount}
                   </p>

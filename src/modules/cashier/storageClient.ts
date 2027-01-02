@@ -221,3 +221,53 @@ export async function deleteCashierReceipt(id: string): Promise<void> {
   const existing = loadLocalCashierReceipts();
   saveLocalCashierReceipts(existing.filter((r) => r.id !== id));
 }
+
+export interface CashierReconcileResult {
+  handoverDate: string;
+  shiftKind: 'day' | 'night' | 'all';
+  journalCashM3: number | null;
+  journalCashShifts: {
+    shiftKind: string;
+    filler: string;
+    soldCashM3: number;
+  }[];
+  plannedFiller: string | null;
+  shelfConfigured: boolean;
+  shelfCashM3: number | null;
+  shelfCashRub: number | null;
+  shelfError: string | null;
+}
+
+export async function reconcileCashierWithStation(params: {
+  handoverDate: string;
+  shiftKind?: 'day' | 'night' | 'all';
+  fetchShelf?: boolean;
+}): Promise<CashierReconcileResult> {
+  const res = await authFetch('/api/cashier/reconcile-cash', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      handoverDate: params.handoverDate,
+      shiftKind: params.shiftKind || 'all',
+      fetchShelf: Boolean(params.fetchShelf),
+    }),
+  });
+  const json = (await res.json().catch(() => ({}))) as Partial<CashierReconcileResult> & {
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(json.error || 'Не удалось выполнить сверку с журналом и Shelf.');
+  }
+  return {
+    handoverDate: json.handoverDate || params.handoverDate,
+    shiftKind: json.shiftKind || 'all',
+    journalCashM3: typeof json.journalCashM3 === 'number' ? json.journalCashM3 : null,
+    journalCashShifts: Array.isArray(json.journalCashShifts) ? json.journalCashShifts : [],
+    plannedFiller: typeof json.plannedFiller === 'string' && json.plannedFiller ? json.plannedFiller : null,
+    shelfConfigured: Boolean(json.shelfConfigured),
+    shelfCashM3: typeof json.shelfCashM3 === 'number' ? json.shelfCashM3 : null,
+    shelfCashRub: typeof json.shelfCashRub === 'number' ? json.shelfCashRub : null,
+    shelfError: typeof json.shelfError === 'string' ? json.shelfError : null,
+  };
+}
+

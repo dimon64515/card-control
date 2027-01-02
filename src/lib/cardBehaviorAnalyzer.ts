@@ -186,13 +186,13 @@ function detectTimeHabit(receipts: EnrichedReceipt[]): TimeHabitResult {
   const coverage = inHabitIndices.length / receipts.length;
   const rmsSpread =
     inHabitIndices.length > 0 ? Math.sqrt(sumSqSpread / inHabitIndices.length) : 99;
-  const minRequiredInHabit = clusters.length === 1 ? 4 : 6;
+  const minRequiredInHabit = clusters.length === 1 ? 5 : 6;
   const minCoverage = clusters.length === 1 ? 0.72 : 0.8;
 
   const hasStrongHabit =
     inHabitIndices.length >= minRequiredInHabit &&
     coverage >= minCoverage &&
-    rmsSpread <= 1.35;
+    rmsSpread <= 1.15;
 
   if (!hasStrongHabit) {
     return { clusters: [], hasStrongHabit: false, outlierReceipts: [] };
@@ -228,60 +228,68 @@ function buildHabitSummaryText(
   medianGapSec: number | null,
   uniqueShiftsCount: number,
   isSharedRelay: boolean,
-  uniqueFillersCount: number
+  uniqueFillersCount: number,
+  singleFillerName: string | null
 ): string {
   if (isSharedRelay) {
     const avgPerShift = (receipts.length / Math.max(1, uniqueShiftsCount)).toFixed(1);
-    return `Сквозная активность: ${receipts.length} чек. у ${uniqueFillersCount} кассиров (${avgPerShift}/см, день и ночь)`;
+    return `Сквозная карта: ${receipts.length} провед. у ${uniqueFillersCount} наполнителей (~${avgPerShift} за смену, и днём и ночью) — похоже на общую или «карманную» карту.`;
   }
 
   if (receipts.length < 4) {
-    return `Мало данных для профиля поведения (${receipts.length} чек.)`;
+    return `Пока мало операций (${receipts.length} чек.) — обычный режим карты ещё не сформирован.`;
   }
 
   const parts: string[] = [];
 
   // Cadence summary
   if (medianGapSec !== null && medianGapSec >= 18 * 3600 && medianGapSec <= 30 * 3600) {
-    parts.push('~1 раз/сутки');
+    parts.push('заправляется ~1 раз в сутки');
   } else if (medianGapSec !== null && medianGapSec >= 9 * 3600 && medianGapSec < 18 * 3600) {
-    parts.push('~2 раза/сутки');
+    parts.push('заправляется ~2 раза в сутки');
   } else if (uniqueShiftsCount >= 3) {
     const avgPerShift = receipts.length / uniqueShiftsCount;
     if (avgPerShift <= 1.15) {
-      parts.push('1×/смену');
+      parts.push('заправляется по 1 разу за смену');
     } else {
-      parts.push(`~${avgPerShift.toFixed(1)}×/смену`);
+      parts.push(`заправляется ~${avgPerShift.toFixed(1)} раза за смену`);
     }
+  } else {
+    parts.push(`${receipts.length} провед. за ${uniqueShiftsCount} см.`);
   }
 
   // Time window summary
   if (timeHabit.hasStrongHabit && timeHabit.clusters.length > 0) {
     const windows = timeHabit.clusters.map(formatHourDecimal).join(' и ');
-    parts.push(`около ${windows}`);
+    parts.push(`обычно около ${windows}`);
   } else {
     const dayCount = receipts.filter((r) => r.shiftType === 'day').length;
     const dayShare = dayCount / receipts.length;
-    if (dayShare >= 0.85) parts.push('дневные смены');
-    else if (dayShare <= 0.15) parts.push('ночные смены');
-    else parts.push('разное время суток');
+    if (dayShare >= 0.85) parts.push('преимущественно в дневные смены');
+    else if (dayShare <= 0.15) parts.push('преимущественно в ночные смены');
+    else parts.push('в разное время суток');
   }
 
   // Payment preference summary
   const cashCount = receipts.filter((r) => r.paymentType === 'cash').length;
   const cardCount = receipts.filter((r) => r.paymentType === 'card').length;
   if (cardCount / receipts.length >= 0.75) {
-    parts.push('б/н');
+    parts.push('оплата картой (б/н)');
   } else if (cashCount / receipts.length >= 0.75) {
-    parts.push('наличные');
+    parts.push('оплата наличными');
+  } else {
+    parts.push('оплата наличными и б/н');
   }
 
-  if (parts.length === 0) {
-    return `${receipts.length} чек. за ${uniqueShiftsCount} см.`;
+  // Cashier spread summary
+  if (uniqueFillersCount >= 2) {
+    parts.push(`у разных наполнителей (${uniqueFillersCount})`);
+  } else if (uniqueFillersCount === 1 && singleFillerName) {
+    parts.push(`только у ${singleFillerName}`);
   }
 
-  const joined = parts.join(' · ');
-  return `Обычно: ${joined}`;
+  const joined = parts.join(', ');
+  return `${joined.charAt(0).toUpperCase()}${joined.slice(1)}.`;
 }
 
 export function runCardBehaviorAnalysis(
@@ -389,13 +397,17 @@ export function runCardBehaviorAnalysis(
       shiftGroups.size / totalAssignedShifts >= 0.6 &&
       assignedReceipts.length / Math.max(1, shiftGroups.size) >= 2.5;
 
+    const singleFillerName =
+      byFiller.size === 1 ? Array.from(byFiller.keys())[0] : null;
+
     const habitSummary = buildHabitSummaryText(
       receipts,
       timeHabit,
       medianGapSec,
       shiftGroups.size,
       isSharedRelay,
-      byFiller.size
+      byFiller.size,
+      singleFillerName
     );
 
     if (isWhitelisted || receipts.length < 4) {
@@ -414,47 +426,88 @@ export function runCardBehaviorAnalysis(
     const cardAnomalyReceiptIds = new Set<string>();
 
     // 1. Atypical time of day vs card's own established schedule
-    if (timeHabit.hasStrongHabit && timeHabit.outlierReceipts.length > 0) {
-      const ids = timeHabit.outlierReceipts.map((r) => r.id);
-      const windowsText = timeHabit.clusters.map(formatHourDecimal).join(' и ');
-      const outlierTimes = timeHabit.outlierReceipts
-        .slice(0, 3)
-        .map((r) => formatReceiptHm(r.timestampMs))
-        .join(', ');
-      const extraSuffix =
-        timeHabit.outlierReceipts.length > 3 ? ` (+${timeHabit.outlierReceipts.length - 3})` : '';
-
+    // To avoid false positives on a driver simply visiting once at a different hour or working two commuter windows,
+    // require either:
+    //  (a) >= 2 time outliers concentrated at one cashier, OR >= 2 scattered outliers (not forming a tight 2nd commuter window)
+    //  (b) a time outlier that ALSO happens shortly (<= 6h) after a normal visit on the same day (extra off-schedule swipe)
+    if (receipts.length >= 6 && timeHabit.hasStrongHabit && timeHabit.outlierReceipts.length > 0) {
       const outlierFillers = new Set(
         timeHabit.outlierReceipts.map((r) => r.fillerName).filter((f): f is string => Boolean(f))
       );
-      const singleFillerNote =
-        outlierFillers.size === 1 && byFiller.size >= 2
-          ? ` у ${Array.from(outlierFillers)[0]}`
-          : '';
+      const concentratedAtOneCashier =
+        timeHabit.outlierReceipts.length >= 2 &&
+        outlierFillers.size === 1 &&
+        byFiller.size >= 2;
 
-      const detail = `Обычно около ${windowsText} · нетипично: ${outlierTimes}${extraSuffix}${singleFillerNote}`;
-      const anomaly: CardBehaviorAnomaly = {
-        code: 'behavior_time',
-        label: 'Нетипичное время',
-        detail,
-        severity: 'medium',
-        receiptIds: ids,
-        suspectFillerName:
-          outlierFillers.size === 1 && byFiller.size >= 2 ? Array.from(outlierFillers)[0] : null,
-      };
-      anomalies.push(anomaly);
-      for (const id of ids) {
-        cardAnomalyReceiptIds.add(id);
-        pushReceiptFlag(id, {
-          code: 'behavior_time',
-          label: anomaly.label,
-          detail: `Обычно около ${windowsText}`,
-          severity: anomaly.severity,
+      const sameDayExtraOutliers = timeHabit.outlierReceipts.filter(
+        (r) => r.prevCardGapSec !== null && r.prevCardGapSec <= 6 * 3600
+      );
+
+      // Check if >= 2 outliers are NOT just a consistent second commuter window (within +-1.5h of each other)
+      let outliersAreScattered = false;
+      if (timeHabit.outlierReceipts.length >= 2) {
+        const outHrs = timeHabit.outlierReceipts.map((r) => {
+          const d = new Date(r.timestampMs);
+          return d.getUTCHours() + d.getUTCMinutes() / 60;
         });
+        for (let i = 0; i < outHrs.length; i++) {
+          for (let j = i + 1; j < outHrs.length; j++) {
+            if (circularHourDist(outHrs[i], outHrs[j]) > 2.0) {
+              outliersAreScattered = true;
+            }
+          }
+        }
+      }
+
+      const confirmedTimeOutliers =
+        concentratedAtOneCashier || outliersAreScattered
+          ? timeHabit.outlierReceipts
+          : sameDayExtraOutliers;
+
+      if (confirmedTimeOutliers.length > 0) {
+        const ids = confirmedTimeOutliers.map((r) => r.id);
+        const windowsText = timeHabit.clusters.map(formatHourDecimal).join(' и ');
+        const outlierTimes = confirmedTimeOutliers
+          .slice(0, 3)
+          .map((r) => formatReceiptHm(r.timestampMs))
+          .join(', ');
+        const extraSuffix =
+          confirmedTimeOutliers.length > 3 ? ` (+${confirmedTimeOutliers.length - 3})` : '';
+
+        const confFillers = new Set(
+          confirmedTimeOutliers.map((r) => r.fillerName).filter((f): f is string => Boolean(f))
+        );
+        const singleFillerNote =
+          confFillers.size === 1 && byFiller.size >= 2
+            ? ` у ${Array.from(confFillers)[0]}`
+            : '';
+
+        const detail = `Обычно около ${windowsText} · нетипично: ${outlierTimes}${extraSuffix}${singleFillerNote}`;
+        const anomaly: CardBehaviorAnomaly = {
+          code: 'behavior_time',
+          label: 'Нетипичное время',
+          detail,
+          severity: 'medium',
+          receiptIds: ids,
+          suspectFillerName:
+            confFillers.size === 1 && byFiller.size >= 2 ? Array.from(confFillers)[0] : null,
+        };
+        anomalies.push(anomaly);
+        for (const id of ids) {
+          cardAnomalyReceiptIds.add(id);
+          pushReceiptFlag(id, {
+            code: 'behavior_time',
+            label: anomaly.label,
+            detail: `Обычно около ${windowsText}`,
+            severity: anomaly.severity,
+          });
+        }
       }
     }
 
     // 2. Atypical frequency / personal rhythm break
+    // Only flag genuine bursts (>= 3 swipes in one shift vs 1x/shift norm) or genuinely short repeats (<= 90 min on a ~1x/day card),
+    // avoiding false positives on normal commercial vehicles refueling twice 2–4 hours apart.
     const perShiftCounts = Array.from(shiftGroups.values()).map((arr) => arr.length);
     const medianPerShift = median(perShiftCounts);
     if (!isSharedRelay && shiftGroups.size >= 3 && medianPerShift <= 1) {
@@ -469,7 +522,7 @@ export function runCardBehaviorAnalysis(
           burstShiftReceipts.push(...arr);
         } else if (arr.length === 2 && medianGapSec !== null && medianGapSec >= 16 * 3600) {
           const innerGapSec = Math.max(0, Math.round((arr[1].timestampMs - arr[0].timestampMs) / 1000));
-          if (innerGapSec <= 3 * 3600) {
+          if (innerGapSec <= 90 * 60) {
             burstShiftsCount++;
             if (arr.length > maxInBurstShift) maxInBurstShift = arr.length;
             burstShiftReceipts.push(arr[1]);
@@ -477,14 +530,13 @@ export function runCardBehaviorAnalysis(
         }
       }
 
-      // Cross-shift unexpected short interval for a ~1x/day card (e.g. 06:17 -> 10:20 vs 24h norm)
       const shortCrossShiftReceipts: EnrichedReceipt[] = [];
       if (medianGapSec !== null && medianGapSec >= 18 * 3600) {
         for (const r of receipts) {
           if (
             r.prevCardGapSec !== null &&
-            r.prevCardGapSec <= 4.5 * 3600 &&
-            r.prevCardGapSec < medianGapSec * 0.25
+            r.prevCardGapSec <= 90 * 60 &&
+            r.prevCardGapSec < medianGapSec * 0.2
           ) {
             shortCrossShiftReceipts.push(r);
           }
@@ -537,13 +589,17 @@ export function runCardBehaviorAnalysis(
     }
 
     // 3. Atypical payment switch (normally bank card, suddenly cash with exact 5% discount change)
+    // Require >= 2 such cash switches (or 1 coinciding with another anomaly) so a regular client paying cash once is not flagged.
     const cardPayCount = receipts.filter((r) => r.paymentType === 'card').length;
     const cash5Receipts = receipts.filter((r) => r.isCashExactDiscount);
+    const hasCoincidingCashAnomaly = cash5Receipts.some(
+      (r) => cardAnomalyReceiptIds.has(r.id) || r.isRapidRepeat
+    );
     if (
-      receipts.length >= 5 &&
+      receipts.length >= 6 &&
       cardPayCount / receipts.length >= 0.75 &&
-      cash5Receipts.length >= 1 &&
-      cash5Receipts.length <= 2
+      cash5Receipts.length <= 2 &&
+      (cash5Receipts.length >= 2 || (cash5Receipts.length === 1 && hasCoincidingCashAnomaly))
     ) {
       const ids = cash5Receipts.map((r) => r.id);
       const bankPct = Math.round((cardPayCount / receipts.length) * 100);
@@ -557,7 +613,7 @@ export function runCardBehaviorAnalysis(
       const anomaly: CardBehaviorAnomaly = {
         code: 'behavior_payment',
         label: 'Нетипичные наличные',
-        detail: `Обычно б/н (${bankPct}%) · ${cash5Receipts.length}× нал. со сдачей 5%${fillerNote}`,
+        detail: `Обычно оплата картой (${bankPct}%) · здесь наличные, и сдача совпала со скидкой 5% (${cash5Receipts.length}×${fillerNote})`,
         severity,
         receiptIds: ids,
         suspectFillerName:
@@ -665,7 +721,20 @@ export function runCardBehaviorAnalysis(
           }
 
           if (bestBurstFiller) {
-            const ids = bestBurstReceipts.map((r) => r.id);
+            // Tag specifically the multi-swipe shifts of this cashier so single normal swipes stay clean
+            const byShiftForBurst = new Map<string, EnrichedReceipt[]>();
+            for (const r of bestBurstReceipts) {
+              const arr = byShiftForBurst.get(r.shiftKey);
+              if (arr) arr.push(r);
+              else byShiftForBurst.set(r.shiftKey, [r]);
+            }
+            const multiShiftReceipts: EnrichedReceipt[] = [];
+            for (const arr of byShiftForBurst.values()) {
+              if (arr.length >= 2) multiShiftReceipts.push(...arr);
+            }
+            const taggedList =
+              multiShiftReceipts.length > 0 ? multiShiftReceipts : bestBurstReceipts;
+            const ids = taggedList.map((r) => r.id);
             const anomaly: CardBehaviorAnomaly = {
               code: 'behavior_cashier',
               label: 'Частота у кассира',

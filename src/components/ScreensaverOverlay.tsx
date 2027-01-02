@@ -1,14 +1,33 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { MapPin, Snowflake, Wifi, Zap } from 'lucide-react';
+import { Clock, Droplets, Gauge, MapPin, Snowflake, Users, Wifi, Wrench, Zap } from 'lucide-react';
 import { StationScene3D } from './StationScene3D';
 import { NewYearStationScene3D } from './NewYearStationScene3D';
 import { LimonBrandLogo } from './LimonBrandLogo';
 import { ScreensaverTheme } from '../lib/screensaverSettings';
+import { formatRuNum } from '../modules/equipment/formulaEngine';
+
+export interface ScreensaverTelemetry {
+  last24hSoldM3: number;
+  last24hVehicles: number;
+  last24hImbalanceM3: number;
+  imbalanceSignal: 'green' | 'red';
+  dispenserDensity: number | null;
+  latestShiftLabel: string | null;
+  currentMachinist: string | null;
+  currentFiller: string | null;
+  maintenanceUnits: {
+    unit: 'KU1' | 'KU2' | 'KU3';
+    label: string;
+    remainingHours: number | null;
+    status: 'ok' | 'soon' | 'overdue' | 'unknown';
+  }[];
+}
 
 interface ScreensaverOverlayProps {
   shelfConnected: boolean;
   userLabel: string;
   theme?: ScreensaverTheme;
+  telemetry?: ScreensaverTelemetry | null;
   onWake: () => void;
 }
 
@@ -64,10 +83,39 @@ function getNewYearStatus(now: Date): {
   };
 }
 
+function getShiftHandoverCountdown(now: Date): {
+  nextBoundaryLabel: string;
+  countdown: string;
+} {
+  const h = now.getHours();
+  const target = new Date(now);
+  let nextBoundaryLabel = '20:00';
+  if (h < 8) {
+    target.setHours(8, 0, 0, 0);
+    nextBoundaryLabel = '08:00';
+  } else if (h < 20) {
+    target.setHours(20, 0, 0, 0);
+    nextBoundaryLabel = '20:00';
+  } else {
+    target.setDate(target.getDate() + 1);
+    target.setHours(8, 0, 0, 0);
+    nextBoundaryLabel = '08:00';
+  }
+  const diffSec = Math.max(0, Math.floor((target.getTime() - now.getTime()) / 1000));
+  const hours = Math.floor(diffSec / 3600);
+  const minutes = Math.floor((diffSec % 3600) / 60);
+  const seconds = diffSec % 60;
+  return {
+    nextBoundaryLabel,
+    countdown: `${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}`,
+  };
+}
+
 export const ScreensaverOverlay: React.FC<ScreensaverOverlayProps> = ({
   shelfConnected,
   userLabel,
   theme = 'newyear',
+  telemetry,
   onWake,
 }) => {
   const [now, setNow] = useState<Date>(() => new Date());
@@ -80,6 +128,7 @@ export const ScreensaverOverlay: React.FC<ScreensaverOverlayProps> = ({
 
   const isNewYear = theme === 'newyear';
   const nyStatus = isNewYear ? getNewYearStatus(now) : null;
+  const shiftCountdown = getShiftHandoverCountdown(now);
 
   const triggerWake = useCallback(() => {
     if (wokeRef.current) return;
@@ -230,35 +279,130 @@ export const ScreensaverOverlay: React.FC<ScreensaverOverlayProps> = ({
           </div>
         </div>
 
-        {/* Bottom Bar: Clean unboxed metadata + quiet wake hint */}
-        <div className="flex flex-wrap items-end justify-between gap-4 border-t border-white/10 pt-4">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[#C4CDD7]">
-            <span className="inline-flex items-center gap-1.5 text-[#F5D428] font-medium">
-              <Zap className="w-3.5 h-3.5 shrink-0" />
-              Метан CNG
-            </span>
-            <span aria-hidden="true" className="text-white/25">
-              ·
-            </span>
-            <span className="inline-flex items-center gap-1.5 text-[#46B958] font-medium">
-              <Wifi className="w-3.5 h-3.5 shrink-0" />
-              {shelfConnected ? 'Shelf Онлайн' : 'Система Онлайн'}
-            </span>
-            <span aria-hidden="true" className="text-white/25">
-              ·
-            </span>
-            <span className="inline-flex items-center gap-1.5 text-[#B4C2D0]">
-              <MapPin className="w-3.5 h-3.5 text-[#E6C800] shrink-0" />
-              Георгиевск, пер. Минераловодский, 6/8
-            </span>
-            <span aria-hidden="true" className="text-white/25 hidden md:inline">
-              ·
-            </span>
-            <span className="text-[#8F9AA7] hidden md:inline">{userLabel}</span>
-          </div>
+        {/* Bottom Live SCADA Telemetry Strip + Quiet Footer */}
+        <div className="space-y-3">
+          {telemetry && (
+            <div className="bg-[#0B111A]/65 backdrop-blur-md border border-white/12 rounded-2xl px-4 py-3 grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-[#94A4B6]">
+                  <Gauge className="w-3 h-3 text-[#E6C800] shrink-0" />
+                  <span>Отпуск (24 ч)</span>
+                </div>
+                <div className="mt-1 font-mono tabular-nums text-base sm:text-lg font-bold text-[#F3F5F7] truncate">
+                  {formatRuNum(telemetry.last24hSoldM3, 0)}{' '}
+                  <span className="text-xs font-normal text-[#94A4B6]">м³</span>
+                </div>
+                <div className="text-[11px] font-mono tabular-nums text-[#B4C2D0]">
+                  {telemetry.last24hVehicles} авто
+                </div>
+              </div>
 
-          <div className="text-xs text-[#94A4B6]">
-            Двиньте мышью или нажмите любую клавишу для возврата
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-[#94A4B6]">
+                  <Droplets className="w-3 h-3 text-[#7DD3FC] shrink-0" />
+                  <span>Баланс / ТРК</span>
+                </div>
+                <div
+                  className={`mt-1 font-mono tabular-nums text-base sm:text-lg font-bold truncate ${
+                    telemetry.imbalanceSignal === 'red' ? 'text-[#F87171]' : 'text-[#46B958]'
+                  }`}
+                >
+                  {telemetry.last24hImbalanceM3 > 0 ? '+' : ''}
+                  {formatRuNum(telemetry.last24hImbalanceM3, 0)}{' '}
+                  <span className="text-xs font-normal">м³</span>
+                </div>
+                <div className="text-[11px] font-mono tabular-nums text-[#B4C2D0]">
+                  ТРК:{' '}
+                  {telemetry.dispenserDensity !== null
+                    ? formatRuNum(telemetry.dispenserDensity, 3)
+                    : '—'}
+                </div>
+              </div>
+
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-[#94A4B6]">
+                  <Wrench className="w-3 h-3 text-[#E6C800] shrink-0" />
+                  <span>Ресурс до ТО</span>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono tabular-nums text-xs font-semibold">
+                  {telemetry.maintenanceUnits.map((u) => (
+                    <span
+                      key={u.unit}
+                      className={
+                        u.status === 'overdue'
+                          ? 'text-[#F87171]'
+                          : u.status === 'soon'
+                            ? 'text-[#FBBF24]'
+                            : u.status === 'ok'
+                              ? 'text-[#46B958]'
+                              : 'text-[#94A4B6]'
+                      }
+                    >
+                      {u.label}:{' '}
+                      {u.remainingHours !== null
+                        ? `${u.remainingHours < 0 ? '' : '+'}${u.remainingHours}ч`
+                        : '—'}
+                    </span>
+                  ))}
+                </div>
+                <div className="mt-0.5 text-[11px] text-[#94A4B6]">КУ-1 · КУ-2 · КУ-3</div>
+              </div>
+
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-[#94A4B6]">
+                  <Users className="w-3 h-3 text-[#46B958] shrink-0" />
+                  <span>Крайняя смена</span>
+                </div>
+                <div className="mt-1 text-xs sm:text-sm font-semibold text-[#F3F5F7] truncate">
+                  {telemetry.currentMachinist || '—'} / {telemetry.currentFiller || '—'}
+                </div>
+                <div className="text-[11px] font-mono tabular-nums text-[#B4C2D0] truncate">
+                  {telemetry.latestShiftLabel || 'Смена не выбрана'}
+                </div>
+              </div>
+
+              <div className="min-w-0 col-span-2 lg:col-span-1">
+                <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-[#94A4B6]">
+                  <Clock className="w-3 h-3 text-[#E6C800] shrink-0" />
+                  <span>До пересменки ({shiftCountdown.nextBoundaryLabel})</span>
+                </div>
+                <div className="mt-1 font-mono tabular-nums text-base sm:text-lg font-bold text-[#F8DC5B]">
+                  {shiftCountdown.countdown}
+                </div>
+                <div className="text-[11px] text-[#94A4B6]">08:00 / 20:00</div>
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-end justify-between gap-4 border-t border-white/10 pt-3">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[#C4CDD7]">
+              <span className="inline-flex items-center gap-1.5 text-[#F5D428] font-medium">
+                <Zap className="w-3.5 h-3.5 shrink-0" />
+                Метан CNG
+              </span>
+              <span aria-hidden="true" className="text-white/25">
+                ·
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-[#46B958] font-medium">
+                <Wifi className="w-3.5 h-3.5 shrink-0" />
+                {shelfConnected ? 'Shelf Онлайн' : 'Система Онлайн'}
+              </span>
+              <span aria-hidden="true" className="text-white/25">
+                ·
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-[#B4C2D0]">
+                <MapPin className="w-3.5 h-3.5 text-[#E6C800] shrink-0" />
+                Георгиевск, пер. Минераловодский, 6/8
+              </span>
+              <span aria-hidden="true" className="text-white/25 hidden md:inline">
+                ·
+              </span>
+              <span className="text-[#8F9AA7] hidden md:inline">{userLabel}</span>
+            </div>
+
+            <div className="text-xs text-[#94A4B6]">
+              Двиньте мышью или нажмите любую клавишу для возврата
+            </div>
           </div>
         </div>
       </div>

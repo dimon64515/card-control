@@ -3,7 +3,14 @@ import express from 'express';
 import type { Request, Response, Router } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isSameOriginOrFetchHeader } from './shelfSession.ts';
+import {
+  decodeShelfTextBuffer,
+  fetchShelfReportCsv,
+  getShelfCredentials,
+  getValidatedShelfBaseUrl,
+  isSameOriginOrFetchHeader,
+  validateShelfReportRequest,
+} from './shelfSession.ts';
 import { AuthStore } from './authStore.ts';
 import { ActivityLogStore } from './activityLog.ts';
 import {
@@ -11,6 +18,10 @@ import {
   createAuthMiddleware,
   getClientIp,
 } from './authRouter.ts';
+import { withFileLock, writeJsonAtomicSync } from './fileLock.ts';
+import { getRequestClientId, stationLiveHub } from './liveEvents.ts';
+import { readEquipmentJournalFromDisk } from './equipmentRouter.ts';
+import { resolvePlannedShiftCrewFromDisk } from './scheduleRouter.ts';
 
 const MAX_ARCHIVE_BYTES = 10 * 1024 * 1024; // 10 MB
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -287,19 +298,12 @@ export function createCashierRouter(
   };
 
   const writeArchive = (receipts: StoredCashierReceipt[]): CashierArchivePayload => {
-    fs.mkdirSync(dataDir, { recursive: true });
     const payload: CashierArchivePayload = {
       version: 1,
       updatedAt: new Date().toISOString(),
       receipts: sortReceipts(receipts),
     };
-    const serialized = JSON.stringify(payload, null, 2);
-    if (Buffer.byteLength(serialized, 'utf-8') > MAX_ARCHIVE_BYTES) {
-      throw new Error('Размер архива квитанций превышает допустимый предел 10 МБ.');
-    }
-    const tmpPath = `${archiveFilePath}.tmp`;
-    fs.writeFileSync(tmpPath, serialized, 'utf-8');
-    fs.renameSync(tmpPath, archiveFilePath);
+    writeJsonAtomicSync(archiveFilePath, payload, { pretty: true, maxBytes: MAX_ARCHIVE_BYTES });
     return payload;
   };
 
@@ -314,7 +318,7 @@ export function createCashierRouter(
     });
   });
 
-  router.post('/receipts', (req: Request, res: Response) => {
+  router.post('/receipts', async (req: Request, res: Response) => {
     if (!isSameOriginOrFetchHeader(req)) {
       res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
       return;
@@ -354,8 +358,10 @@ export function createCashierRouter(
     };
 
     try {
-      const archive = readArchive();
-      const updated = writeArchive([record, ...archive.receipts]);
+      const updated = await withFileLock(archiveFilePath, () => {
+        const archive = readArchive();
+        return writeArchive([record, ...archive.receipts]);
+      });
       if (actor) {
         activityLog.append({
           userId: actor.id,
@@ -369,6 +375,14 @@ export function createCashierRouter(
           ip: getClientIp(req),
         });
       }
+      stationLiveHub.broadcast({
+        module: 'cashier',
+        action: 'cashier_receipt_create',
+        summary: `Сейфпакет №${record.safeBagNumber} (${record.cashierName}) — ${record.totalAmount.toLocaleString('ru-RU')} ₽`,
+        actorName: actor?.displayName || 'Оператор',
+        clientId: getRequestClientId(req),
+        updatedAt: updated.updatedAt,
+      });
       res.setHeader('Cache-Control', 'no-store');
       res.status(201).json({
         receipt: record,
@@ -381,7 +395,7 @@ export function createCashierRouter(
     }
   });
 
-  router.put('/receipts/:id', (req: Request, res: Response) => {
+  router.put('/receipts/:id', async (req: Request, res: Response) => {
     if (!isSameOriginOrFetchHeader(req)) {
       res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
       return;
@@ -440,9 +454,14 @@ export function createCashierRouter(
     };
 
     try {
-      const nextList = [...archive.receipts];
-      nextList[idx] = updatedRecord;
-      const saved = writeArchive(nextList);
+      const saved = await withFileLock(archiveFilePath, () => {
+        const fresh = readArchive();
+        const freshIdx = fresh.receipts.findIndex((r) => r.id === id);
+        if (freshIdx === -1) throw new Error('Квитанция не найдена в архиве.');
+        const nextList = [...fresh.receipts];
+        nextList[freshIdx] = updatedRecord;
+        return writeArchive(nextList);
+      });
 
       activityLog.append({
         userId: actor.id,
@@ -454,6 +473,14 @@ export function createCashierRouter(
         summary: `Обновлена квитанция: ${updatedRecord.cashierName}, сейфпакет №${updatedRecord.safeBagNumber} — ${updatedRecord.totalAmount.toLocaleString('ru-RU')} ₽`,
         details: `Дата сдачи: ${isoToRu(updatedRecord.handoverDate)} (было: ${existing.totalAmount} ₽)`,
         ip: getClientIp(req),
+      });
+      stationLiveHub.broadcast({
+        module: 'cashier',
+        action: 'cashier_receipt_update',
+        summary: `Обновлён сейфпакет №${updatedRecord.safeBagNumber} (${updatedRecord.cashierName})`,
+        actorName: actor.displayName,
+        clientId: getRequestClientId(req),
+        updatedAt: saved.updatedAt,
       });
 
       res.setHeader('Cache-Control', 'no-store');
@@ -513,7 +540,7 @@ export function createCashierRouter(
     }
   });
 
-  router.delete('/receipts/:id', (req: Request, res: Response) => {
+  router.delete('/receipts/:id', async (req: Request, res: Response) => {
     if (!isSameOriginOrFetchHeader(req)) {
       res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
       return;
@@ -537,7 +564,10 @@ export function createCashierRouter(
     }
 
     try {
-      const saved = writeArchive(archive.receipts.filter((r) => r.id !== id));
+      const saved = await withFileLock(archiveFilePath, () => {
+        const fresh = readArchive();
+        return writeArchive(fresh.receipts.filter((r) => r.id !== id));
+      });
       activityLog.append({
         userId: actor.id,
         username: actor.username,
@@ -549,11 +579,204 @@ export function createCashierRouter(
         details: `Дата сдачи: ${isoToRu(target.handoverDate)}`,
         ip: getClientIp(req),
       });
+      stationLiveHub.broadcast({
+        module: 'cashier',
+        action: 'cashier_receipt_delete',
+        summary: `Удалена квитанция сейфпакета №${target.safeBagNumber}`,
+        actorName: actor.displayName,
+        clientId: getRequestClientId(req),
+        updatedAt: saved.updatedAt,
+      });
       res.setHeader('Cache-Control', 'no-store');
       res.status(200).json({ ok: true, updatedAt: saved.updatedAt });
     } catch {
       res.status(500).json({ error: 'Не удалось удалить квитанцию из архива.' });
     }
+  });
+
+  // Reconcile cashier cash handover against Equipment Journal cash m³ and optional live Shelf cash revenue
+  router.post('/reconcile-cash', async (req: Request, res: Response) => {
+    if (!isSameOriginOrFetchHeader(req)) {
+      res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+      return;
+    }
+
+    const handoverDate =
+      typeof req.body?.handoverDate === 'string' ? req.body.handoverDate.trim() : '';
+    const shiftKindRaw =
+      typeof req.body?.shiftKind === 'string' ? req.body.shiftKind.trim() : 'all';
+    const fetchShelf = Boolean(req.body?.fetchShelf);
+
+    if (!ISO_DATE_RE.test(handoverDate)) {
+      res.status(400).json({ error: 'Укажите корректную дату сдачи (ГГГГ-ММ-ДД).' });
+      return;
+    }
+    const shiftKind: 'day' | 'night' | 'all' =
+      shiftKindRaw === 'day' || shiftKindRaw === 'night' ? shiftKindRaw : 'all';
+
+    // 1. Journal cash m³ for this date / shift
+    let journalCashM3 = 0;
+    let journalCashShifts: { shiftKind: string; filler: string; soldCashM3: number }[] = [];
+    let dayStartTime = '08:10';
+    let nightStartTime = '20:10';
+
+    const rawJournal = readEquipmentJournalFromDisk(rootDir) as {
+      entries?: { isoDate?: string; shiftKind?: string; filler?: string; soldCashM3?: number | null }[];
+      settings?: { shelfConfig?: { dayStartTime?: string; nightStartTime?: string; reportCode?: string; productCode?: string } };
+    } | null;
+
+    if (rawJournal?.settings?.shelfConfig?.dayStartTime) {
+      dayStartTime = rawJournal.settings.shelfConfig.dayStartTime;
+    }
+    if (rawJournal?.settings?.shelfConfig?.nightStartTime) {
+      nightStartTime = rawJournal.settings.shelfConfig.nightStartTime;
+    }
+    if (Array.isArray(rawJournal?.entries)) {
+      for (const e of rawJournal.entries) {
+        if (e.isoDate !== handoverDate) continue;
+        if (shiftKind !== 'all' && e.shiftKind !== shiftKind) continue;
+        const cashVal = typeof e.soldCashM3 === 'number' && Number.isFinite(e.soldCashM3) ? e.soldCashM3 : 0;
+        journalCashM3 += cashVal;
+        journalCashShifts.push({
+          shiftKind: e.shiftKind || 'day',
+          filler: (e.filler || '').trim(),
+          soldCashM3: Math.round(cashVal * 100) / 100,
+        });
+      }
+      journalCashM3 = Math.round(journalCashM3 * 100) / 100;
+    }
+
+    // 2. Planned filler from shift schedule
+    const plannedDay = resolvePlannedShiftCrewFromDisk(rootDir, handoverDate, 'day');
+    const plannedNight = resolvePlannedShiftCrewFromDisk(rootDir, handoverDate, 'night');
+    const plannedFiller =
+      shiftKind === 'night'
+        ? plannedNight.plannedFiller
+        : shiftKind === 'day'
+          ? plannedDay.plannedFiller
+          : plannedDay.plannedFiller || plannedNight.plannedFiller;
+
+    // 3. Optional live Shelf cash revenue lookup (ReportSaleReturn)
+    const shelfConfigured = Boolean(getShelfCredentials());
+    let shelfCashM3: number | null = null;
+    let shelfCashRub: number | null = null;
+    let shelfError: string | null = null;
+
+    if (fetchShelf && shelfConfigured) {
+      try {
+        const baseUrl = getValidatedShelfBaseUrl();
+        const nextDayDate = (() => {
+          const [y, m, d] = handoverDate.split('-').map(Number);
+          const dt = new Date(Date.UTC(y, m - 1, d + 1));
+          const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+          return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
+        })();
+
+        const timeRange =
+          shiftKind === 'day'
+            ? { dateBegin: handoverDate, timeBegin: dayStartTime, dateEnd: handoverDate, timeEnd: nightStartTime }
+            : shiftKind === 'night'
+              ? { dateBegin: handoverDate, timeBegin: nightStartTime, dateEnd: nextDayDate, timeEnd: dayStartTime }
+              : { dateBegin: handoverDate, timeBegin: '00:00', dateEnd: handoverDate, timeEnd: '23:59' };
+
+        const reportCode =
+          rawJournal?.settings?.shelfConfig?.reportCode &&
+          rawJournal.settings.shelfConfig.reportCode !== 'ReportSale'
+            ? rawJournal.settings.shelfConfig.reportCode
+            : 'ReportSaleReturn';
+
+        const params = validateShelfReportRequest(
+          {
+            ...timeRange,
+            product: rawJournal?.settings?.shelfConfig?.productCode || '-1',
+            document: '-1',
+            payment: '-1',
+          },
+          reportCode
+        );
+
+        const { buffer } = await fetchShelfReportCsv(baseUrl, params, true);
+        const { text } = decodeShelfTextBuffer(buffer);
+        const lines = text
+          .replace(/^\uFEFF/, '')
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+
+        // Parse header & locate payment type, volume, and ruble sum columns
+        let headerIdx = -1;
+        let delimiter = ';';
+        let headers: string[] = [];
+        for (let i = 0; i < Math.min(lines.length, 20); i++) {
+          const line = lines[i];
+          const delim = (line.match(/;/g) || []).length >= (line.match(/,/g) || []).length ? ';' : ',';
+          const cols = line.split(delim).map((c) => c.replace(/^"|"$/g, '').trim().toLowerCase());
+          const hasPay = cols.some((c) => c.includes('вид оплат') || c.includes('оплат'));
+          const hasSum = cols.some((c) => c.includes('сумм') || c.includes('итог') || c.includes('стоим'));
+          if (hasPay && hasSum) {
+            headerIdx = i;
+            delimiter = delim;
+            headers = cols;
+            break;
+          }
+        }
+
+        if (headerIdx !== -1) {
+          const payIdx = headers.findIndex((c) => c.includes('вид оплат') || c.includes('оплат'));
+          const volIdx = headers.findIndex((c) => c.includes('кол') || c.includes('объем') || c.includes('объём') || c.includes('литр') || c.includes('м3'));
+          const sumIdx = headers.findIndex(
+            (c) => (c.includes('сумм') || c.includes('итог') || c.includes('стоим')) && !c.includes('скид')
+          );
+
+          const parseNum = (s: string): number => {
+            const clean = s.replace(/\s+/g, '').replace(',', '.').replace(/[^\d.-]/g, '');
+            const n = Number(clean);
+            return Number.isFinite(n) ? n : 0;
+          };
+
+          let totalVol = 0;
+          let totalRub = 0;
+          let matchedRows = 0;
+          for (let i = headerIdx + 1; i < lines.length; i++) {
+            const cols = lines[i].split(delimiter).map((c) => c.replace(/^"|"$/g, '').trim());
+            const firstLower = (cols[0] || '').toLowerCase();
+            if (firstLower.startsWith('итого') || firstLower.startsWith('всего')) continue;
+            const payVal = (cols[payIdx] || '').toLowerCase();
+            if (payVal.includes('налич') && !payVal.includes('безнал')) {
+              const isReturn = lines[i].toLowerCase().includes('возврат');
+              const sign = isReturn ? -1 : 1;
+              if (volIdx >= 0) totalVol += sign * Math.abs(parseNum(cols[volIdx] || ''));
+              if (sumIdx >= 0) totalRub += sign * Math.abs(parseNum(cols[sumIdx] || ''));
+              matchedRows++;
+            }
+          }
+          if (matchedRows > 0) {
+            shelfCashM3 = Math.round(totalVol * 100) / 100;
+            shelfCashRub = Math.round(totalRub * 100) / 100;
+          } else {
+            shelfCashM3 = 0;
+            shelfCashRub = 0;
+          }
+        } else {
+          shelfError = 'Не удалось распознать колонки оплат/сумм в CSV-отчёте Shelf.';
+        }
+      } catch (err) {
+        shelfError = err instanceof Error ? err.message : 'Ошибка запроса к Shelf GasStation.';
+      }
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({
+      handoverDate,
+      shiftKind,
+      journalCashM3,
+      journalCashShifts,
+      plannedFiller,
+      shelfConfigured,
+      shelfCashM3,
+      shelfCashRub,
+      shelfError,
+    });
   });
 
   return router;

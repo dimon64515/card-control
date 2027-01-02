@@ -2,11 +2,15 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Banknote,
   CheckCircle2,
+  Clock,
   CreditCard,
+  Droplets,
   Gauge,
   RefreshCw,
   Send,
+  Wrench,
 } from 'lucide-react';
 import {
   StationShiftDigest,
@@ -20,9 +24,13 @@ import { HeaderPortal } from '../lib/headerPortal';
 interface ShiftDigestViewProps {
   shelfConfigured: boolean;
   isSyncingShelf: boolean;
+  liveRefreshTick?: number;
   onSyncShelfNow: () => Promise<void>;
   onToggleTelegramDigest: (enabled: boolean) => Promise<void>;
   onOpenEquipmentJournal: () => void;
+  onOpenDowntimes?: () => void;
+  onOpenDensity?: () => void;
+  onOpenCashier?: () => void;
   onOpenCardsOverview: () => void;
   onInspectCard: (cardNumber: string) => void;
 }
@@ -53,9 +61,13 @@ function scheduleLabelRu(schedule: string): string {
 export function ShiftDigestView({
   shelfConfigured,
   isSyncingShelf,
+  liveRefreshTick,
   onSyncShelfNow,
   onToggleTelegramDigest,
   onOpenEquipmentJournal,
+  onOpenDowntimes,
+  onOpenDensity,
+  onOpenCashier,
   onOpenCardsOverview,
   onInspectCard,
 }: ShiftDigestViewProps) {
@@ -82,6 +94,11 @@ export function ShiftDigestView({
   useEffect(() => {
     void loadDigest(false);
   }, [loadDigest]);
+
+  useEffect(() => {
+    if (!liveRefreshTick) return;
+    void loadDigest(true);
+  }, [liveRefreshTick, loadDigest]);
 
   const handleSyncAndRefresh = async () => {
     setNotice(null);
@@ -541,6 +558,276 @@ export function ShiftDigestView({
             </div>
           )}
         </section>
+      </div>
+
+      {/* Expanded Operational Telemetry: Compressor TO + Density Control */}
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        {/* Compressor Scheduled Maintenance (ТО) */}
+        {digest.maintenance && (
+          <section className="glass-card-dense rounded-2xl overflow-hidden flex flex-col">
+            <div className="px-4 py-3 border-b border-[#1E293B]/[0.06] dark:border-white/[0.07] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Wrench className="w-4 h-4 text-[#E6C800] shrink-0" />
+                <h2 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7] truncate">
+                  Регламентное ТО компрессоров (интервал {digest.maintenance.intervalHours} м/ч)
+                </h2>
+              </div>
+              {onOpenDowntimes && (
+                <button
+                  type="button"
+                  onClick={onOpenDowntimes}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#121417] dark:text-[#E6C800] hover:underline whitespace-nowrap shrink-0"
+                >
+                  Простои и ТО
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+            <div className="p-4 space-y-3">
+              {digest.maintenance.units.map((u) => {
+                const barClass =
+                  u.status === 'overdue'
+                    ? 'bg-[#DC2626]'
+                    : u.status === 'soon'
+                      ? 'bg-[#D97706]'
+                      : u.status === 'ok'
+                        ? 'bg-[#2E8B3C]'
+                        : 'bg-[#94A3B8]';
+                const statusClass =
+                  u.status === 'overdue'
+                    ? 'text-[#DC2626] dark:text-[#F87171]'
+                    : u.status === 'soon'
+                      ? 'text-[#B45309] dark:text-[#FBBF24]'
+                      : u.status === 'ok'
+                        ? 'text-[#2E8B3C] dark:text-[#46B958]'
+                        : 'text-[#7A8491]';
+                return (
+                  <div key={u.unit} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                        {u.label}
+                        <span className="ml-2 font-mono font-normal text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
+                          {u.currentHours !== null ? `${Math.round(u.currentHours)} ч` : '—'}
+                          {u.nextToHours !== null ? ` / ${Math.round(u.nextToHours)} ч` : ''}
+                        </span>
+                      </span>
+                      <span className={`font-mono tabular-nums text-[11px] font-semibold ${statusClass}`}>
+                        {u.status === 'overdue'
+                          ? `Просрочка ${Math.abs(u.remainingHours ?? 0)} ч`
+                          : u.remainingHours !== null
+                            ? `Осталось ${u.remainingHours} ч`
+                            : 'Нет показаний'}
+                        {u.predictedDateIso ? ` · ${isoToRuDate(u.predictedDateIso)}` : ''}
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-[#ECEFF2] dark:bg-white/[0.08] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${barClass}`}
+                        style={{ width: `${Math.min(100, Math.max(2, u.progressPct))}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* Density Control Traffic Light */}
+        {digest.density && (
+          <section className="glass-card-dense rounded-2xl overflow-hidden flex flex-col">
+            <div className="px-4 py-3 border-b border-[#1E293B]/[0.06] dark:border-white/[0.07] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Droplets className="w-4 h-4 text-[#E6C800] shrink-0" />
+                <h2 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7] truncate">
+                  Контроль плотности газа
+                </h2>
+              </div>
+              {onOpenDensity && (
+                <button
+                  type="button"
+                  onClick={onOpenDensity}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#121417] dark:text-[#E6C800] hover:underline whitespace-nowrap shrink-0"
+                >
+                  Открыть контроль
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+            <div className="p-4 grid grid-cols-2 sm:grid-cols-3 gap-3 items-center">
+              <div>
+                <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">Плотность на ТРК</div>
+                <div className="mt-1 text-xl font-bold font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
+                  {formatRuNum(digest.density.currentDispenserDensity, 3)}
+                </div>
+                <div className="text-[10px] text-[#7A8491]">
+                  Замеров в журнале: {digest.density.measurementsCount}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">Посл. замер (реал. / рек.)</div>
+                <div className="mt-1 text-sm font-bold font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7]">
+                  {digest.density.latestRealDensity !== null
+                    ? formatRuNum(digest.density.latestRealDensity, 3)
+                    : '—'}
+                  {' / '}
+                  <span className="text-[#2E8B3C] dark:text-[#46B958]">
+                    {digest.density.latestRecommendedDensity !== null
+                      ? formatRuNum(digest.density.latestRecommendedDensity, 3)
+                      : '—'}
+                  </span>
+                </div>
+                <div className="text-[10px] text-[#7A8491] font-mono tabular-nums">
+                  {digest.density.latestDateRu || 'Замеров пока нет'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">Светофор потерь</div>
+                <div
+                  className={`mt-1 text-sm font-bold font-mono tabular-nums ${
+                    digest.density.trafficLight === 'green'
+                      ? 'text-[#2E8B3C] dark:text-[#46B958]'
+                      : digest.density.trafficLight === 'yellow'
+                        ? 'text-[#B45309] dark:text-[#FBBF24]'
+                        : digest.density.trafficLight === 'red'
+                          ? 'text-[#DC2626] dark:text-[#F87171]'
+                          : 'text-[#7A8491]'
+                  }`}
+                >
+                  {digest.density.trafficLight === 'green'
+                    ? 'В норме'
+                    : digest.density.trafficLight === 'yellow'
+                      ? 'Внимание'
+                      : digest.density.trafficLight === 'red'
+                        ? 'Корректировка'
+                        : 'Нет замера'}
+                </div>
+                <div className="text-[10px] text-[#7A8491] font-mono tabular-nums">
+                  {digest.density.latestLossPct !== null
+                    ? `Откл.: ${digest.density.latestLossPct > 0 ? '+' : ''}${formatRuNum(digest.density.latestLossPct, 1)}%`
+                    : '—'}
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+      </div>
+
+      {/* Second Row: Downtimes (30d) + Cashier Safe-Bags */}
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        {/* Downtimes 30d */}
+        {digest.downtimes && (
+          <section className="glass-card-dense rounded-2xl overflow-hidden flex flex-col">
+            <div className="px-4 py-3 border-b border-[#1E293B]/[0.06] dark:border-white/[0.07] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Clock className="w-4 h-4 text-[#E6C800] shrink-0" />
+                <div className="min-w-0">
+                  <h2 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7] truncate">
+                    Последние простои (30 дней: {digest.downtimes.totalCount30d} · {formatRuNum(digest.downtimes.totalHours30d, 1)} ч)
+                  </h2>
+                </div>
+              </div>
+              {onOpenDowntimes && (
+                <button
+                  type="button"
+                  onClick={onOpenDowntimes}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#121417] dark:text-[#E6C800] hover:underline whitespace-nowrap shrink-0"
+                >
+                  Все простои
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+            {digest.downtimes.recent.length === 0 ? (
+              <div className="p-5 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+                Записей о простоях пока нет.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#1E293B]/[0.05] dark:divide-white/[0.06]">
+                {digest.downtimes.recent.map((d) => (
+                  <div
+                    key={d.id}
+                    className="px-4 py-2 flex items-center justify-between gap-3 text-xs hover:bg-white/60 dark:hover:bg-white/[0.04]"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium text-[#121417] dark:text-[#F3F5F7] truncate">
+                        {d.reason}
+                      </div>
+                      <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] font-mono tabular-nums">
+                        {d.dateRu} · {d.unitTag}
+                      </div>
+                    </div>
+                    <div className="font-mono tabular-nums text-[11px] font-semibold text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap shrink-0">
+                      {d.durationLabel}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Cashier Safe-Bag Handover */}
+        {digest.cashier && (
+          <section className="glass-card-dense rounded-2xl overflow-hidden flex flex-col">
+            <div className="px-4 py-3 border-b border-[#1E293B]/[0.06] dark:border-white/[0.07] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Banknote className="w-4 h-4 text-[#E6C800] shrink-0" />
+                <div className="min-w-0">
+                  <h2 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7] truncate">
+                    Касса и сейфпакеты
+                  </h2>
+                  <div className="text-[10px] text-[#5B6470] dark:text-[#A7B0BA] font-mono tabular-nums">
+                    Сегодня: {formatMoney(digest.cashier.todayTotal)} ({digest.cashier.todayCount}) · За мес.:{' '}
+                    {formatMoney(digest.cashier.monthTotal)}
+                  </div>
+                </div>
+              </div>
+              {onOpenCashier && (
+                <button
+                  type="button"
+                  onClick={onOpenCashier}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#121417] dark:text-[#E6C800] hover:underline whitespace-nowrap shrink-0"
+                >
+                  Архив кассы
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+            {digest.cashier.recent.length === 0 ? (
+              <div className="p-5 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+                Сохранённых квитанций сейфпакетов пока нет.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#1E293B]/[0.05] dark:divide-white/[0.06]">
+                {digest.cashier.recent.map((r) => (
+                  <div
+                    key={r.id}
+                    className="px-4 py-2 flex items-center justify-between gap-3 text-xs hover:bg-white/60 dark:hover:bg-white/[0.04]"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium text-[#121417] dark:text-[#F3F5F7] truncate">
+                        Пакет №<span className="font-mono">{r.safeBagNumber}</span> · {r.cashierName}
+                      </div>
+                      <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] font-mono tabular-nums">
+                        {r.dateRu}
+                        {r.zDiscrepancy !== null && Math.abs(r.zDiscrepancy) >= 0.01 && (
+                          <span className="ml-2 text-[#DC2626] dark:text-[#F87171]">
+                            расх. Z: {r.zDiscrepancy > 0 ? '+' : ''}
+                            {formatRuNum(r.zDiscrepancy, 2)} ₽
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="font-mono tabular-nums text-xs font-semibold text-[#2E8B3C] dark:text-[#46B958] whitespace-nowrap shrink-0">
+                      {formatMoney(r.totalAmount)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
       </div>
 
       {/* Quiet Automation & Telegram Status Footer */}

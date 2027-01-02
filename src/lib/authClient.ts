@@ -73,9 +73,17 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
   onUnauthorizedHandler = handler;
 }
 
+// Per-tab client identifier so SSE live sync avoids echoing this tab's own mutations back to itself
+const LIMON_CLIENT_ID = `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+
+export function getLimonClientId(): string {
+  return LIMON_CLIENT_ID;
+}
+
 export function getAuthHeaders(extra?: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = {
     'X-Requested-With': 'fetch',
+    'X-Limon-Client-Id': LIMON_CLIENT_ID,
     ...(extra || {}),
   };
   if (inMemoryToken) {
@@ -88,6 +96,9 @@ export async function authFetch(input: RequestInfo | URL, init?: RequestInit): P
   const incomingHeaders = new Headers(init?.headers || {});
   if (!incomingHeaders.has('X-Requested-With')) {
     incomingHeaders.set('X-Requested-With', 'fetch');
+  }
+  if (!incomingHeaders.has('X-Limon-Client-Id')) {
+    incomingHeaders.set('X-Limon-Client-Id', LIMON_CLIENT_ID);
   }
   if (inMemoryToken && !incomingHeaders.has('Authorization')) {
     incomingHeaders.set('Authorization', `Bearer ${inMemoryToken}`);

@@ -986,6 +986,221 @@ function mergeEquipmentJournalFromUpdate(sourceRoot, targetRoot) {
   return { mode: 'merged', added, filled };
 }
 
+function normalizePersonKeyCli(name) {
+  return String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/\s+/g, ' ');
+}
+
+function mergeShiftScheduleFromUpdate(sourceRoot, targetRoot) {
+  const remotePath = path.join(sourceRoot, 'data', 'shift-schedule.json');
+  if (!fs.existsSync(remotePath)) return null;
+
+  const localDataDir = path.join(targetRoot, 'data');
+  const localPath = path.join(localDataDir, 'shift-schedule.json');
+  fs.mkdirSync(localDataDir, { recursive: true });
+
+  if (!fs.existsSync(localPath)) {
+    fs.copyFileSync(remotePath, localPath);
+    return { mode: 'copied', addedMonths: [], updatedMonths: [] };
+  }
+
+  let remoteDoc;
+  let localDoc;
+  try {
+    remoteDoc = JSON.parse(fs.readFileSync(remotePath, 'utf8'));
+    localDoc = JSON.parse(fs.readFileSync(localPath, 'utf8'));
+  } catch {
+    return null;
+  }
+
+  if (
+    !remoteDoc ||
+    typeof remoteDoc !== 'object' ||
+    !remoteDoc.months ||
+    typeof remoteDoc.months !== 'object' ||
+    !localDoc ||
+    typeof localDoc !== 'object' ||
+    !localDoc.months ||
+    typeof localDoc.months !== 'object' ||
+    !Array.isArray(remoteDoc.employees) ||
+    !Array.isArray(localDoc.employees)
+  ) {
+    return null;
+  }
+
+  const localApplied = new Set(
+    Array.isArray(localDoc.appliedMigrations)
+      ? localDoc.appliedMigrations.filter((x) => typeof x === 'string')
+      : []
+  );
+  const remoteApplied = Array.isArray(remoteDoc.appliedMigrations)
+    ? remoteDoc.appliedMigrations.filter((x) => typeof x === 'string')
+    : [];
+
+  const nextEmployees = localDoc.employees.map((e) => ({ ...e }));
+  const nextMonths = { ...localDoc.months };
+  const nextVersions = { ...(localDoc.versions || {}) };
+  const addedMonths = [];
+  const updatedMonths = [];
+  const nowIso = new Date().toISOString();
+
+  const resolveEmployeeIdMap = () => {
+    const usedIds = new Set();
+    const map = new Map();
+    for (const tpl of remoteDoc.employees) {
+      if (!tpl || typeof tpl.id !== 'string') continue;
+      const tplNorm = normalizePersonKeyCli(tpl.fullName);
+      const tplTwo = tplNorm.split(' ').slice(0, 2).join(' ');
+      let matched = null;
+      if (tpl.id === 'emp_1' && tplNorm.includes('стажер')) {
+        matched =
+          nextEmployees.find(
+            (e) =>
+              !usedIds.has(e.id) &&
+              e.groupId === 'machinists' &&
+              normalizePersonKeyCli(e.fullName).includes('стажер')
+          ) ||
+          nextEmployees.find(
+            (e) =>
+              !usedIds.has(e.id) &&
+              e.groupId === 'machinists' &&
+              (e.id === 'emp_1' || String(e.tabNumber).trim() === '1')
+          );
+      } else {
+        matched =
+          nextEmployees.find(
+            (e) => !usedIds.has(e.id) && normalizePersonKeyCli(e.fullName) === tplNorm
+          ) ||
+          nextEmployees.find(
+            (e) =>
+              !usedIds.has(e.id) &&
+              e.groupId === tpl.groupId &&
+              normalizePersonKeyCli(e.fullName).split(' ').slice(0, 2).join(' ') === tplTwo
+          ) ||
+          nextEmployees.find((e) => !usedIds.has(e.id) && e.id === tpl.id) ||
+          nextEmployees.find(
+            (e) =>
+              !usedIds.has(e.id) &&
+              e.groupId === tpl.groupId &&
+              String(e.tabNumber).trim() === String(tpl.tabNumber).trim()
+          );
+      }
+
+      if (matched) {
+        usedIds.add(matched.id);
+        map.set(tpl.id, matched.id);
+        if (tpl.id === 'emp_1' && tplNorm.includes('стажер')) {
+          if (normalizePersonKeyCli(matched.fullName).startsWith('кухно')) {
+            matched.fullName = tpl.fullName;
+            matched.position = tpl.position;
+          }
+          if (matched.isTrainee) {
+            delete matched.isTrainee;
+          }
+        }
+      } else {
+        const inserted = { ...tpl };
+        if (nextEmployees.some((e) => e.id === inserted.id)) {
+          inserted.id = `${tpl.id}_upd`;
+        }
+        nextEmployees.push(inserted);
+        usedIds.add(inserted.id);
+        map.set(tpl.id, inserted.id);
+      }
+    }
+    return map;
+  };
+
+  let idMap = null;
+  for (const [monthKey, remoteMonth] of Object.entries(remoteDoc.months)) {
+    if (!remoteMonth || typeof remoteMonth !== 'object' || !remoteMonth.cells) continue;
+    const migId = `schedule_${monthKey.replace('-', '_')}`;
+    const isNewMigration = remoteApplied.includes(migId) && !localApplied.has(migId);
+    const isMissingMonth = !nextMonths[monthKey];
+
+    if (!isMissingMonth && !isNewMigration) continue;
+
+    if (!idMap) idMap = resolveEmployeeIdMap();
+
+    const prevMonth = nextMonths[monthKey];
+    const mappedCells = {};
+    for (const [tplId, row] of Object.entries(remoteMonth.cells)) {
+      if (!Array.isArray(row)) continue;
+      const targetId = idMap.get(tplId) || tplId;
+      mappedCells[targetId] = row.map((c) => ({ ...c }));
+    }
+    const dayCount = Object.values(mappedCells)[0]?.length || 31;
+    for (const emp of nextEmployees) {
+      if (!mappedCells[emp.id]) {
+        const prevRow = prevMonth?.cells?.[emp.id];
+        mappedCells[emp.id] = Array.from({ length: dayCount }, (_, i) =>
+          prevRow?.[i] ? { ...prevRow[i] } : { code: 'V' }
+        );
+      }
+    }
+
+    nextMonths[monthKey] = {
+      ...remoteMonth,
+      monthKey,
+      cells: mappedCells,
+      updatedAt: nowIso,
+    };
+
+    const existingVers = Array.isArray(nextVersions[monthKey]) ? [...nextVersions[monthKey]] : [];
+    if (prevMonth?.cells && Object.keys(prevMonth.cells).length > 0) {
+      existingVers.unshift({
+        id: `ver_pre_cli_${monthKey.replace('-', '_')}_${Date.now()}`,
+        monthKey,
+        createdAt: nowIso,
+        label: `До обновления CLI (${monthKey})`,
+        reason: 'auto_before_autofill',
+        cells: prevMonth.cells,
+      });
+    }
+    if (Array.isArray(remoteDoc.versions?.[monthKey])) {
+      for (const rv of remoteDoc.versions[monthKey]) {
+        if (rv && rv.id && !existingVers.some((v) => v.id === rv.id)) {
+          existingVers.push({ ...rv, cells: mappedCells });
+        }
+      }
+    }
+    nextVersions[monthKey] = existingVers.slice(0, 25);
+
+    if (isNewMigration) {
+      localApplied.add(migId);
+      if (isMissingMonth) addedMonths.push(monthKey);
+      else updatedMonths.push(monthKey);
+    } else {
+      addedMonths.push(monthKey);
+    }
+  }
+
+  for (const rMig of remoteApplied) {
+    localApplied.add(rMig);
+  }
+
+  if (addedMonths.length === 0 && updatedMonths.length === 0) {
+    return { mode: 'unchanged', addedMonths: [], updatedMonths: [] };
+  }
+
+  const nextDoc = {
+    ...localDoc,
+    employees: nextEmployees,
+    months: nextMonths,
+    versions: nextVersions,
+    appliedMigrations: Array.from(localApplied),
+    updatedAt: nowIso,
+  };
+
+  const tmpPath = `${localPath}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(nextDoc), 'utf8');
+  fs.renameSync(tmpPath, localPath);
+  return { mode: 'merged', addedMonths, updatedMonths };
+}
+
 function hasTarBinary() {
   const probe = spawnSync('tar', ['--version'], {
     encoding: 'utf8',
@@ -1150,6 +1365,23 @@ async function performGithubUpdate({ restartAfter = false } = {}) {
       appendLog(
         'OK',
         `Журнал показателей дополнен из обновления: новых смен ${mergeRes.added}, заполнено пустых ${mergeRes.filled} (локальные данные сохранены).`
+      );
+    }
+
+    const schedRes = mergeShiftScheduleFromUpdate(sourceRoot, ROOT_DIR);
+    if (schedRes?.mode === 'copied') {
+      appendLog('OK', 'График сменности скопирован из обновления (data/shift-schedule.json).');
+    } else if (schedRes?.mode === 'merged') {
+      const parts = [];
+      if (schedRes.addedMonths.length > 0) {
+        parts.push(`добавлено: ${schedRes.addedMonths.join(', ')}`);
+      }
+      if (schedRes.updatedMonths.length > 0) {
+        parts.push(`обновлено: ${schedRes.updatedMonths.join(', ')}`);
+      }
+      appendLog(
+        'OK',
+        `График сменности обновлён из релиза (${parts.join('; ')}; локальные данные и версии сохранены).`
       );
     }
 

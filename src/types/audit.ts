@@ -302,13 +302,7 @@ export interface AuditAnalysis {
   }[];
 }
 
-export type ActiveView =
-  | 'overview'
-  | 'fillers'
-  | 'cards'
-  | 'receipts'
-  | 'files'
-  | 'rules';
+export type ActiveView = 'overview' | 'fillers' | 'rules';
 
 export type InspectorTarget =
   | { type: 'card'; cardNumber: string }

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   buildDefaultVacations2026,
+  buildJanuary2027Month,
   buildSampleDecember2026Month,
   createDefaultScheduleDocument,
   formatMonthKey,
@@ -200,7 +201,7 @@ export function ShiftScheduleModule({
   const [doc, setDoc] = useState<ShiftScheduleDocument>(() =>
     createDefaultScheduleDocument()
   );
-  const [monthKey, setMonthKey] = useState<string>('2026-12');
+  const [monthKey, setMonthKey] = useState<string>('2027-01');
   const [autoRecalculate, setAutoRecalculate] = useState<boolean>(true);
   const [undoStack, setUndoStack] = useState<ShiftScheduleDocument[]>([]);
   const [activeCell, setActiveCell] = useState<ActiveCellTarget | null>(null);
@@ -425,6 +426,35 @@ export function ShiftScheduleModule({
         months: {
           ...prev.months,
           '2026-12': buildSampleDecember2026Month(),
+        },
+      };
+    });
+  }, [pushUndoAndUpdate]);
+
+  const handleResetApprovedJan2027 = useCallback(() => {
+    setActiveCell(null);
+    pushUndoAndUpdate((prev) => {
+      const existing = prev.months['2027-01'];
+      const versions = existing
+        ? withSnapshotIfDifferent(
+            prev,
+            '2027-01',
+            existing.cells,
+            'До сброса к утверждённому графику',
+            'auto_before_autofill'
+          )
+        : prev.versions;
+      const approved = buildJanuary2027Month();
+      return {
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        versions,
+        months: {
+          ...prev.months,
+          '2027-01': {
+            ...approved,
+            cells: ensureEmployeeRows(approved, prev.employees),
+          },
         },
       };
     });
@@ -812,14 +842,23 @@ export function ShiftScheduleModule({
     window.print();
   }, []);
 
-  const daysMeta = useMemo(
-    () =>
-      Array.from({ length: metrics.daysInMonth }, (_, i) => ({
-        day1: i + 1,
-        ...getDayOfWeekRu(year, monthIndex0, i + 1),
-      })),
-    [metrics.daysInMonth, year, monthIndex0]
-  );
+  const daysMeta = useMemo(() => {
+    const redSet = new Set(currentMonthData.highlightedDays?.red ?? []);
+    const hasExplicitGray = Array.isArray(currentMonthData.highlightedDays?.gray);
+    const graySet = new Set(currentMonthData.highlightedDays?.gray ?? []);
+    return Array.from({ length: metrics.daysInMonth }, (_, i) => {
+      const day1 = i + 1;
+      const dow = getDayOfWeekRu(year, monthIndex0, day1);
+      const isRedHoliday = redSet.has(day1);
+      const isGrayWeekend = hasExplicitGray ? graySet.has(day1) : dow.isWeekend;
+      return {
+        day1,
+        weekdayShort: dow.weekdayShort,
+        isWeekend: isGrayWeekend,
+        isRedHoliday,
+      };
+    });
+  }, [metrics.daysInMonth, year, monthIndex0, currentMonthData.highlightedDays]);
 
   // Days where at least one group's daily total is strictly less than 24 hours
   const deficitDaysAnyGroup = useMemo(
@@ -1206,6 +1245,7 @@ export function ShiftScheduleModule({
                         return (
                           <th
                             key={dm.day1}
+                            title={dm.isRedHoliday ? 'Праздничный / выходной день' : undefined}
                             onMouseEnter={() => {
                               setHoveredDay0(idx);
                               setHoveredEmpId(null);
@@ -1217,9 +1257,11 @@ export function ShiftScheduleModule({
                                   : 'bg-[#FEE2E2] dark:bg-[#4A2026] text-[#B91C1C] dark:text-[#FCA5A5]'
                                 : isColHovered
                                   ? 'bg-[#F7E97C] dark:bg-[#423D17] text-[#121417] dark:text-[#FEF08A]'
-                                  : dm.isWeekend
-                                    ? 'bg-[#E2E6EC] dark:bg-[#2E3540] text-[#121417] dark:text-[#F3F5F7]'
-                                    : 'bg-[#F4F5F7] dark:bg-[#23282F]'
+                                  : dm.isRedHoliday
+                                    ? 'bg-[#FFE4E6] dark:bg-[#431F25] text-[#BE123C] dark:text-[#FDA4AF]'
+                                    : dm.isWeekend
+                                      ? 'bg-[#E2E6EC] dark:bg-[#2E3540] text-[#121417] dark:text-[#F3F5F7]'
+                                      : 'bg-[#F4F5F7] dark:bg-[#23282F]'
                             }`}
                           >
                             <div className="font-mono tabular-nums text-[11px] font-semibold leading-tight">
@@ -1231,7 +1273,9 @@ export function ShiftScheduleModule({
                                   ? 'text-[#B91C1C] dark:text-[#FCA5A5]'
                                   : isColHovered
                                     ? 'text-[#121417] dark:text-[#FEF08A] font-medium'
-                                    : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                                    : dm.isRedHoliday
+                                      ? 'text-[#BE123C]/90 dark:text-[#FDA4AF]/90'
+                                      : 'text-[#5B6470] dark:text-[#A7B0BA]'
                               }`}
                             >
                               {dm.weekdayShort}
@@ -1652,6 +1696,16 @@ export function ShiftScheduleModule({
                 >
                   <RefreshCw className="w-3 h-3" />
                   Вернуть пример декабря 2026
+                </button>
+              )}
+              {monthKey === '2027-01' && (
+                <button
+                  type="button"
+                  onClick={handleResetApprovedJan2027}
+                  className="inline-flex items-center gap-1 text-[11px] text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] underline-offset-2 hover:underline whitespace-nowrap"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Вернуть утверждённый график января 2027
                 </button>
               )}
             </div>

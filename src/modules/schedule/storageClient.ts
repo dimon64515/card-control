@@ -1,4 +1,7 @@
-import { createDefaultScheduleDocument } from './defaultData';
+import {
+  applyPendingScheduleMigrations,
+  createDefaultScheduleDocument,
+} from './defaultData';
 import { ShiftScheduleDocument } from './types';
 
 const STORAGE_KEY = 'limon_shift_schedule_v1';
@@ -53,11 +56,15 @@ export async function loadScheduleDocument(): Promise<{
         Array.isArray(payload.data.groups) &&
         Array.isArray(payload.data.employees)
       ) {
-        saveLocalScheduleDocument(payload.data);
-        return { doc: payload.data, storageMode: 'server' };
+        const migrated = applyPendingScheduleMigrations(payload.data);
+        saveLocalScheduleDocument(migrated.doc);
+        return { doc: migrated.doc, storageMode: 'server' };
       }
       // Server reachable but not yet seeded -> seed from local cache or default sample
-      const seed = loadLocalScheduleDocument() ?? createDefaultScheduleDocument();
+      const localRaw = loadLocalScheduleDocument();
+      const seed = localRaw
+        ? applyPendingScheduleMigrations(localRaw).doc
+        : createDefaultScheduleDocument();
       saveLocalScheduleDocument(seed);
       return { doc: seed, storageMode: 'server' };
     }
@@ -65,7 +72,10 @@ export async function loadScheduleDocument(): Promise<{
     // Fallback to browser storage
   }
 
-  const local = loadLocalScheduleDocument() ?? createDefaultScheduleDocument();
+  const localRaw = loadLocalScheduleDocument();
+  const local = localRaw
+    ? applyPendingScheduleMigrations(localRaw).doc
+    : createDefaultScheduleDocument();
   saveLocalScheduleDocument(local);
   return { doc: local, storageMode: 'browser' };
 }

@@ -79,6 +79,63 @@ export interface StationShiftDigest {
       reasonSummary: string;
     }[];
   };
+  maintenance?: {
+    enabled: boolean;
+    intervalHours: number;
+    warnBeforeHours: number;
+    overdueCount: number;
+    soonCount: number;
+    units: {
+      unit: 'KU1' | 'KU2' | 'KU3';
+      label: string;
+      currentHours: number | null;
+      nextToHours: number | null;
+      remainingHours: number | null;
+      progressPct: number;
+      status: 'ok' | 'soon' | 'overdue' | 'unknown';
+      lastToDateIso: string | null;
+      lastToReason: string | null;
+      predictedDateIso: string | null;
+    }[];
+  };
+  density?: {
+    currentDispenserDensity: number;
+    measurementsCount: number;
+    latestDateRu: string | null;
+    latestRealDensity: number | null;
+    latestRecommendedDensity: number | null;
+    latestLossPct: number | null;
+    trafficLight: 'green' | 'yellow' | 'red' | 'neutral';
+  };
+  downtimes?: {
+    totalCount30d: number;
+    criticalCount30d: number;
+    totalHours30d: number;
+    recent: {
+      id: string;
+      dateRu: string;
+      unitTag: string;
+      reason: string;
+      severity: string;
+      durationLabel: string;
+    }[];
+  };
+  cashier?: {
+    todayCount: number;
+    todayTotal: number;
+    yesterdayTotal: number;
+    monthCount: number;
+    monthTotal: number;
+    recent: {
+      id: string;
+      handoverDate: string;
+      dateRu: string;
+      cashierName: string;
+      safeBagNumber: string;
+      totalAmount: number;
+      zDiscrepancy: number | null;
+    }[];
+  };
   telegram: {
     configured: boolean;
     enabled: boolean;

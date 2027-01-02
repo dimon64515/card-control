@@ -27,7 +27,7 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import { ComputedEquipmentRow, EquipmentDensityControlState } from '../types';
+import { ComputedEquipmentRow, EquipmentDensityControlState, EquipmentDowntimeEntry } from '../types';
 import {
   addDaysIso,
   formatMeterHM,
@@ -42,6 +42,7 @@ import {
   buildShiftDebrief,
   ChartGranularity,
   CompareMode,
+  computePersonnelLeaderboard,
   DateRange,
   diffDaysIso,
   formatRangeLabelRu,
@@ -65,6 +66,7 @@ import { SpeedometerGauge } from './SpeedometerGauge';
 
 interface EquipmentAnalyticsViewProps {
   computedRows: ComputedEquipmentRow[];
+  downtimes?: EquipmentDowntimeEntry[];
   selectedMonth: string;
   availableMonths: string[];
   onSelectMonth: (month: string) => void;
@@ -257,6 +259,7 @@ const ChartTooltipCard: React.FC<TooltipCardProps> = ({ title, subtitle, rows })
 
 export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
   computedRows,
+  downtimes,
   selectedMonth,
   availableMonths,
   onSelectMonth,
@@ -596,6 +599,11 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
       latestMeasurement,
     };
   }, [densityControl, dataset.current.gasInM3, dataset.current.soldM3]);
+
+  const personnelLeaderboard = useMemo(
+    () => computePersonnelLeaderboard(periodShifts, downtimes || [], dateRange),
+    [periodShifts, downtimes, dateRange]
+  );
 
   // Latest UZG meter reading in active period (or up to period end)
   const latestUzgMeter = useMemo(() => {
@@ -2224,6 +2232,147 @@ export const EquipmentAnalyticsView: React.FC<EquipmentAnalyticsViewProps> = ({
                     </div>
                   )}
                 </section>
+
+                {/* Shifts & Personnel KPI Leaderboard */}
+                {(personnelLeaderboard.machinists.length > 0 || personnelLeaderboard.fillers.length > 0) && (
+                  <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                    {/* Machinists KPI */}
+                    <section className="glass-card-dense rounded-2xl overflow-hidden">
+                      <div className="px-4 py-3 border-b border-[#1E293B]/[0.06] dark:border-white/[0.07] flex items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                            Рейтинг машинистов за период
+                          </h3>
+                          <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
+                            Энергоэффективность (УРЭ), равномерность ротации КУ 1–3 и простои
+                          </p>
+                        </div>
+                        <span className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                          {personnelLeaderboard.machinists.length} сотр.
+                        </span>
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-xs">
+                          <thead>
+                            <tr className="border-b border-[#1E293B]/[0.06] dark:border-white/[0.07] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] bg-white/40 dark:bg-white/[0.02]">
+                              <th className="text-left font-medium px-3 py-2">Машинист</th>
+                              <th className="text-right font-medium px-2.5 py-2">Смен</th>
+                              <th className="text-right font-medium px-2.5 py-2">Ср. УРЭ</th>
+                              <th className="text-right font-medium px-2.5 py-2">Разброс КУ</th>
+                              <th className="text-right font-medium px-3 py-2">Простои</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#1E293B]/[0.05] dark:divide-white/[0.06]">
+                            {personnelLeaderboard.machinists.map((m) => {
+                              const isBestUre =
+                                personnelLeaderboard.bestUre !== null &&
+                                m.avgUre > 0 &&
+                                Math.abs(m.avgUre - personnelLeaderboard.bestUre) < 0.001;
+                              return (
+                                <tr
+                                  key={m.name}
+                                  className="hover:bg-white/60 dark:hover:bg-white/[0.04] transition-colors"
+                                >
+                                  <td className="px-3 py-2 font-medium text-[#121417] dark:text-[#F3F5F7] truncate max-w-[160px]">
+                                    {m.name}
+                                  </td>
+                                  <td className="px-2.5 py-2 text-right font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                                    {m.shiftsCount}
+                                  </td>
+                                  <td
+                                    className={`px-2.5 py-2 text-right font-mono tabular-nums font-semibold ${
+                                      isBestUre
+                                        ? 'text-[#2E8B3C] dark:text-[#46B958]'
+                                        : 'text-[#121417] dark:text-[#F3F5F7]'
+                                    }`}
+                                  >
+                                    {m.avgUre > 0 ? formatRuNum(m.avgUre, 3) : '—'}
+                                  </td>
+                                  <td
+                                    className={`px-2.5 py-2 text-right font-mono tabular-nums ${
+                                      m.kuSpreadPct > 35
+                                        ? 'text-[#B45309] dark:text-[#FBBF24] font-medium'
+                                        : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                                    }`}
+                                  >
+                                    {formatRuNum(m.kuSpreadPct, 0)}%
+                                  </td>
+                                  <td
+                                    className={`px-3 py-2 text-right font-mono tabular-nums ${
+                                      m.downtimesCount > 0
+                                        ? 'text-[#DC2626] dark:text-[#F87171] font-semibold'
+                                        : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                                    }`}
+                                  >
+                                    {m.downtimesCount}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </section>
+
+                    {/* Fillers KPI */}
+                    <section className="glass-card-dense rounded-2xl overflow-hidden">
+                      <div className="px-4 py-3 border-b border-[#1E293B]/[0.06] dark:border-white/[0.07] flex items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                            Рейтинг наполнителей за период
+                          </h3>
+                          <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
+                            Отпуск газа (м³), поток автомобилей, средний чек заправки и доля наличных
+                          </p>
+                        </div>
+                        <span className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                          {personnelLeaderboard.fillers.length} сотр.
+                        </span>
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-xs">
+                          <thead>
+                            <tr className="border-b border-[#1E293B]/[0.06] dark:border-white/[0.07] text-[11px] text-[#5B6470] dark:text-[#A7B0BA] bg-white/40 dark:bg-white/[0.02]">
+                              <th className="text-left font-medium px-3 py-2">Наполнитель</th>
+                              <th className="text-right font-medium px-2.5 py-2">Смен</th>
+                              <th className="text-right font-medium px-2.5 py-2">Отпуск, м³</th>
+                              <th className="text-right font-medium px-2.5 py-2">Авто</th>
+                              <th className="text-right font-medium px-2.5 py-2">Ср. м³/авто</th>
+                              <th className="text-right font-medium px-3 py-2">Нал. %</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#1E293B]/[0.05] dark:divide-white/[0.06]">
+                            {personnelLeaderboard.fillers.map((f) => (
+                              <tr
+                                key={f.name}
+                                className="hover:bg-white/60 dark:hover:bg-white/[0.04] transition-colors"
+                              >
+                                <td className="px-3 py-2 font-medium text-[#121417] dark:text-[#F3F5F7] truncate max-w-[160px]">
+                                  {f.name}
+                                </td>
+                                <td className="px-2.5 py-2 text-right font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                                  {f.shiftsCount}
+                                </td>
+                                <td className="px-2.5 py-2 text-right font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                                  {formatSpacedInt(f.totalSoldM3)}
+                                </td>
+                                <td className="px-2.5 py-2 text-right font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                                  {formatSpacedInt(f.totalVehicles)}
+                                </td>
+                                <td className="px-2.5 py-2 text-right font-mono tabular-nums text-[#2E8B3C] dark:text-[#46B958] font-medium">
+                                  {f.avgFillM3 > 0 ? formatRuNum(f.avgFillM3, 1) : '—'}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                                  {formatRuNum(f.cashSharePct, 0)}%
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </section>
+                  </div>
+                )}
               </div>
             )}
           </div>

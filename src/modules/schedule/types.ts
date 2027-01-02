@@ -56,10 +56,17 @@ export interface ScheduleHeaderInfo {
   directorName: string;
 }
 
+export interface MonthHighlightedDays {
+  red?: number[];
+  gray?: number[];
+}
+
 export interface MonthScheduleData {
   monthKey: string; // YYYY-MM
   /** cells[employeeId][dayIndexZeroBased] */
   cells: Record<string, ShiftCell[]>;
+  /** Optional explicit holiday (red) / weekend (gray) 1-based day highlights */
+  highlightedDays?: MonthHighlightedDays;
   updatedAt: string;
 }
 
@@ -121,6 +128,8 @@ export interface ShiftScheduleDocument {
   adjustNormForAbsence?: boolean;
   /** Annual vacation schedule keyed by YYYY string -> employeeId -> { part1, part2 } */
   vacationsByYear?: Record<string, Record<string, EmployeeVacationRecord>>;
+  /** One-time schedule data migration IDs already applied to this station */
+  appliedMigrations?: string[];
 }
 
 export interface EmployeeTotals {

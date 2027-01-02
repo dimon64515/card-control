@@ -9,14 +9,12 @@ import {
   Clock,
   CreditCard,
   Eye,
-  FileSpreadsheet,
   Gauge,
   History,
   KeyRound,
   Layers,
   LayoutDashboard,
   LayoutGrid,
-  ListChecks,
   Lock,
   LogIn,
   LogOut,
@@ -29,13 +27,13 @@ import {
   Printer,
   RefreshCw,
   Scale,
+  Search,
   Settings2,
   Shield,
   SlidersHorizontal,
   Snowflake,
   Sun,
   Table2,
-  Upload,
   Users,
   Wrench,
   X,
@@ -78,27 +76,27 @@ import {
 import { formatDateFromUtcMs, formatInt, isoToRuDate, parseTimeToMinutes } from './lib/formatters';
 import { OverviewView } from './components/OverviewView';
 import { FillersView } from './components/FillersView';
-import { CardsView } from './components/CardsView';
-import { ReceiptsView } from './components/ReceiptsView';
-import { FilesTimesheetView } from './components/FilesTimesheetView';
 import { RulesWhitelistView } from './components/RulesWhitelistView';
 import { InspectorDrawer } from './components/InspectorDrawer';
 import { AuthGateView } from './components/AuthGateView';
 import { LaunchSplashOverlay } from './components/LaunchSplashOverlay';
-import { ScreensaverOverlay } from './components/ScreensaverOverlay';
+import { ScreensaverOverlay, ScreensaverTelemetry } from './components/ScreensaverOverlay';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { UsersRolesView } from './components/UsersRolesView';
 import { ActivityLogView } from './components/ActivityLogView';
 import { ShiftDigestView } from './components/ShiftDigestView';
 import { EquipmentModule } from './modules/equipment/EquipmentModule';
-import { EquipmentShiftEntry, EquipmentSubView } from './modules/equipment/types';
-import { shiftKindLabel } from './modules/equipment/formulaEngine';
+import { EquipmentJournalDocument, EquipmentShiftEntry, EquipmentSubView } from './modules/equipment/types';
+import { computeEquipmentRows, shiftKindLabel } from './modules/equipment/formulaEngine';
+import { computeStationMaintenance } from './modules/equipment/maintenanceEngine';
 import { loadEquipmentJournal } from './modules/equipment/storageClient';
 import {
   ScheduleSubView,
   ShiftScheduleModule,
 } from './modules/schedule/ShiftScheduleModule';
 import { CashierModule } from './modules/cashier/CashierModule';
-import { CashierSubView } from './modules/cashier/types';
+import { CashierReceiptRecord, CashierSubView } from './modules/cashier/types';
+import { StationLiveEvent, useStationLiveSync } from './lib/liveSync';
 import {
   AuthUser,
   DEFAULT_OPERATOR_USER,
@@ -131,12 +129,9 @@ const PRELOADED_CSV_URL = '/assets/aistudio/ReportDocumentDiscard-20261222094403
 const PRELOADED_CSV_NAME = 'ReportDocumentDiscard-20261222094403.csv';
 
 const VIEW_TITLES: Record<ActiveView, string> = {
-  overview: 'Обзор и риски',
-  fillers: 'Наполнители и смены',
-  cards: 'Карты и повторы',
-  receipts: 'Журнал чеков',
-  files: 'Файлы и смены',
-  rules: 'Правила и белый список',
+  overview: 'Обзор и карты',
+  fillers: 'Наполнители и чеки',
+  rules: 'Настройки',
 };
 
 const SIDEBAR_COLLAPSED_KEY = 'limon_sidebar_collapsed_v1';
@@ -253,6 +248,11 @@ export default function App() {
     saveState: 'idle',
   });
   const [equipmentEntries, setEquipmentEntries] = useState<EquipmentShiftEntry[]>([]);
+  const [equipmentDoc, setEquipmentDoc] = useState<EquipmentJournalDocument | null>(null);
+  const [cashierReceipts, setCashierReceipts] = useState<CashierReceiptRecord[]>([]);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [liveTicks, setLiveTicks] = useState({ equipment: 0, cashier: 0, digest: 0 });
+  const [liveToast, setLiveToast] = useState<string | null>(null);
   const [equipmentMeta, setEquipmentMeta] = useState<{
     shiftCount: number;
     downtimeCount: number;
@@ -280,9 +280,7 @@ export default function App() {
   const [shelfSync, setShelfSync] = useState<ShelfSyncSettings>(() => loadShelfSyncSettings());
   const [telegramDigestEnabled, setTelegramDigestEnabled] = useState(false);
   const [isSyncingShelf, setIsSyncingShelf] = useState(false);
-  const [isRefreshingEquipmentShifts, setIsRefreshingEquipmentShifts] = useState(false);
 
-  const quickCsvInputRef = useRef<HTMLInputElement>(null);
   const syncInFlightRef = useRef(false);
   const serverCardsHydratedRef = useRef(false);
   const skipNextServerCardsSaveRef = useRef(false);
@@ -414,9 +412,9 @@ export default function App() {
 
   const refreshEquipmentEntries = useCallback(
     async (silent = true) => {
-      setIsRefreshingEquipmentShifts(true);
       try {
         const loaded = await loadEquipmentJournal();
+        setEquipmentDoc(loaded.doc);
         setEquipmentEntries(loaded.doc.entries);
         setEquipmentMeta({
           shiftCount: loaded.doc.entries.length,
@@ -438,8 +436,6 @@ export default function App() {
               : 'Не удалось обновить смены из «Журнала показателей».'
           );
         }
-      } finally {
-        setIsRefreshingEquipmentShifts(false);
       }
     },
     [notifySuccess]
@@ -456,6 +452,107 @@ export default function App() {
       void refreshEquipmentEntries(true);
     }
   }, [activeModule, canAccessCards, refreshEquipmentEntries]);
+
+  // Global Ctrl+K / Cmd+K Command Palette shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Real-time LAN sync via Server-Sent Events (/api/events)
+  const handleStationLiveEvent = useCallback(
+    (evt: StationLiveEvent) => {
+      if (evt.module === 'equipment') {
+        setLiveTicks((prev) => ({
+          ...prev,
+          equipment: prev.equipment + 1,
+          digest: prev.digest + 1,
+        }));
+        void refreshEquipmentEntries(true);
+      } else if (evt.module === 'cashier') {
+        setLiveTicks((prev) => ({
+          ...prev,
+          cashier: prev.cashier + 1,
+          digest: prev.digest + 1,
+        }));
+      } else if (evt.module === 'cards' && canAccessCards) {
+        setLiveTicks((prev) => ({ ...prev, digest: prev.digest + 1 }));
+        void loadCardsStateFromServer()
+          .then((res) => {
+            if (res.state) {
+              skipNextServerCardsSaveRef.current = true;
+              setRules(res.state.rules);
+              setCardProfiles(res.state.cardProfiles);
+              setShelfSync(res.state.shelfSync);
+              setReports(res.state.reports);
+              setActiveReportId(res.state.activeReportId);
+              setTelegramDigestEnabled(Boolean(res.state.telegramDigestEnabled));
+            }
+          })
+          .catch(() => {
+            // Non-blocking background refresh
+          });
+      }
+
+      if (evt.summary) {
+        const msg = evt.actor ? `${evt.summary} (${evt.actor})` : evt.summary;
+        setLiveToast(msg);
+        window.setTimeout(() => {
+          setLiveToast((curr) => (curr === msg ? null : curr));
+        }, 4200);
+      }
+    },
+    [canAccessCards, refreshEquipmentEntries]
+  );
+
+  useStationLiveSync({
+    enabled: !showLaunchSplash,
+    onEvent: handleStationLiveEvent,
+  });
+
+  // Live SCADA telemetry derived from equipmentDoc for the 3D Dispatch Monitor screensaver
+  const screensaverTelemetry = useMemo<ScreensaverTelemetry | null>(() => {
+    if (!equipmentDoc || !equipmentDoc.entries || equipmentDoc.entries.length === 0) return null;
+    const computed = computeEquipmentRows(equipmentDoc);
+    const shiftRows = computed.filter((r) => r.rowType === 'shift');
+    const filledShifts = shiftRows.filter(
+      (r) => r.soldTotalM3 > 0 || (r.entry.vehiclesCount ?? 0) > 0 || r.elecConsumedKwh > 0
+    );
+    const lastTwo = filledShifts.slice(-2);
+    const latest = filledShifts[filledShifts.length - 1] || shiftRows[shiftRows.length - 1] || null;
+    let last24hSoldM3 = 0;
+    let last24hVehicles = 0;
+    let last24hImbalanceM3 = 0;
+    for (const s of lastTwo) {
+      last24hSoldM3 += s.soldTotalM3;
+      last24hVehicles += s.entry.vehiclesCount ?? 0;
+      last24hImbalanceM3 += s.imbalanceM3;
+    }
+    const maint = computeStationMaintenance(equipmentDoc);
+    const threshold = equipmentDoc.settings.imbalanceGreenMaxM3 ?? -250;
+    return {
+      last24hSoldM3: Math.round(last24hSoldM3),
+      last24hVehicles,
+      last24hImbalanceM3: Math.round(last24hImbalanceM3),
+      imbalanceSignal: last24hImbalanceM3 < threshold ? 'red' : 'green',
+      dispenserDensity: equipmentDoc.densityControl?.currentDispenserDensity ?? null,
+      latestShiftLabel: latest ? `${latest.dateRu} · ${latest.shiftLabel}` : null,
+      currentMachinist: latest?.entry.machinist?.trim() || null,
+      currentFiller: latest?.entry.filler?.trim() || null,
+      maintenanceUnits: maint.units.map((u) => ({
+        unit: u.unitId.toUpperCase() as 'KU1' | 'KU2' | 'KU3',
+        label: u.unitLabel,
+        remainingHours: u.hoursRemaining,
+        status: u.status,
+      })),
+    };
+  }, [equipmentDoc]);
 
   const handleLogout = useCallback(async () => {
     await logoutSession();
@@ -862,7 +959,7 @@ export default function App() {
         if (status?.configured) {
           await handleSyncShelf({ silent: false, switchToOverview: true });
         } else {
-          setActiveView('files');
+          setActiveView('rules');
         }
         setIsInitializing(false);
       }
@@ -987,121 +1084,10 @@ export default function App() {
     return runAuditAnalysis(activeReport, effectiveTimesheet?.shifts ?? [], cardProfiles, rules);
   }, [activeReport, effectiveTimesheet, cardProfiles, rules]);
 
-  const handleUploadCsv = async (file: File) => {
-    setUploadError(null);
-    try {
-      const hadReports = reports.length > 0;
-      const buffer = await file.arrayBuffer();
-      const dataset = parseShelfCsvArrayBuffer(buffer, file.name);
-      const nextReports = [dataset, ...reports.filter((r) => r.fileName !== file.name)];
-      setReports(nextReports);
-      setActiveReportId(dataset.id);
-      saveStoredReports(nextReports);
-      saveActiveReportId(dataset.id);
-      if (!hadReports) {
-        setActiveView('overview');
-      }
-      notifySuccess(
-        `Загружен отчёт «${file.name}»: ${formatInt(dataset.receipts.length)} чеков (${dataset.metadata.encodingUsed}).`
-      );
-      recordActivityEvent({
-        module: 'cards',
-        action: 'upload_csv',
-        summary: `Загружен CSV-отчёт «${file.name}» (${dataset.receipts.length} чеков)`,
-      });
-    } catch (err) {
-      setUploadError(
-        err instanceof Error ? err.message : 'Ошибка при разборе CSV-файла отчёта Shelf.'
-      );
-    }
-  };
-
   const handleSelectReport = (id: string) => {
     setActiveReportId(id);
     saveActiveReportId(id);
     setInspectorTarget(null);
-  };
-
-  const handleDeleteReport = (id: string) => {
-    const next = reports.filter((r) => r.id !== id);
-    if (next.length === 0) return;
-    setReports(next);
-    saveStoredReports(next);
-    if (activeReportId === id) {
-      setActiveReportId(next[0].id);
-      saveActiveReportId(next[0].id);
-    }
-  };
-
-  const handleClearManualShifts = () => {
-    setTimesheet(null);
-    saveStoredTimesheet(null);
-    notifySuccess('Ручные правки смен сброшены — используются данные из «Журнала показателей».');
-  };
-
-  const handleAddManualShift = (shift: ShiftRecord) => {
-    const slotKey = `${shift.isoDate}|${shift.shiftType}`;
-    const existingShifts = (timesheet?.shifts ?? []).filter(
-      (s) =>
-        s.source === 'manual' &&
-        !s.id.startsWith('eq_') &&
-        `${s.isoDate}|${s.shiftType}` !== slotKey
-    );
-    const nextShifts = [...existingShifts, shift].sort(
-      (a, b) => a.startMs - b.startMs || b.priority - a.priority
-    );
-    const nextState: TimesheetState = {
-      fileName: 'Ручные правки смен',
-      importedAt: new Date().toISOString(),
-      sheetName: 'Ручной ввод',
-      availableSheets: ['Ручной ввод'],
-      totalRowsScanned: nextShifts.length,
-      dayShiftsCount: nextShifts.filter((s) => s.shiftType === 'day').length,
-      nightShiftsCount: nextShifts.filter((s) => s.shiftType === 'night').length,
-      customShiftsCount: nextShifts.filter((s) => s.shiftType === 'custom').length,
-      skippedRowsCount: 0,
-      dateRangeStart: nextShifts[0]?.dateStr ?? null,
-      dateRangeEnd: nextShifts[nextShifts.length - 1]?.dateStr ?? null,
-      shifts: nextShifts,
-    };
-    setTimesheet(nextState);
-    saveStoredTimesheet(nextState);
-    notifySuccess(`Назначена смена ${shift.dateStr} (${shift.shiftRaw}) — ${shift.fillerName}.`);
-    recordActivityEvent({
-      module: 'cards',
-      action: 'add_manual_shift',
-      summary: `Добавлена ручная смена ${shift.dateStr} (${shift.shiftRaw}): ${shift.fillerName}`,
-    });
-  };
-
-  const handleDeleteShift = (shiftId: string) => {
-    if (!timesheet) return;
-    const removed = timesheet.shifts.find((s) => s.id === shiftId);
-    const nextShifts = timesheet.shifts.filter(
-      (s) => s.id !== shiftId && s.source === 'manual' && !s.id.startsWith('eq_')
-    );
-    if (nextShifts.length === 0) {
-      handleClearManualShifts();
-      return;
-    }
-    const nextState: TimesheetState = {
-      ...timesheet,
-      dayShiftsCount: nextShifts.filter((s) => s.shiftType === 'day').length,
-      nightShiftsCount: nextShifts.filter((s) => s.shiftType === 'night').length,
-      customShiftsCount: nextShifts.filter((s) => s.shiftType === 'custom').length,
-      dateRangeStart: nextShifts[0]?.dateStr ?? null,
-      dateRangeEnd: nextShifts[nextShifts.length - 1]?.dateStr ?? null,
-      shifts: nextShifts,
-    };
-    setTimesheet(nextState);
-    saveStoredTimesheet(nextState);
-    if (removed) {
-      recordActivityEvent({
-        module: 'cards',
-        action: 'delete_shift',
-        summary: `Удалена ручная смена ${removed.dateStr} (${removed.shiftRaw}): ${removed.fillerName}`,
-      });
-    }
   };
 
   const handleUpdateCardProfile = (cardNumber: string, status: CardStatus, comment: string) => {
@@ -1159,27 +1145,19 @@ export default function App() {
     icon: typeof LayoutDashboard;
     count?: number;
   }[] = [
-    { id: 'overview', label: 'Обзор и риски', icon: LayoutDashboard },
     {
-      id: 'fillers',
-      label: 'Наполнители и смены',
-      icon: Users,
-      count: analysis ? analysis.shifts.length : undefined,
-    },
-    {
-      id: 'cards',
-      label: 'Карты и повторы',
-      icon: CreditCard,
+      id: 'overview',
+      label: 'Обзор и карты',
+      icon: LayoutDashboard,
       count: analysis ? analysis.kpis.flaggedCardsCount : undefined,
     },
     {
-      id: 'receipts',
-      label: 'Журнал чеков',
-      icon: ListChecks,
-      count: analysis ? analysis.kpis.totalReceipts : undefined,
+      id: 'fillers',
+      label: 'Наполнители и чеки',
+      icon: Users,
+      count: analysis ? analysis.fillers.length : undefined,
     },
-    { id: 'files', label: 'Файлы и смены', icon: FileSpreadsheet },
-    { id: 'rules', label: 'Правила и белый список', icon: SlidersHorizontal },
+    { id: 'rules', label: 'Настройки', icon: SlidersHorizontal },
   ];
 
   const allEquipmentNavItems: {
@@ -1394,24 +1372,22 @@ export default function App() {
         {canAccessCards ? (
           isCompact ? (
             <div className="flex flex-col items-center gap-1 p-1 glass-segmented rounded-xl">
-              {currentUser.role !== 'manager' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveModule('digest');
-                    setMobileNavOpen(false);
-                  }}
-                  title="Сводка за смену"
-                  aria-label="Сводка за смену"
-                  className={`w-8 h-8 inline-flex items-center justify-center rounded-lg transition-all duration-150 ${
-                    activeModule === 'digest'
-                      ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
-                      : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/60 dark:hover:bg-white/[0.06]'
-                  }`}
-                >
-                  <ClipboardList className="w-4 h-4" />
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveModule('digest');
+                  setMobileNavOpen(false);
+                }}
+                title="Сводка за смену"
+                aria-label="Сводка за смену"
+                className={`w-8 h-8 inline-flex items-center justify-center rounded-lg transition-all duration-150 ${
+                  activeModule === 'digest'
+                    ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
+                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/60 dark:hover:bg-white/[0.06]'
+                }`}
+              >
+                <ClipboardList className="w-4 h-4" />
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -1437,8 +1413,7 @@ export default function App() {
                 title="Оборудование"
                 aria-label="Оборудование"
                 className={`w-8 h-8 inline-flex items-center justify-center rounded-lg transition-all duration-150 ${
-                  activeModule === 'equipment' ||
-                  (currentUser.role === 'manager' && activeModule === 'digest')
+                  activeModule === 'equipment'
                     ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
                     : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/60 dark:hover:bg-white/[0.06]'
                 }`}
@@ -1473,66 +1448,6 @@ export default function App() {
                 }`}
               >
                 <Banknote className="w-4 h-4" />
-              </button>
-            </div>
-          ) : currentUser.role === 'manager' ? (
-            <div className="flex flex-col gap-1 p-1 glass-segmented rounded-xl">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveModule('audit');
-                  setMobileNavOpen(false);
-                }}
-                className={`w-full inline-flex items-center justify-start gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
-                  activeModule === 'audit'
-                    ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
-                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/55 dark:hover:bg-white/[0.06]'
-                }`}
-              >
-                <CreditCard className="w-3.5 h-3.5 shrink-0" />
-                Карты
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveModule('equipment');
-                  setMobileNavOpen(false);
-                }}
-                className={`w-full inline-flex items-center justify-start gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
-                  activeModule === 'equipment' || activeModule === 'digest'
-                    ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
-                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/55 dark:hover:bg-white/[0.06]'
-                }`}
-              >
-                <Gauge className="w-3.5 h-3.5 shrink-0" />
-                Оборудование
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveModule('schedule');
-                  setMobileNavOpen(false);
-                }}
-                className={`w-full inline-flex items-center justify-start gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
-                  activeModule === 'schedule'
-                    ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
-                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/55 dark:hover:bg-white/[0.06]'
-                }`}
-              >
-                <CalendarDays className="w-3.5 h-3.5 shrink-0" />
-                График сменности
-              </button>
-              <button
-                type="button"
-                onClick={() => handleCashierNavClick('entry')}
-                className={`w-full inline-flex items-center justify-start gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
-                  activeModule === 'cashier'
-                    ? 'bg-[#E6C800] text-[#121417] shadow-[0_4px_12px_-3px_rgba(230,200,0,0.45)]'
-                    : 'text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] hover:bg-white/55 dark:hover:bg-white/[0.06]'
-                }`}
-              >
-                <Banknote className="w-3.5 h-3.5 shrink-0" />
-                Касса (сдача смены)
               </button>
             </div>
           ) : (
@@ -1800,9 +1715,7 @@ export default function App() {
                 </button>
               );
             })
-          : !canAccessCards ||
-              (activeModule !== 'audit' &&
-                (currentUser.role === 'manager' || activeModule !== 'digest'))
+          : !canAccessCards || (activeModule !== 'audit' && activeModule !== 'digest')
           ? (
               <>
                 {equipmentNavItems.map((item) => {
@@ -1861,53 +1774,6 @@ export default function App() {
                     </button>
                   );
                 })}
-                {currentUser.role === 'manager' &&
-                  (isCompact ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveModule('digest');
-                        setMobileNavOpen(false);
-                      }}
-                      title="Сводка за смену"
-                      aria-label="Сводка за смену"
-                      className={`w-9 h-9 inline-flex items-center justify-center rounded-xl transition-all duration-150 shrink-0 ${
-                        activeModule === 'digest'
-                          ? 'bg-[#181B22] dark:bg-white/[0.12] text-[#F3F5F7] shadow-[0_8px_18px_-6px_rgba(15,23,42,0.42)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.55)] dark:ring-1 dark:ring-inset dark:ring-white/[0.14]'
-                          : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-white/70 dark:hover:bg-white/[0.07] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-                      }`}
-                    >
-                      <ClipboardList
-                        className={`w-4 h-4 shrink-0 ${
-                          activeModule === 'digest'
-                            ? 'text-[#E6C800]'
-                            : 'text-[#5B6470] dark:text-[#A7B0BA]'
-                        }`}
-                      />
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveModule('digest');
-                        setMobileNavOpen(false);
-                      }}
-                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-all duration-150 whitespace-nowrap ${
-                        activeModule === 'digest'
-                          ? 'bg-[#181B22] dark:bg-white/[0.12] text-[#F3F5F7] shadow-[0_8px_18px_-6px_rgba(15,23,42,0.38)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.55)] dark:ring-1 dark:ring-inset dark:ring-white/[0.14]'
-                          : 'text-[#5B6470] dark:text-[#A7B0BA] hover:bg-white/70 dark:hover:bg-white/[0.07] hover:text-[#121417] dark:hover:text-[#F3F5F7]'
-                      }`}
-                    >
-                      <ClipboardList
-                        className={`w-4 h-4 shrink-0 ${
-                          activeModule === 'digest'
-                            ? 'text-[#E6C800]'
-                            : 'text-[#5B6470] dark:text-[#A7B0BA]'
-                        }`}
-                      />
-                      <span className="truncate">Сводка за смену</span>
-                    </button>
-                  ))}
               </>
             )
           : navItems.map((item) => {
@@ -1959,7 +1825,7 @@ export default function App() {
                       className={`font-mono tabular-nums text-[11px] shrink-0 ${
                         isActive
                           ? 'text-[#E6C800]'
-                          : item.id === 'cards' && item.count > 0
+                          : item.id === 'overview' && item.count > 0
                             ? 'text-[#DC2626] dark:text-[#F87171] font-semibold'
                             : 'text-[#7A8491] dark:text-[#7B8591]'
                       }`}
@@ -2466,18 +2332,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen glass-canvas text-[#121417] dark:text-[#F3F5F7] flex print:block print:bg-white">
-      {/* Hidden quick pickers */}
-      <input
-        ref={quickCsvInputRef}
-        type="file"
-        accept=".csv,text/csv"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) void handleUploadCsv(file);
-          e.target.value = '';
-        }}
-      />
 
       {/* Desktop Collapsible Sidebar (256px expanded / 56px icon-only rail + >1s hover overlay) */}
       <aside
@@ -2619,11 +2473,11 @@ export default function App() {
                     ) : (
                       <button
                         type="button"
-                        onClick={() => setActiveView('files')}
+                        onClick={() => setActiveView('rules')}
                         className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors whitespace-nowrap shrink-0"
                       >
-                        <Upload className="w-3.5 h-3.5" />
-                        Загрузить файлы
+                        <SlidersHorizontal className="w-3.5 h-3.5" />
+                        Настроить Shelf
                       </button>
                     )
                   ) : (
@@ -2645,6 +2499,20 @@ export default function App() {
 
             {/* Compact Right-Edge Session / Audit Actions */}
             <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setCommandPaletteOpen(true)}
+                title="Быстрый поиск по станции (Ctrl+K)"
+                aria-label="Быстрый поиск по станции (Ctrl+K)"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] glass-control rounded-xl transition-all duration-150 whitespace-nowrap shrink-0"
+              >
+                <Search className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden lg:inline">Поиск</span>
+                <kbd className="hidden xl:inline-block px-1 py-0.2 text-[10px] font-mono bg-black/[0.05] dark:bg-white/[0.08] rounded">
+                  Ctrl+K
+                </kbd>
+              </button>
+
               {hasHeaderToolbar && activeModule === 'audit' && activeReport && reports.length > 1 && (
                 <select
                   aria-label="Выбор загруженного отчёта"
@@ -2690,8 +2558,8 @@ export default function App() {
             </div>
           </header>
 
-          {/* Global Toast for Quick Uploads outside Files screen */}
-          {activeModule === 'audit' && activeView !== 'files' && (uploadError || uploadSuccess) && (
+          {/* Global Toast for Sync notifications outside Settings screen */}
+          {activeModule === 'audit' && activeView !== 'rules' && (uploadError || uploadSuccess) && (
             <div className="px-4 sm:px-6 pt-3">
               {uploadError && (
                 <div className="bg-white dark:bg-[#23181B] border border-[#DC2626] dark:border-[#F87171]/60 rounded-lg px-4 py-2.5 text-xs text-[#DC2626] dark:text-[#FCA5A5] font-medium">
@@ -2719,6 +2587,8 @@ export default function App() {
                 activeSubView={cashierSubView}
                 onSelectSubView={setCashierSubView}
                 userRole={currentUser.role}
+                liveRefreshTick={liveTicks.cashier}
+                onReceiptsSync={setCashierReceipts}
                 onMetaChange={setCashierMeta}
               />
             ) : activeModule === 'schedule' && canAccessCards ? (
@@ -2737,11 +2607,24 @@ export default function App() {
             <ShiftDigestView
               shelfConfigured={Boolean(shelfStatus?.configured)}
               isSyncingShelf={isSyncingShelf}
+              liveRefreshTick={liveTicks.digest}
               onSyncShelfNow={() => handleSyncShelf({ silent: true, rethrow: true })}
               onToggleTelegramDigest={handleToggleTelegramDigest}
               onOpenEquipmentJournal={() => {
                 setActiveModule('equipment');
                 setEquipmentSubView('journal');
+              }}
+              onOpenDowntimes={() => {
+                setActiveModule('equipment');
+                setEquipmentSubView('downtime');
+              }}
+              onOpenDensity={() => {
+                setActiveModule('equipment');
+                setEquipmentSubView('density');
+              }}
+              onOpenCashier={() => {
+                setActiveModule('cashier');
+                setCashierSubView('archive');
               }}
               onOpenCardsOverview={() => {
                 setActiveModule('audit');
@@ -2749,7 +2632,7 @@ export default function App() {
               }}
               onInspectCard={(cardNumber) => {
                 setActiveModule('audit');
-                setActiveView('cards');
+                setActiveView('overview');
                 setInspectorTarget({ type: 'card', cardNumber });
               }}
             />
@@ -2759,7 +2642,9 @@ export default function App() {
               onSelectSubView={setEquipmentSubView}
               shelfConfigured={Boolean(shelfStatus?.configured)}
               userRole={currentUser.role}
+              liveRefreshTick={liveTicks.equipment}
               onEntriesSync={setEquipmentEntries}
+              onDocSync={setEquipmentDoc}
               onMetaChange={setEquipmentMeta}
             />
           ) : isInitializing ? (
@@ -2771,39 +2656,17 @@ export default function App() {
                 Декодирование Windows-1251 и расчёт повторов дисконтных карт
               </p>
             </div>
-          ) : activeView === 'files' ? (
-            <FilesTimesheetView
-              reports={reports}
-              activeReport={activeReport}
-              analysis={analysis}
-              timesheet={effectiveTimesheet}
-              equipmentSyncedShiftsCount={equipmentDerivedShifts.length}
-              manualOverridesCount={manualOverrideShifts.length}
-              rules={rules}
-              uploadError={uploadError}
-              uploadSuccess={uploadSuccess}
-              shelfStatus={shelfStatus}
-              shelfSync={shelfSync}
-              isSyncingShelf={isSyncingShelf}
-              isRefreshingEquipmentShifts={isRefreshingEquipmentShifts}
-              onUpdateShelfSync={handleUpdateShelfSync}
-              onSyncShelf={() => handleSyncShelf()}
-              onRefreshEquipmentShifts={() => refreshEquipmentEntries(false)}
-              onOpenEquipmentJournal={() => {
-                setActiveModule('equipment');
-                setEquipmentSubView('journal');
-              }}
-              onUploadCsv={handleUploadCsv}
-              onSelectReport={handleSelectReport}
-              onDeleteReport={handleDeleteReport}
-              onClearManualShifts={handleClearManualShifts}
-              onAddManualShift={handleAddManualShift}
-              onDeleteShift={handleDeleteShift}
-            />
           ) : activeView === 'rules' ? (
             <RulesWhitelistView
               rules={rules}
               cardProfiles={cardProfiles}
+              shelfStatus={shelfStatus}
+              shelfSync={shelfSync}
+              isSyncingShelf={isSyncingShelf}
+              uploadError={uploadError}
+              uploadSuccess={uploadSuccess}
+              onUpdateShelfSync={handleUpdateShelfSync}
+              onSyncShelf={() => handleSyncShelf()}
               onUpdateRules={handleUpdateRules}
               onUpdateCardProfile={handleUpdateCardProfile}
               onDeleteCardProfile={handleDeleteCardProfile}
@@ -2812,20 +2675,32 @@ export default function App() {
           ) : !activeReport || !analysis ? (
             <div className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-10 text-center space-y-4 max-w-xl mx-auto mt-6">
               <h2 className="text-base font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                Загрузите отчёт Shelf GasStation для начала анализа
+                Нет загруженных данных Shelf GasStation
               </h2>
               <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA] leading-relaxed">
-                Выберите выгрузку «Документы по дисконтным картам» (.csv). Фамилии наполнителей и машинистов автоматически подтягиваются из «Журнала показателей».
+                Обновите данные напрямую с сервера Shelf. Смены и фамилии наполнителей подтягиваются из «Журнала показателей» автоматически.
               </p>
               <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => quickCsvInputRef.current?.click()}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  Загрузить CSV-отчёт
-                </button>
+                {shelfStatus?.configured ? (
+                  <button
+                    type="button"
+                    disabled={isSyncingShelf}
+                    onClick={() => void handleSyncShelf()}
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg disabled:opacity-60 transition-colors"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isSyncingShelf ? 'animate-spin' : ''}`} />
+                    {isSyncingShelf ? 'Обновление...' : 'Обновить с Shelf'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('rules')}
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-lg transition-colors"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    Перейти в настройки
+                  </button>
+                )}
               </div>
             </div>
           ) : (
@@ -2834,8 +2709,8 @@ export default function App() {
                 <OverviewView
                   analysis={analysis}
                   timesheet={effectiveTimesheet}
-                  onNavigate={setActiveView}
                   onInspect={setInspectorTarget}
+                  onQuickSetCardStatus={handleQuickSetCardStatus}
                 />
               )}
 
@@ -2845,18 +2720,6 @@ export default function App() {
                   timesheet={effectiveTimesheet}
                   onInspect={setInspectorTarget}
                 />
-              )}
-
-              {activeView === 'cards' && (
-                <CardsView
-                  analysis={analysis}
-                  onInspect={setInspectorTarget}
-                  onQuickSetCardStatus={handleQuickSetCardStatus}
-                />
-              )}
-
-              {activeView === 'receipts' && (
-                <ReceiptsView analysis={analysis} onInspect={setInspectorTarget} />
               )}
             </>
           )}
@@ -2979,11 +2842,12 @@ export default function App() {
         />
       )}
 
-      {/* Configurable Full-Screen 2.5D + WebGL Screensaver */}
+      {/* Configurable Full-Screen 2.5D + WebGL Live Dispatch Monitor Screensaver */}
       {screensaverOpen && !showLaunchSplash && !loginModalOpen && (
         <ScreensaverOverlay
           shelfConnected={Boolean(shelfStatus?.configured)}
           theme={screensaverTheme}
+          telemetry={screensaverTelemetry}
           userLabel={
             currentUser.isDefaultOperator
               ? 'Режим: Оператор'
@@ -2991,6 +2855,126 @@ export default function App() {
           }
           onWake={() => setScreensaverOpen(false)}
         />
+      )}
+
+      {/* Global Ctrl+K Command Palette */}
+      <CommandPaletteModal
+        isOpen={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        navItems={[
+          ...(canAccessCards
+            ? [
+                {
+                  id: 'digest',
+                  label: 'Сводка за смену',
+                  subtitle: 'Оборудование, ТО, плотность, простои, касса и карты',
+                  onSelect: () => setActiveModule('digest'),
+                },
+                {
+                  id: 'audit',
+                  label: 'Контроль дисконтных карт',
+                  subtitle: 'Аномалии, повторы и рейтинг наполнителей',
+                  onSelect: () => {
+                    setActiveModule('audit');
+                    setActiveView('overview');
+                  },
+                },
+                {
+                  id: 'schedule',
+                  label: 'График сменности',
+                  subtitle: 'Смены на месяц, годовой баланс, отпуска',
+                  onSelect: () => setActiveModule('schedule'),
+                },
+              ]
+            : []),
+          {
+            id: 'eq_journal',
+            label: 'Журнал показателей',
+            subtitle: 'Учёт смен, счётчики КУ 1–3, УЗГ, реализация',
+            onSelect: () => {
+              setActiveModule('equipment');
+              setEquipmentSubView('journal');
+            },
+          },
+          {
+            id: 'eq_downtime',
+            label: 'Простои и регламентное ТО',
+            subtitle: 'Журнал простоев и остаток моточасов КУ-1/2/3',
+            onSelect: () => {
+              setActiveModule('equipment');
+              setEquipmentSubView('downtime');
+            },
+          },
+          {
+            id: 'eq_density',
+            label: 'Контроль плотности',
+            subtitle: 'Замеры плотности газа и настройка ТРК',
+            onSelect: () => {
+              setActiveModule('equipment');
+              setEquipmentSubView('density');
+            },
+          },
+          {
+            id: 'eq_analytics',
+            label: 'РеализацияДиаграмма и KPI персонала',
+            subtitle: 'Аналитика периодов и рейтинг машинистов/наполнителей',
+            onSelect: () => {
+              setActiveModule('equipment');
+              setEquipmentSubView('analytics');
+            },
+          },
+          {
+            id: 'cashier_entry',
+            label: 'Касса — сдача смены',
+            subtitle: 'Опись сейфпакета, сверка с Shelf и печать',
+            onSelect: () => {
+              setActiveModule('cashier');
+              setCashierSubView('entry');
+            },
+          },
+          {
+            id: 'cashier_archive',
+            label: 'Касса — архив и реестр инкассаций',
+            subtitle: 'Сводка по месяцам и история сейфпакетов',
+            onSelect: () => {
+              setActiveModule('cashier');
+              setCashierSubView('archive');
+            },
+          },
+        ]}
+        equipmentDoc={equipmentDoc}
+        cashierReceipts={cashierReceipts}
+        cards={analysis?.cards || []}
+        canAccessCards={canAccessCards}
+        onInspectCard={(cardNumber) => {
+          setActiveModule('audit');
+          setActiveView('overview');
+          setInspectorTarget({ type: 'card', cardNumber });
+        }}
+        onOpenEquipmentJournal={() => {
+          setActiveModule('equipment');
+          setEquipmentSubView('journal');
+        }}
+        onOpenDowntimes={() => {
+          setActiveModule('equipment');
+          setEquipmentSubView('downtime');
+        }}
+        onOpenCashierArchive={() => {
+          setActiveModule('cashier');
+          setCashierSubView('archive');
+        }}
+      />
+
+      {/* Quiet Real-Time LAN Sync Toast */}
+      {liveToast && !screensaverOpen && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-[70] print:hidden glass-card-dense rounded-xl px-3.5 py-2 text-xs text-[#121417] dark:text-[#F3F5F7] shadow-lg flex items-center gap-2 max-w-sm border border-[#2E8B3C]/35"
+        >
+          <RefreshCw className="w-3.5 h-3.5 text-[#2E8B3C] dark:text-[#46B958] shrink-0" />
+          <span className="truncate">{liveToast}</span>
+        </div>
       )}
 
       {/* Animated 3D Launch Splash Screen */}

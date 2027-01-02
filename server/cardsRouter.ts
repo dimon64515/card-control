@@ -15,6 +15,7 @@ import {
   sendTelegramDigestNow,
 } from './stationScheduler.ts';
 import { isSameOriginOrFetchHeader } from './shelfSession.ts';
+import { getRequestClientId, stationLiveHub } from './liveEvents.ts';
 
 export function createCardsAndDigestRouter(
   rootDir: string,
@@ -91,6 +92,15 @@ export function createCardsAndDigestRouter(
       }
 
       const saved = cardsStore.save(patch);
+      const actor = (req as AuthenticatedRequest).authUser;
+      stationLiveHub.broadcast({
+        module: 'cards',
+        action: 'cards_state_update',
+        summary: 'Обновлены данные контроля дисконтных карт',
+        actorName: actor?.displayName || 'Система',
+        clientId: getRequestClientId(req),
+        updatedAt: saved.updatedAt,
+      });
       res.setHeader('Cache-Control', 'no-store');
       res.json({ ok: true, updatedAt: saved.updatedAt });
     } catch (err) {
@@ -112,6 +122,15 @@ export function createCardsAndDigestRouter(
       return;
     }
     const state = cardsStore.load();
+    const actor = (req as AuthenticatedRequest).authUser;
+    stationLiveHub.broadcast({
+      module: 'cards',
+      action: 'cards_shelf_sync',
+      summary: `Обновлён отчёт Shelf по картам (${result.receiptsCount ?? 0} чеков)`,
+      actorName: actor?.displayName || 'Система',
+      clientId: getRequestClientId(req),
+      updatedAt: state.updatedAt,
+    });
     res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: true, state, fileName: result.fileName, receiptsCount: result.receiptsCount });
   });

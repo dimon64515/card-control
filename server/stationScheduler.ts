@@ -1,6 +1,16 @@
-import type { EquipmentJournalDocument, EquipmentShiftEntry } from '../src/modules/equipment/types.ts';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { EquipmentDowntimeEntry, EquipmentJournalDocument, EquipmentShiftEntry } from '../src/modules/equipment/types.ts';
 import type { ShiftRecord, ShelfSyncSettings } from '../src/types/audit.ts';
 import { computeEquipmentRows, formatRuNum, formatRuPercent, isoToRuDate } from '../src/modules/equipment/formulaEngine.ts';
+import { computeStationMaintenance } from '../src/modules/equipment/maintenanceEngine.ts';
+import { computeDensityMetrics, DEFAULT_DENSITY_CONTROL_SETTINGS, DEFAULT_DISPENSER_DENSITY } from '../src/modules/equipment/densityEngine.ts';
+import {
+  computeDowntimeDurationMin,
+  detectDowntimeEquipmentUnit,
+  formatDowntimeDurationHMS,
+  sortDowntimeEntries,
+} from '../src/modules/equipment/downtimeEngine.ts';
 import { parseShelfCsvArrayBuffer } from '../src/lib/csvParser.ts';
 import { runAuditAnalysis } from '../src/lib/auditEngine.ts';
 import { buildShiftIntervalMs } from '../src/lib/xlsmParser.ts';
@@ -78,6 +88,63 @@ export interface StationShiftDigest {
       topFillerName: string | null;
       riskLevel: string;
       reasonSummary: string;
+    }[];
+  };
+  maintenance: {
+    enabled: boolean;
+    intervalHours: number;
+    warnBeforeHours: number;
+    overdueCount: number;
+    soonCount: number;
+    units: {
+      unit: 'KU1' | 'KU2' | 'KU3';
+      label: string;
+      currentHours: number | null;
+      nextToHours: number | null;
+      remainingHours: number | null;
+      progressPct: number;
+      status: 'ok' | 'soon' | 'overdue' | 'unknown';
+      lastToDateIso: string | null;
+      lastToReason: string | null;
+      predictedDateIso: string | null;
+    }[];
+  };
+  density: {
+    currentDispenserDensity: number;
+    measurementsCount: number;
+    latestDateRu: string | null;
+    latestRealDensity: number | null;
+    latestRecommendedDensity: number | null;
+    latestLossPct: number | null;
+    trafficLight: 'green' | 'yellow' | 'red' | 'neutral';
+  };
+  downtimes: {
+    totalCount30d: number;
+    criticalCount30d: number;
+    totalHours30d: number;
+    recent: {
+      id: string;
+      dateRu: string;
+      unitTag: string;
+      reason: string;
+      severity: string;
+      durationLabel: string;
+    }[];
+  };
+  cashier: {
+    todayCount: number;
+    todayTotal: number;
+    yesterdayTotal: number;
+    monthCount: number;
+    monthTotal: number;
+    recent: {
+      id: string;
+      handoverDate: string;
+      dateRu: string;
+      cashierName: string;
+      safeBagNumber: string;
+      totalAmount: number;
+      zDiscrepancy: number | null;
     }[];
   };
   telegram: {
@@ -350,6 +417,159 @@ export function buildShiftDigest(rootDir: string, cardsStore: CardsAuditStore): 
 
   const tgCfg = getTelegramConfig();
 
+  // 1. Compressor scheduled maintenance (ТО)
+  const maint = computeStationMaintenance(rawJournal, win.todayIso);
+  const maintenanceBlock: StationShiftDigest['maintenance'] = {
+    enabled: maint.enabled,
+    intervalHours: maint.intervalHours,
+    warnBeforeHours: maint.warnBeforeHours,
+    overdueCount: maint.overdueCount,
+    soonCount: maint.soonCount,
+    units: maint.units.map((u) => ({
+      unit: u.unitId.toUpperCase() as 'KU1' | 'KU2' | 'KU3',
+      label: u.unitLabel,
+      currentHours: u.currentHours,
+      nextToHours: u.nextToAtHours,
+      remainingHours: u.hoursRemaining,
+      progressPct: u.progressPct,
+      status: u.status,
+      lastToDateIso: u.lastToDateIso,
+      lastToReason: u.lastToLabel,
+      predictedDateIso: u.estimatedDateIso,
+    })),
+  };
+
+  // 2. Density control summary
+  const dc = rawJournal?.densityControl;
+  const dcSettings = dc?.settings ?? DEFAULT_DENSITY_CONTROL_SETTINGS;
+  const currentDispenserDensity =
+    typeof dc?.currentDispenserDensity === 'number' && Number.isFinite(dc.currentDispenserDensity)
+      ? dc.currentDispenserDensity
+      : DEFAULT_DISPENSER_DENSITY;
+  const dcMeasurements = Array.isArray(dc?.measurements) ? [...dc.measurements] : [];
+  dcMeasurements.sort((a, b) => (b.endIsoDate || b.startIsoDate).localeCompare(a.endIsoDate || a.startIsoDate));
+  const latestMeasure = dcMeasurements[0] ?? null;
+  const latestMeasureMetrics = latestMeasure
+    ? computeDensityMetrics(
+        {
+          uzgStartM3: latestMeasure.uzgStartM3,
+          uzgEndM3: latestMeasure.uzgEndM3,
+          soldM3: latestMeasure.soldM3,
+          dispenserDensity: latestMeasure.dispenserDensity,
+        },
+        dcSettings
+      )
+    : null;
+  const densityBlock: StationShiftDigest['density'] = {
+    currentDispenserDensity,
+    measurementsCount: dcMeasurements.length,
+    latestDateRu: latestMeasure ? isoToRuDate(latestMeasure.endIsoDate || latestMeasure.startIsoDate) : null,
+    latestRealDensity: latestMeasureMetrics?.realDensity ?? null,
+    latestRecommendedDensity: latestMeasureMetrics?.recommendedDensity ?? null,
+    latestLossPct: latestMeasureMetrics?.lossPct ?? null,
+    trafficLight: latestMeasureMetrics?.trafficLight ?? 'neutral',
+  };
+
+  // 3. Downtimes 30d summary & recent entries
+  const dtList: EquipmentDowntimeEntry[] = Array.isArray(rawJournal?.downtimes)
+    ? sortDowntimeEntries(rawJournal.downtimes)
+    : [];
+  const dtCutoffDate = new Date();
+  dtCutoffDate.setDate(dtCutoffDate.getDate() - 30);
+  const dtCutoffIso = toLocalIsoDate(dtCutoffDate);
+  let totalCount30d = 0;
+  let criticalCount30d = 0;
+  let totalMin30d = 0;
+  for (const d of dtList) {
+    const refIso = d.startIsoDate || d.endIsoDate || '';
+    if (refIso >= dtCutoffIso) {
+      totalCount30d += 1;
+      if (d.isCritical) criticalCount30d += 1;
+      const dur = computeDowntimeDurationMin(d);
+      if (dur !== null && dur > 0) totalMin30d += dur;
+    }
+  }
+  const downtimesBlock: StationShiftDigest['downtimes'] = {
+    totalCount30d,
+    criticalCount30d,
+    totalHours30d: Math.round((totalMin30d / 60) * 10) / 10,
+    recent: dtList
+      .slice(-5)
+      .reverse()
+      .map((d) => ({
+        id: d.id,
+        dateRu: isoToRuDate(d.startIsoDate || d.endIsoDate || ''),
+        unitTag: detectDowntimeEquipmentUnit(d).toUpperCase(),
+        reason: d.reason || 'Простой',
+        severity: d.isCritical ? 'critical' : 'normal',
+        durationLabel: formatDowntimeDurationHMS(computeDowntimeDurationMin(d)),
+      })),
+  };
+
+  // 4. Cashier safe-bag receipts summary
+  const cashierBlock: StationShiftDigest['cashier'] = {
+    todayCount: 0,
+    todayTotal: 0,
+    yesterdayTotal: 0,
+    monthCount: 0,
+    monthTotal: 0,
+    recent: [],
+  };
+  try {
+    const cashierFile = path.join(rootDir, 'data', 'cashier-receipts.json');
+    if (fs.existsSync(cashierFile)) {
+      const parsedCashier = JSON.parse(fs.readFileSync(cashierFile, 'utf-8')) as {
+        receipts?: {
+          id?: string;
+          handoverDate?: string;
+          cashierName?: string;
+          safeBagNumber?: string;
+          totalAmount?: number;
+          zReports?: { exactAmount?: number; roundedAmount?: number }[];
+          createdAt?: string;
+        }[];
+      };
+      const receipts = Array.isArray(parsedCashier?.receipts) ? parsedCashier.receipts : [];
+      const monthPrefix = win.todayIso.slice(0, 7);
+      for (const r of receipts) {
+        const dt = String(r.handoverDate || '');
+        const amt = typeof r.totalAmount === 'number' && Number.isFinite(r.totalAmount) ? r.totalAmount : 0;
+        if (dt === win.todayIso) {
+          cashierBlock.todayCount += 1;
+          cashierBlock.todayTotal += amt;
+        } else if (dt === win.yesterdayIso) {
+          cashierBlock.yesterdayTotal += amt;
+        }
+        if (dt.startsWith(monthPrefix)) {
+          cashierBlock.monthCount += 1;
+          cashierBlock.monthTotal += amt;
+        }
+      }
+      const sortedReceipts = [...receipts].sort((a, b) =>
+        String(b.handoverDate || b.createdAt || '').localeCompare(String(a.handoverDate || a.createdAt || ''))
+      );
+      cashierBlock.recent = sortedReceipts.slice(0, 5).map((r) => {
+        const amt = typeof r.totalAmount === 'number' && Number.isFinite(r.totalAmount) ? r.totalAmount : 0;
+        const zRows = Array.isArray(r.zReports) ? r.zReports : [];
+        const zSum = zRows.reduce(
+          (acc, z) => acc + (typeof z.roundedAmount === 'number' ? z.roundedAmount : typeof z.exactAmount === 'number' ? z.exactAmount : 0),
+          0
+        );
+        return {
+          id: String(r.id || ''),
+          handoverDate: String(r.handoverDate || ''),
+          dateRu: isoToRuDate(String(r.handoverDate || '')),
+          cashierName: String(r.cashierName || '—'),
+          safeBagNumber: String(r.safeBagNumber || '—'),
+          totalAmount: Math.round(amt * 100) / 100,
+          zDiscrepancy: zRows.length > 0 && zSum > 0 ? Math.round((amt - zSum) * 100) / 100 : null,
+        };
+      });
+    }
+  } catch {
+    // ignore corrupt/missing cashier file
+  }
+
   return {
     generatedAt: new Date().toISOString(),
     serverTodayIso: win.todayIso,
@@ -367,6 +587,10 @@ export function buildShiftDigest(rootDir: string, cardsStore: CardsAuditStore): 
       monthImbalanceSignal,
     },
     cards: cardsBlock,
+    maintenance: maintenanceBlock,
+    density: densityBlock,
+    downtimes: downtimesBlock,
+    cashier: cashierBlock,
     telegram: {
       configured: Boolean(tgCfg),
       enabled: cardsState.telegramDigestEnabled,

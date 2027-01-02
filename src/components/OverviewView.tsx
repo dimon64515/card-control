@@ -16,8 +16,8 @@ import {
 } from 'lucide-react';
 import { HeaderPortal } from '../lib/headerPortal';
 import {
-  ActiveView,
   AuditAnalysis,
+  CardStatus,
   CardSummary,
   EnrichedReceipt,
   InspectorTarget,
@@ -40,11 +40,13 @@ import { useTheme } from '../lib/theme';
 interface OverviewViewProps {
   analysis: AuditAnalysis;
   timesheet: TimesheetState | null;
-  onNavigate: (view: ActiveView) => void;
   onInspect: (target: InspectorTarget) => void;
+  onQuickSetCardStatus?: (cardNumber: string, status: CardStatus) => void;
 }
 
 const UNASSIGNED_FILTER_VALUE = '__unassigned__';
+const CASH_DISCOUNT_HINT =
+  'Клиент внёс полную сумму наличными без скидки, а кассир провёл карту 5% — поэтому сдача по кассе совпала со скидкой';
 
 interface ScopedCardRow {
   cardNumber: string;
@@ -88,6 +90,7 @@ export function OverviewView({
   analysis,
   timesheet,
   onInspect,
+  onQuickSetCardStatus,
 }: OverviewViewProps) {
   const { isDark } = useTheme();
   const { kpis, shifts, receipts, cards, fillers, dailySeries, hourlySeries } = analysis;
@@ -123,7 +126,9 @@ export function OverviewView({
   const [showChart, setShowChart] = useState(false);
   const [chartMode, setChartMode] = useState<'daily' | 'hourly'>('daily');
   const [cardQuery, setCardQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'alerts' | 'watch' | 'abuse' | 'whitelist'>('all');
   const [hideWhitelist, setHideWhitelist] = useState(false);
+  const [hideNormal, setHideNormal] = useState(false);
   const [onlyRepeats, setOnlyRepeats] = useState(false);
 
   const shiftTileRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -393,8 +398,17 @@ export function OverviewView({
       });
     }
 
+    const riskRank = (level: RiskLevel): number => {
+      if (level === 'high') return 0;
+      if (level === 'medium') return 1;
+      if (level === 'none') return 2;
+      return 3;
+    };
+
     rows.sort(
       (a, b) =>
+        riskRank(a.riskLevel) - riskRank(b.riskLevel) ||
+        (b.globalCard?.riskScore ?? 0) - (a.globalCard?.riskScore ?? 0) ||
         b.count - a.count ||
         b.totalDiscount - a.totalDiscount ||
         a.cardNumber.localeCompare(b.cardNumber)
@@ -424,7 +438,15 @@ export function OverviewView({
   const visibleCards = useMemo(() => {
     const q = cardQuery.trim().toLowerCase();
     return scopedCards.filter((row) => {
-      if (hideWhitelist && row.globalCard?.status === 'whitelist') return false;
+      const cardStatus = row.globalCard?.status ?? 'normal';
+      if (statusFilter === 'alerts' && row.riskLevel !== 'high' && row.riskLevel !== 'medium') {
+        return false;
+      }
+      if (statusFilter === 'watch' && cardStatus !== 'watch') return false;
+      if (statusFilter === 'abuse' && cardStatus !== 'abuse') return false;
+      if (statusFilter === 'whitelist' && cardStatus !== 'whitelist') return false;
+      if (statusFilter !== 'whitelist' && hideWhitelist && cardStatus === 'whitelist') return false;
+      if (statusFilter === 'all' && hideNormal && row.riskLevel === 'none') return false;
       if (onlyRepeats && row.count < 2) return false;
       if (!q) return true;
       return (
@@ -433,7 +455,20 @@ export function OverviewView({
         (row.globalCard?.comment && row.globalCard.comment.toLowerCase().includes(q))
       );
     });
-  }, [scopedCards, hideWhitelist, onlyRepeats, cardQuery]);
+  }, [scopedCards, statusFilter, hideWhitelist, hideNormal, onlyRepeats, cardQuery]);
+
+  const { alertCards, calmCards } = useMemo(() => {
+    const alerts: ScopedCardRow[] = [];
+    const calm: ScopedCardRow[] = [];
+    for (const row of visibleCards) {
+      if (row.riskLevel === 'high' || row.riskLevel === 'medium') {
+        alerts.push(row);
+      } else {
+        calm.push(row);
+      }
+    }
+    return { alertCards: alerts, calmCards: calm };
+  }, [visibleCards]);
 
   const isDateFiltered =
     (dateFrom && dateFrom !== reportMinIso) || (dateTo && dateTo !== reportMaxIso);
@@ -666,9 +701,9 @@ export function OverviewView({
             </p>
           </div>
 
-          <div className="px-4 py-3.5">
+          <div className="px-4 py-3.5" title={CASH_DISCOUNT_HINT}>
             <p className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
-              {activeShift ? 'Дежурная смена' : 'Наличные со сдачей ~5%'}
+              {activeShift ? 'Дежурная смена' : 'Нал.: сдача = скидке'}
             </p>
             {activeShift ? (
               <>
@@ -677,7 +712,7 @@ export function OverviewView({
                 </p>
                 <p className="mt-1 text-[11px] text-[#5B6470] dark:text-[#A7B0BA] truncate tabular-nums">
                   {activeShift.dateStr} · {shortShiftTag(activeShift)}
-                  {activeShift.machinistName ? ` · маш. ${activeShift.machinistName}` : ''} · Нал. 5%:{' '}
+                  {activeShift.machinistName ? ` · маш. ${activeShift.machinistName}` : ''} · Сдача = скидке:{' '}
                   {scopeStats.cashExactCount}
                 </p>
               </>
@@ -881,7 +916,7 @@ export function OverviewView({
                   />
                   <Bar
                     dataKey="cashExactCount"
-                    name="Наличные 5%"
+                    name="Сдача = скидке (нал.)"
                     fill={chartCashBar}
                     radius={[3, 3, 0, 0]}
                     maxBarSize={16}
@@ -910,12 +945,30 @@ export function OverviewView({
                 : `Карты за период ${dateFrom ? isoToRuDate(dateFrom) : ''} — ${dateTo ? isoToRuDate(dateTo) : ''}`}
             </h2>
             <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA] mt-0.5 tabular-nums">
-              Отсортировано по числу проведений · показано {formatInt(visibleCards.length)} из{' '}
-              {formatInt(scopedCards.length)} карт · кликните по карте для полного разбора
+              Сначала тревоги ({formatInt(alertCards.length)}), ниже — без отклонений · показано{' '}
+              {formatInt(visibleCards.length)} из {formatInt(scopedCards.length)} карт · кликните по
+              карте для полного разбора
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <select
+              aria-label="Фильтр по статусу карты"
+              value={statusFilter}
+              onChange={(e) =>
+                setStatusFilter(
+                  e.target.value as 'all' | 'alerts' | 'watch' | 'abuse' | 'whitelist'
+                )
+              }
+              className="px-2.5 py-1 text-xs bg-[#F4F5F7] dark:bg-[#23282F] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md text-[#121417] dark:text-[#F3F5F7] focus:outline-none focus:border-[#E6C800]"
+            >
+              <option value="all">Все статусы</option>
+              <option value="alerts">Только тревоги</option>
+              <option value="watch">На контроле</option>
+              <option value="abuse">Нарушения</option>
+              <option value="whitelist">Белый список</option>
+            </select>
+
             <label className="inline-flex items-center gap-1.5 text-xs text-[#5B6470] dark:text-[#A7B0BA] cursor-pointer whitespace-nowrap">
               <input
                 type="checkbox"
@@ -929,6 +982,16 @@ export function OverviewView({
             <label className="inline-flex items-center gap-1.5 text-xs text-[#5B6470] dark:text-[#A7B0BA] cursor-pointer whitespace-nowrap">
               <input
                 type="checkbox"
+                checked={hideNormal}
+                onChange={(e) => setHideNormal(e.target.checked)}
+                className="rounded border-[#BFC7D1] dark:border-[#3A414B] accent-[#E6C800]"
+              />
+              <span>Скрыть «Норма»</span>
+            </label>
+
+            <label className="inline-flex items-center gap-1.5 text-xs text-[#5B6470] dark:text-[#A7B0BA] cursor-pointer whitespace-nowrap">
+              <input
+                type="checkbox"
                 checked={hideWhitelist}
                 onChange={(e) => setHideWhitelist(e.target.checked)}
                 className="rounded border-[#BFC7D1] dark:border-[#3A414B] accent-[#E6C800]"
@@ -936,7 +999,7 @@ export function OverviewView({
               <span>Скрыть белый список</span>
             </label>
 
-            <div className="relative w-52">
+            <div className="relative w-48">
               <Search className="w-3.5 h-3.5 text-[#5B6470] dark:text-[#A7B0BA] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
@@ -963,7 +1026,9 @@ export function OverviewView({
                   <th className="py-2.5 px-3 text-right">Проведений</th>
                   <th className="py-2.5 px-3 text-right">Скидка по карте</th>
                   <th className="py-2.5 px-3 text-right">Мин. интервал</th>
-                  <th className="py-2.5 px-3 text-right">Наличные 5%</th>
+                  <th className="py-2.5 px-3 text-right" title={CASH_DISCOUNT_HINT}>
+                    Сдача = скидке
+                  </th>
                   <th className="py-2.5 px-3">
                     {activeShift ? 'Последний чек' : 'Наполнитель'}
                   </th>
@@ -971,108 +1036,164 @@ export function OverviewView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#D4DAE1] dark:divide-[#2B313A] text-xs">
-                {visibleCards.map((row, idx) => {
-                  const status = row.globalCard?.status ?? 'normal';
-                  const hasFastGap = row.rapidRepeatCount > 0;
-                  const topFlagText =
-                    row.globalCard?.comment ||
-                    (row.globalCard?.behavior?.anomalies.length
-                      ? row.globalCard.behavior.anomalies
-                          .slice(0, 2)
-                          .map((a) => a.label)
-                          .join(' · ')
-                      : row.globalCard?.flags
-                          .slice(0, 2)
-                          .map((f) => f.label)
-                          .join(' · ')) ||
-                    '';
+                {(() => {
+                  const renderRow = (row: ScopedCardRow, idx: number, isCalm = false) => {
+                    const status = row.globalCard?.status ?? 'normal';
+                    const hasFastGap = row.rapidRepeatCount > 0;
+                    const behaviorAnoms =
+                      status === 'whitelist' ? [] : row.globalCard?.behavior?.anomalies ?? [];
+                    const topFlagText =
+                      row.globalCard?.comment ||
+                      (behaviorAnoms.length > 0
+                        ? behaviorAnoms
+                            .slice(0, 2)
+                            .map((a) => `#${a.label.toLowerCase()}`)
+                            .join(' ')
+                        : row.globalCard?.flags
+                            .slice(0, 2)
+                            .map((f) => f.label)
+                            .join(' · ')) ||
+                      '';
 
-                  return (
-                    <tr
-                      key={row.cardNumber}
-                      onClick={() => onInspect({ type: 'card', cardNumber: row.cardNumber })}
-                      className="hover:bg-[#F4F5F7] dark:hover:bg-[#23282F] transition-colors cursor-pointer"
-                    >
-                      <td className="py-2.5 pl-5 pr-2 font-mono tabular-nums text-[#7A8491] dark:text-[#7B8591]">
-                        {idx + 1}
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono font-semibold text-[#121417] dark:text-[#F3F5F7] tabular-nums">
-                            {row.cardNumber}
-                          </span>
-                          {status !== 'normal' && <CardStatusText status={status} />}
-                        </div>
-                        {topFlagText && (
-                          <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] truncate max-w-[280px] mt-0.5">
-                            {topFlagText}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                        <span className="font-mono tabular-nums text-sm font-bold text-[#121417] dark:text-[#F3F5F7]">
-                          {formatInt(row.count)}
-                        </span>
-                        {!activeShift && row.shiftsCount > 1 && (
-                          <span className="ml-1.5 text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
-                            ({row.shiftsCount} см.)
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                        <div className="font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7]">
-                          {formatMoney(row.totalDiscount)}
-                        </div>
-                        <div className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
-                          {formatPct(row.discountSharePct, 1)} от среза
-                        </div>
-                      </td>
-                      <td
-                        className={`py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap ${
-                          hasFastGap
-                            ? 'text-[#DC2626] dark:text-[#F87171] font-semibold'
-                            : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                    return (
+                      <tr
+                        key={row.cardNumber}
+                        onClick={() => onInspect({ type: 'card', cardNumber: row.cardNumber })}
+                        className={`group hover:bg-[#F4F5F7] dark:hover:bg-[#23282F] transition-colors cursor-pointer ${
+                          isCalm ? 'bg-[#FAFBFD] dark:bg-[#181C20]/60' : ''
                         }`}
                       >
-                        {formatDurationSec(row.minGapSec)}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap text-[#121417] dark:text-[#F3F5F7]">
-                        {row.cashExactCount > 0 ? (
-                          <span>
-                            {row.cashExactCount}
-                            <span className="text-[#7A8491] dark:text-[#7B8591]">
-                              {' '}
-                              / {row.cashCount}
+                        <td className="py-2.5 pl-5 pr-2 font-mono tabular-nums text-[#7A8491] dark:text-[#7B8591]">
+                          {idx + 1}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`font-mono font-semibold tabular-nums ${
+                                isCalm
+                                  ? 'text-[#3B424C] dark:text-[#CBD2DA]'
+                                  : 'text-[#121417] dark:text-[#F3F5F7]'
+                              }`}
+                            >
+                              {row.cardNumber}
                             </span>
+                            {status !== 'normal' && <CardStatusText status={status} />}
+                          </div>
+                          {topFlagText && (
+                            <div
+                              className={`text-[11px] truncate max-w-[280px] mt-0.5 ${
+                                !row.globalCard?.comment && behaviorAnoms.length > 0
+                                  ? 'text-[#9A7B00] dark:text-[#E6C800] font-medium'
+                                  : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                              }`}
+                            >
+                              {topFlagText}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          <span className="font-mono tabular-nums text-sm font-bold text-[#121417] dark:text-[#F3F5F7]">
+                            {formatInt(row.count)}
                           </span>
-                        ) : (
-                          <span className="text-[#7A8491] dark:text-[#7B8591]">0</span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap">
-                        {activeShift ? (
-                          <span className="font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
-                            {formatShortDateTimeFromUtcMs(row.lastTimestampMs)}
-                          </span>
-                        ) : row.topFillerName ? (
-                          <span className="text-[#121417] dark:text-[#F3F5F7]">
-                            {row.topFillerName}
-                            {row.uniqueFillersCount > 1 ? (
-                              <span className="text-[#7A8491] dark:text-[#7B8591] ml-1">
-                                +{row.uniqueFillersCount - 1}
+                          {!activeShift && row.shiftsCount > 1 && (
+                            <span className="ml-1.5 text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                              ({row.shiftsCount} см.)
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          <div className="font-mono tabular-nums font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                            {formatMoney(row.totalDiscount)}
+                          </div>
+                          <div className="text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                            {formatPct(row.discountSharePct, 1)} от среза
+                          </div>
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap ${
+                            hasFastGap
+                              ? 'text-[#DC2626] dark:text-[#F87171] font-semibold'
+                              : 'text-[#5B6470] dark:text-[#A7B0BA]'
+                          }`}
+                        >
+                          {formatDurationSec(row.minGapSec)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap text-[#121417] dark:text-[#F3F5F7]">
+                          {row.cashExactCount > 0 ? (
+                            <span>
+                              {row.cashExactCount}
+                              <span className="text-[#7A8491] dark:text-[#7B8591]">
+                                {' '}
+                                / {row.cashCount}
                               </span>
-                            ) : null}
-                          </span>
-                        ) : (
-                          <span className="text-[#7A8491] dark:text-[#7B8591]">—</span>
-                        )}
-                      </td>
-                      <td className="py-2.5 pl-3 pr-5 text-right whitespace-nowrap">
-                        <RiskLevelText level={row.riskLevel} />
-                      </td>
-                    </tr>
+                            </span>
+                          ) : (
+                            <span className="text-[#7A8491] dark:text-[#7B8591]">0</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap">
+                          {activeShift ? (
+                            <span className="font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                              {formatShortDateTimeFromUtcMs(row.lastTimestampMs)}
+                            </span>
+                          ) : row.topFillerName ? (
+                            <span className="text-[#121417] dark:text-[#F3F5F7]">
+                              {row.topFillerName}
+                              {row.uniqueFillersCount > 1 ? (
+                                <span className="text-[#7A8491] dark:text-[#7B8591] ml-1">
+                                  +{row.uniqueFillersCount - 1}
+                                </span>
+                              ) : null}
+                            </span>
+                          ) : (
+                            <span className="text-[#7A8491] dark:text-[#7B8591]">—</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 pl-3 pr-5 text-right whitespace-nowrap">
+                          <div className="flex flex-col items-end gap-0.5">
+                            <RiskLevelText level={row.riskLevel} />
+                            {onQuickSetCardStatus && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onQuickSetCardStatus(
+                                    row.cardNumber,
+                                    status === 'whitelist' ? 'normal' : 'whitelist'
+                                  );
+                                }}
+                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-[10px] font-medium text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] underline underline-offset-2"
+                              >
+                                {status === 'whitelist' ? 'Убрать из белого' : 'В белый список'}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  };
+
+                  return (
+                    <>
+                      {alertCards.map((row, idx) => renderRow(row, idx, false))}
+                      {calmCards.length > 0 && (
+                        <tr className="bg-[#ECEFF2] dark:bg-[#23282F]">
+                          <td
+                            colSpan={8}
+                            className="py-2 px-5 text-[11px] font-semibold uppercase tracking-wide text-[#5B6470] dark:text-[#A7B0BA]"
+                          >
+                            {alertCards.length > 0
+                              ? `Без тревог — Норма и белый список (${formatInt(calmCards.length)})`
+                              : `Тревог в этом срезе нет · карты в норме (${formatInt(calmCards.length)})`}
+                          </td>
+                        </tr>
+                      )}
+                      {calmCards.map((row, idx) =>
+                        renderRow(row, alertCards.length + idx, true)
+                      )}
+                    </>
                   );
-                })}
+                })()}
               </tbody>
             </table>
           </div>

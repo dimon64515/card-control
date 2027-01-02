@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Archive,
+  Database,
   Download,
   History,
   Plus,
@@ -8,6 +9,7 @@ import {
   RotateCcw,
   Trash2,
   Upload,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -19,12 +21,17 @@ import {
 } from '../types';
 import { discoverShelfReportsFromServer } from '../shelfRealization';
 import {
+  createFullStationSnapshotOnServer,
   createManualEquipmentBackup,
   deleteEquipmentBackup,
   downloadEquipmentBackup,
+  downloadStationSnapshot,
   fetchEquipmentBackups,
+  fetchStationSnapshots,
   restoreEquipmentBackup,
+  StationSnapshotMeta,
 } from '../storageClient';
+import { DEFAULT_MAINTENANCE_CONFIG } from '../maintenanceEngine';
 import { UserRole } from '../../../lib/authClient';
 import { EquipmentImportMode } from '../excelAdapter';
 
@@ -108,17 +115,27 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
   const [backupNotice, setBackupNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
+  const [stationSnapshots, setStationSnapshots] = useState<StationSnapshotMeta[]>([]);
+  const [isCreatingStationSnapshot, setIsCreatingStationSnapshot] = useState(false);
+  const [stationBackupNotice, setStationBackupNotice] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
 
   const excelInputRef = useRef<HTMLInputElement>(null);
 
   const loadBackups = useCallback(async () => {
     setIsLoadingBackups(true);
     try {
-      const res = await fetchEquipmentBackups();
+      const [res, snapList] = await Promise.all([
+        fetchEquipmentBackups(),
+        fetchStationSnapshots().catch(() => [] as StationSnapshotMeta[]),
+      ]);
       setBackups(res.backups);
       setCurrentSizeBytes(res.currentSizeBytes);
       setExternalBackupConfigured(res.externalBackupConfigured);
       setExternalBackupAvailable(res.externalBackupAvailable);
+      setStationSnapshots(snapList);
     } catch (err) {
       setBackupNotice({
         type: 'err',
@@ -134,6 +151,26 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
       void loadBackups();
     }
   }, [canManage, loadBackups]);
+
+  const handleCreateStationSnapshot = async () => {
+    setIsCreatingStationSnapshot(true);
+    setStationBackupNotice(null);
+    try {
+      const res = await createFullStationSnapshotOnServer();
+      setStationSnapshots(res.snapshots);
+      setStationBackupNotice({
+        type: 'ok',
+        text: `Создан полный снимок всей станции ${res.snapshot.fileName} (${formatBytes(res.snapshot.sizeBytes)}).`,
+      });
+    } catch (err) {
+      setStationBackupNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Не удалось создать полный снимок станции.',
+      });
+    } finally {
+      setIsCreatingStationSnapshot(false);
+    }
+  };
 
   const handleCreateManualBackup = async () => {
     setIsCreatingBackup(true);
@@ -664,6 +701,210 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
           </div>
         )}
       </section>
+
+      {/* Unified Full-Station Backup (Equipment + Schedule + Cashier + Cards) */}
+      <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Database className="w-4 h-4 text-[#2E8B3C] dark:text-[#46B958]" />
+              <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                Полный снимок всей станции (единый архив)
+              </h2>
+            </div>
+            <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+              Сохраняет одним JSON-файлом сразу 4 модуля: Журнал оборудования, График смен, Кассу и Контроль карт. Пароли пользователей не выгружаются.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={isCreatingStationSnapshot}
+              onClick={() => void handleCreateStationSnapshot()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] text-[#121417] hover:bg-[#F2D829] rounded-md disabled:opacity-50 whitespace-nowrap"
+            >
+              <Archive className="w-3.5 h-3.5" />
+              {isCreatingStationSnapshot ? 'Сохранение...' : 'Создать снимок на сервере'}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void downloadStationSnapshot().catch((err) =>
+                  setStationBackupNotice({
+                    type: 'err',
+                    text: err instanceof Error ? err.message : 'Ошибка скачивания снимка.',
+                  })
+                )
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#23282F] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md hover:bg-[#ECEFF2] dark:hover:bg-[#2C323B] whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Скачать полный JSON сейчас
+            </button>
+          </div>
+        </div>
+
+        {stationBackupNotice && (
+          <div
+            className={`text-xs rounded-md px-3 py-2 border ${
+              stationBackupNotice.type === 'err'
+                ? 'bg-[#FEF2F2] dark:bg-[#2A1519] border-[#DC2626]/60 text-[#DC2626] dark:text-[#FCA5A5]'
+                : 'bg-[#EDF7EF] dark:bg-[#16291A] border-[#2E8B3C]/60 text-[#2E8B3C] dark:text-[#46B958]'
+            }`}
+          >
+            {stationBackupNotice.text}
+          </div>
+        )}
+
+        {stationSnapshots.length > 0 && (
+          <div className="border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg overflow-x-auto max-h-48 overflow-y-auto">
+            <table className="w-full text-xs border-collapse">
+              <thead className="sticky top-0 bg-[#ECEFF2] dark:bg-[#23282F] border-b border-[#D4DAE1] dark:border-[#3A414B] text-[#5B6470] dark:text-[#A7B0BA]">
+                <tr>
+                  <th className="px-3 py-2 text-left font-semibold">Дата снимка</th>
+                  <th className="px-3 py-2 text-left font-semibold">Файл</th>
+                  <th className="px-3 py-2 text-right font-semibold">Размер</th>
+                  <th className="px-3 py-2 text-right font-semibold">Скачать</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#D4DAE1] dark:divide-[#2B313A]">
+                {stationSnapshots.map((snap) => (
+                  <tr key={snap.fileName} className="hover:bg-[#F4F5F7] dark:hover:bg-[#23282F]">
+                    <td className="px-3 py-2 font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap">
+                      {formatBackupDate(snap.createdAt)}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-[11px] text-[#5B6470] dark:text-[#A7B0BA] truncate max-w-[260px]">
+                      {snap.fileName}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA] whitespace-nowrap">
+                      {formatBytes(snap.sizeBytes)}
+                    </td>
+                    <td className="px-3 py-2 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void downloadStationSnapshot(snap.fileName).catch((err) =>
+                            setStationBackupNotice({
+                              type: 'err',
+                              text: err instanceof Error ? err.message : 'Не удалось скачать снимок.',
+                            })
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#121417] dark:text-[#F3F5F7] bg-white dark:bg-[#1B1F24] border border-[#BFC7D1] dark:border-[#3A414B] rounded hover:bg-[#ECEFF2] dark:hover:bg-[#2B313A]"
+                      >
+                        <Download className="w-3 h-3" />
+                        JSON
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Compressor Scheduled Maintenance (ТО) Settings */}
+      {(() => {
+        const mc = { ...DEFAULT_MAINTENANCE_CONFIG, ...(settings.maintenanceConfig || {}) };
+        const updateMc = (patch: Partial<typeof mc>) =>
+          onUpdateSettings({
+            ...settings,
+            maintenanceConfig: { ...mc, ...patch },
+          });
+        return (
+          <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Wrench className="w-4 h-4 text-[#B45309] dark:text-[#E6C800]" />
+                  <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                    Регламентное ТО компрессоров (КУ-1, КУ-2, КУ-3)
+                  </h2>
+                </div>
+                <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+                  Автоматический расчёт остатка моточасов до следующего ТО на основе счётчиков журнала и записей «ТО» в журнале простоев
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mc.enabled}
+                  onChange={(e) => updateMc({ enabled: e.target.checked })}
+                  className="rounded border-[#BFC7D1] accent-[#E6C800]"
+                />
+                <span>Трекер ТО включён</span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">Интервал ТО (м/ч)</span>
+                <input
+                  type="number"
+                  min={50}
+                  max={5000}
+                  step={50}
+                  value={mc.intervalHours}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v) && v >= 50) updateMc({ intervalHours: v });
+                  }}
+                  className="w-full px-3 py-1.5 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-xs"
+                />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">Предупреждать за (м/ч)</span>
+                <input
+                  type="number"
+                  min={5}
+                  max={500}
+                  step={5}
+                  value={mc.warnBeforeHours}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v) && v >= 5) updateMc({ warnBeforeHours: v });
+                  }}
+                  className="w-full px-3 py-1.5 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-xs"
+                />
+              </label>
+              {(
+                [
+                  { unit: 'ku1' as const, label: 'КУ-1 база ТО (м/ч, опц.)' },
+                  { unit: 'ku2' as const, label: 'КУ-2 база ТО (м/ч, опц.)' },
+                  { unit: 'ku3' as const, label: 'КУ-3 база ТО (м/ч, опц.)' },
+                ] as const
+              ).map((item) => (
+                <label key={item.unit} className="space-y-1 text-xs">
+                  <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">{item.label}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    placeholder="Авто из простоев"
+                    value={mc.lastToOverrideHours?.[item.unit] ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      const nextOverrides = { ...(mc.lastToOverrideHours || {}) };
+                      if (!raw) {
+                        nextOverrides[item.unit] = null;
+                        updateMc({ lastToOverrideHours: nextOverrides });
+                      } else {
+                        const v = Number(raw);
+                        if (Number.isFinite(v) && v >= 0) {
+                          nextOverrides[item.unit] = v;
+                          updateMc({ lastToOverrideHours: nextOverrides });
+                        }
+                      }
+                    }}
+                    className="w-full px-3 py-1.5 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] placeholder:text-[#7A8491] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-xs"
+                  />
+                </label>
+              ))}
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Shelf Realization Integration Config */}
       <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-5 space-y-4">

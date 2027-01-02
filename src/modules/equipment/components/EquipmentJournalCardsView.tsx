@@ -84,7 +84,7 @@ type ShiftFilter = 'all' | 'day' | 'night';
 type RowVisibilityMode = 'all' | 'daily_only' | 'shifts_only';
 type DailyMetricMode = 'month_cum' | 'day_only';
 
-export interface EquipmentJournalCardsTestViewProps {
+export interface EquipmentJournalCardsViewProps {
   doc: EquipmentJournalDocument;
   computedRows: ComputedEquipmentRow[];
   selectedMonth: string;
@@ -344,7 +344,7 @@ const DEFAULT_VISIBLE_BLOCKS: Record<BlockKey, boolean> = {
   uzg: true,
 };
 
-export const EquipmentJournalCardsTestView: React.FC<EquipmentJournalCardsTestViewProps> = ({
+export const EquipmentJournalCardsView: React.FC<EquipmentJournalCardsViewProps> = ({
   doc,
   computedRows,
   selectedMonth,

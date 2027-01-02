@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  CalendarClock,
   Check,
   CheckCircle2,
   ClipboardCheck,
@@ -32,7 +33,7 @@ import {
   summarizeShelfBundleDiagnostics,
 } from '../shelfRealization';
 import { getOperatorEditRangeClient } from '../storageClient';
-import { UserRole } from '../../../lib/authClient';
+import { authFetch, UserRole } from '../../../lib/authClient';
 import { PersonnelCombobox } from './PersonnelCombobox';
 
 interface ShiftHandoffPanelProps {
@@ -101,6 +102,11 @@ export const ShiftHandoffPanel: React.FC<ShiftHandoffPanelProps> = ({
   const [isSyncingShelf, setIsSyncingShelf] = useState(false);
   const [shelfMsg, setShelfMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [plannedCrew, setPlannedCrew] = useState<{
+    hasSchedule: boolean;
+    plannedMachinist: string;
+    plannedFiller: string;
+  } | null>(null);
 
   const operatorRange = useMemo(
     () => getOperatorEditRangeClient(operatorWindow),
@@ -233,6 +239,46 @@ export const ShiftHandoffPanel: React.FC<ShiftHandoffPanelProps> = ({
       setRealizationSyncedAt(undefined);
     }
   }, [existingEntry, isoDate, shiftKind]);
+
+  // Fetch planned crew from Shift Schedule for the selected date & shift
+  useEffect(() => {
+    let cancelled = false;
+    setPlannedCrew(null);
+    (async () => {
+      try {
+        const res = await authFetch(
+          `/api/schedule/shift-crew?date=${encodeURIComponent(isoDate)}&shift=${encodeURIComponent(shiftKind)}`,
+          { cache: 'no-store' }
+        );
+        if (!res.ok || cancelled) return;
+        const json = (await res.json()) as {
+          hasSchedule?: boolean;
+          plannedMachinist?: string;
+          plannedFiller?: string;
+        };
+        if (cancelled) return;
+        const crew = {
+          hasSchedule: Boolean(json.hasSchedule),
+          plannedMachinist: (json.plannedMachinist || '').trim(),
+          plannedFiller: (json.plannedFiller || '').trim(),
+        };
+        setPlannedCrew(crew);
+        if (crew.hasSchedule) {
+          if (!existingEntry?.machinist && crew.plannedMachinist) {
+            setMachinist((curr) => (curr.trim() ? curr : crew.plannedMachinist));
+          }
+          if (!existingEntry?.filler && crew.plannedFiller) {
+            setFiller((curr) => (curr.trim() ? curr : crew.plannedFiller));
+          }
+        }
+      } catch {
+        // Non-blocking: schedule may not be configured for this month
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [existingEntry?.filler, existingEntry?.machinist, isoDate, shiftKind]);
 
   // Live parsed values & calculations
   const live = useMemo(() => {
@@ -518,6 +564,54 @@ export const ShiftHandoffPanel: React.FC<ShiftHandoffPanelProps> = ({
           {/* Left column: Staff & Counters */}
           <div className="lg:col-span-7 space-y-4">
             {/* Staff */}
+            {plannedCrew?.hasSchedule && (plannedCrew.plannedMachinist || plannedCrew.plannedFiller) && (() => {
+              const machDiff =
+                Boolean(plannedCrew.plannedMachinist) &&
+                Boolean(machinist.trim()) &&
+                machinist.trim().toLowerCase() !== plannedCrew.plannedMachinist.toLowerCase();
+              const fillDiff =
+                Boolean(plannedCrew.plannedFiller) &&
+                Boolean(filler.trim()) &&
+                filler.trim().toLowerCase() !== plannedCrew.plannedFiller.toLowerCase();
+              const isSubstitution = machDiff || fillDiff;
+              return (
+                <div
+                  className={`rounded-md px-3 py-2 border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                    isSubstitution
+                      ? 'bg-[#FFFBEB] dark:bg-[#2B2412] border-[#D97706]/45 text-[#92400E] dark:text-[#FCD34D]'
+                      : 'bg-[#F4F5F7] dark:bg-[#23282F] border-[#D4DAE1] dark:border-[#3A414B] text-[#5B6470] dark:text-[#A7B0BA]'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      По графику:{' '}
+                      <strong className="text-[#121417] dark:text-[#F3F5F7]">
+                        {plannedCrew.plannedMachinist || '—'}
+                      </strong>
+                      {' / '}
+                      <strong className="text-[#121417] dark:text-[#F3F5F7]">
+                        {plannedCrew.plannedFiller || '—'}
+                      </strong>
+                      {isSubstitution && ' · Замена по графику'}
+                    </span>
+                  </div>
+                  {(isSubstitution || !machinist.trim() || !filler.trim()) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (plannedCrew.plannedMachinist) setMachinist(plannedCrew.plannedMachinist);
+                        if (plannedCrew.plannedFiller) setFiller(plannedCrew.plannedFiller);
+                      }}
+                      className="text-[11px] font-semibold text-[#121417] dark:text-[#E6C800] hover:underline whitespace-nowrap shrink-0"
+                    >
+                      Подставить по графику
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1 text-xs">
                 <span className="block font-medium text-[#5B6470] dark:text-[#A7B0BA]">

@@ -21,6 +21,14 @@ import {
   getClientIp,
 } from './authRouter.ts';
 import { applyPendingJournalMigrations } from './journalMigrations.ts';
+import { writeJsonAtomicSync } from './fileLock.ts';
+import { getRequestClientId, stationLiveHub } from './liveEvents.ts';
+import {
+  buildFullStationSnapshot,
+  createFullStationSnapshotFile,
+  listStationSnapshots,
+  resolveStationSnapshotPath,
+} from './stationBackup.ts';
 import {
   computeDensityMetrics,
   computeShiftDensityRows,
@@ -405,6 +413,7 @@ function coreSettingsComparable(settings: unknown): string {
     imbalanceGreenMaxM3: s.imbalanceGreenMaxM3,
     shelfConfig: normalizeLegacyShelfConfigServer(s.shelfConfig),
     backupConfig: s.backupConfig,
+    maintenanceConfig: s.maintenanceConfig,
   });
 }
 
@@ -1103,7 +1112,10 @@ export function createEquipmentRouter(
     };
   };
 
-  const writeDiskJournalAtomically = (payload: Record<string, unknown>): void => {
+  const writeDiskJournalAtomically = (
+    payload: Record<string, unknown>,
+    liveMeta?: { action?: string; summary?: string; actor?: string; clientId?: string | null }
+  ): void => {
     fs.mkdirSync(dataDir, { recursive: true });
     const backupCfg = extractBackupConfig(payload);
     if (
@@ -1113,13 +1125,14 @@ export function createEquipmentRouter(
     ) {
       createBackupFromDiskFile(journalFilePath, backupsDir, 'auto', backupCfg.maxBackups);
     }
-    const serialized = JSON.stringify(payload);
-    if (Buffer.byteLength(serialized, 'utf-8') > MAX_JOURNAL_JSON_BYTES) {
-      throw new Error('Размер данных журнала превышает 20 МБ.');
-    }
-    const tmpPath = `${journalFilePath}.tmp`;
-    fs.writeFileSync(tmpPath, serialized, 'utf-8');
-    fs.renameSync(tmpPath, journalFilePath);
+    writeJsonAtomicSync(journalFilePath, payload, { maxBytes: MAX_JOURNAL_JSON_BYTES });
+    stationLiveHub.broadcast({
+      module: 'equipment',
+      action: liveMeta?.action || 'journal_updated',
+      summary: liveMeta?.summary || 'Журнал оборудования обновлён',
+      actorName: liveMeta?.actor || 'Система',
+      clientId: liveMeta?.clientId || undefined,
+    });
   };
 
   // Load saved local equipment journal JSON
@@ -1177,11 +1190,10 @@ export function createEquipmentRouter(
         mutated = true;
       }
       if (mutated) {
-        const serialized = JSON.stringify(parsed);
-        if (Buffer.byteLength(serialized, 'utf-8') <= MAX_JOURNAL_JSON_BYTES) {
-          const tmpPath = `${journalFilePath}.tmp`;
-          fs.writeFileSync(tmpPath, serialized, 'utf-8');
-          fs.renameSync(tmpPath, journalFilePath);
+        try {
+          writeJsonAtomicSync(journalFilePath, parsed, { maxBytes: MAX_JOURNAL_JSON_BYTES });
+        } catch {
+          // ignore size overflow during background auto-migration
         }
       }
       const safeData = prepareJournalDocForActor(parsed, actor.role);
@@ -1394,14 +1406,12 @@ export function createEquipmentRouter(
         backupCreated = created?.fileName ?? null;
       }
 
-      const serialized = JSON.stringify(payload);
-      if (Buffer.byteLength(serialized, 'utf-8') > MAX_JOURNAL_JSON_BYTES) {
+      try {
+        writeJsonAtomicSync(journalFilePath, payload, { maxBytes: MAX_JOURNAL_JSON_BYTES });
+      } catch {
         res.status(413).json({ error: 'Размер данных журнала превышает 20 МБ.' });
         return;
       }
-      const tmpPath = `${journalFilePath}.tmp`;
-      fs.writeFileSync(tmpPath, serialized, 'utf-8');
-      fs.renameSync(tmpPath, journalFilePath);
 
       const diff = summarizeJournalDiff(existingDoc, payload, false);
       if (diff) {
@@ -1417,6 +1427,14 @@ export function createEquipmentRouter(
           ip: getClientIp(req),
         });
       }
+
+      stationLiveHub.broadcast({
+        module: 'equipment',
+        action: 'shift_updated',
+        summary: diff?.summary || `Обновлена смена ${isoToRu(cleanEntry.isoDate)}`,
+        actorName: actor.displayName,
+        clientId: getRequestClientId(req),
+      });
 
       res.setHeader('Cache-Control', 'no-store');
       res.status(200).json({
@@ -1559,14 +1577,12 @@ export function createEquipmentRouter(
         downtimesSeeded: true,
         updatedAt: new Date().toISOString(),
       };
-      const serialized = JSON.stringify(payload);
-      if (Buffer.byteLength(serialized, 'utf-8') > MAX_JOURNAL_JSON_BYTES) {
+      try {
+        writeJsonAtomicSync(journalFilePath, payload, { maxBytes: MAX_JOURNAL_JSON_BYTES });
+      } catch {
         res.status(413).json({ error: 'Размер данных журнала превышает 20 МБ.' });
         return;
       }
-      const tmpPath = `${journalFilePath}.tmp`;
-      fs.writeFileSync(tmpPath, serialized, 'utf-8');
-      fs.renameSync(tmpPath, journalFilePath);
 
       const diff = summarizeJournalDiff(existingDoc, req.body, forceReason === 'pre-import');
       if (diff) {
@@ -1582,6 +1598,14 @@ export function createEquipmentRouter(
           ip: getClientIp(req),
         });
       }
+
+      stationLiveHub.broadcast({
+        module: 'equipment',
+        action: 'journal_saved',
+        summary: diff?.summary || 'Журнал оборудования обновлён',
+        actorName: actor.displayName,
+        clientId: getRequestClientId(req),
+      });
 
       res.setHeader('Cache-Control', 'no-store');
       res.status(200).json({
@@ -1939,6 +1963,97 @@ export function createEquipmentRouter(
       } catch {
         res.status(500).json({ error: 'Не удалось удалить файл резервной копии.' });
       }
+    }
+  );
+
+  // Unified full-station snapshots (equipment + shift-schedule + cashier + cards; never exports users.json)
+  router.get(
+    '/station-backups',
+    requireRole('admin', 'manager'),
+    (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const snapshots = listStationSnapshots(rootDir);
+        res.status(200).json({
+          snapshots,
+          externalBackupConfigured: Boolean(getExternalBackupDir()),
+        });
+      } catch {
+        res.status(500).json({ error: 'Не удалось получить список полных снимков станции.' });
+      }
+    }
+  );
+
+  router.post(
+    '/station-backups',
+    requireRole('admin', 'manager'),
+    (req: Request, res: Response) => {
+      if (!isSameOriginOrFetchHeader(req)) {
+        res.status(403).json({ error: 'Запрос отклонён проверкой источника.' });
+        return;
+      }
+      const actor = (req as AuthenticatedRequest).authUser!;
+      try {
+        const created = createFullStationSnapshotFile(rootDir);
+        activityLog.append({
+          userId: actor.id,
+          username: actor.username,
+          displayName: actor.displayName,
+          role: actor.role,
+          module: 'system',
+          action: 'station_snapshot_create',
+          summary: `Создан полный снимок всей станции (${created.meta.fileName})`,
+          details: `Модули: ${created.meta.modulesIncluded.join(', ')}, размер: ${Math.round(created.meta.sizeBytes / 1024)} КБ`,
+          ip: getClientIp(req),
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(200).json({
+          ok: true,
+          snapshot: created.meta,
+          mirroredExternal: created.mirroredExternal,
+          snapshots: listStationSnapshots(rootDir),
+        });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Не удалось создать полный снимок станции.',
+        });
+      }
+    }
+  );
+
+  router.get(
+    '/station-backups/download-live',
+    requireRole('admin', 'manager'),
+    (_req: Request, res: Response) => {
+      try {
+        const snapshot = buildFullStationSnapshot(rootDir);
+        const now = new Date();
+        const pad = (n: number) => String(n).padStart(2, '0');
+        const fileName = `station-snapshot_${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}.json`;
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+        res.status(200).send(JSON.stringify(snapshot, null, 2));
+      } catch {
+        res.status(500).json({ error: 'Не удалось сформировать файл полного снимка станции.' });
+      }
+    }
+  );
+
+  router.get(
+    '/station-backups/:fileName/download',
+    requireRole('admin', 'manager'),
+    (req: Request, res: Response) => {
+      const rawName = String(req.params.fileName || '');
+      const filePath = resolveStationSnapshotPath(rootDir, rawName);
+      if (!filePath || !fs.existsSync(filePath)) {
+        res.status(404).json({ error: 'Файл полного снимка станции не найден.' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${path.basename(filePath)}"`);
+      res.sendFile(filePath);
     }
   );
 

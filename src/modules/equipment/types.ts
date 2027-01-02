@@ -95,6 +95,13 @@ export interface EquipmentBackupItem {
   reason: 'auto' | 'manual' | 'pre-restore' | 'pre-import';
 }
 
+export interface EquipmentMaintenanceConfig {
+  enabled: boolean;
+  intervalHours: number;
+  warnBeforeHours: number;
+  lastToOverrideHours?: Partial<Record<'ku1' | 'ku2' | 'ku3', number | null>>;
+}
+
 export interface EquipmentSettings {
   elecMultiplier: number; // Служебный!$D$2 = 200
   dailyColNMode: DailyCumulativeMode; // 'excel_exact' mirrors =IF(K>0, K+prevN, 0)
@@ -105,6 +112,7 @@ export interface EquipmentSettings {
   dismissedFillers?: string[];
   shelfConfig: ShelfRealizationConfig;
   backupConfig: EquipmentBackupConfig;
+  maintenanceConfig?: EquipmentMaintenanceConfig;
 }
 
 export type DensityTrafficLight = 'green' | 'yellow' | 'red' | 'neutral';

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { ReactNode, useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, Search } from 'lucide-react';
 import { AuditAnalysis, InspectorTarget } from '../types/audit';
 import {
@@ -13,13 +13,14 @@ import { HeaderPortal } from '../lib/headerPortal';
 interface ReceiptsViewProps {
   analysis: AuditAnalysis;
   onInspect: (target: InspectorTarget) => void;
+  leadingControls?: ReactNode;
 }
 
 const PAGE_SIZE = 50;
 
-export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
+export function ReceiptsView({ analysis, onInspect, leadingControls }: ReceiptsViewProps) {
   const [search, setSearch] = useState('');
-  const [riskFilter, setRiskFilter] = useState<'all' | 'flagged' | 'behavior' | 'rapid' | 'cash5'>('all');
+  const [riskFilter, setRiskFilter] = useState<'all' | 'flagged' | 'rapid' | 'cash5'>('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'cash' | 'card'>('all');
   const [shiftFilter, setShiftFilter] = useState<'all' | 'day' | 'night'>('all');
   const [fillerFilter, setFillerFilter] = useState<string>('all');
@@ -37,7 +38,6 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
     const q = search.trim().toLowerCase();
     return analysis.receipts.filter((r) => {
       if (riskFilter === 'flagged' && r.riskLevel !== 'high' && r.riskLevel !== 'medium') return false;
-      if (riskFilter === 'behavior' && (!r.isBehaviorAnomaly || r.cardStatus === 'whitelist')) return false;
       if (riskFilter === 'rapid' && (!r.isRapidRepeat || r.cardStatus === 'whitelist')) return false;
       if (riskFilter === 'cash5' && !r.isCashExactDiscount) return false;
 
@@ -77,19 +77,24 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
       {/* Filters mounted in top header */}
       <HeaderPortal>
         <div className="flex flex-wrap items-center gap-2">
+          {leadingControls}
           <div className="inline-flex items-center gap-0.5 p-1 bg-[#ECEFF2] dark:bg-[#121417] rounded-lg">
             {(
               [
-                ['all', 'Все чеки'],
-                ['flagged', 'С рисками'],
-                ['behavior', 'Нетипичные'],
-                ['rapid', 'Быстрые повторы'],
-                ['cash5', 'Наличные 5%'],
+                ['all', 'Все чеки', undefined],
+                ['flagged', 'С рисками', undefined],
+                ['rapid', 'Быстрые повторы', undefined],
+                [
+                  'cash5',
+                  'Сдача = скидке',
+                  'Наличные чеки, где сдача по кассе совпала со скидкой 5% (клиент дал полную сумму без скидки)',
+                ],
               ] as const
-            ).map(([val, label]) => (
+            ).map(([val, label, hint]) => (
               <button
                 key={val}
                 type="button"
+                title={hint}
                 onClick={() => updateFilter(() => setRiskFilter(val))}
                 className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
                   riskFilter === val

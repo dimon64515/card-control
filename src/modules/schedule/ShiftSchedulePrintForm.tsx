@@ -120,14 +120,22 @@ export function ShiftSchedulePrintForm({
           </tr>
           <tr>
             {days.map((d, idx) => {
-              const isWknd = metrics.weekendDays[idx];
+              const isRedHoliday = monthData.highlightedDays?.red?.includes(d) ?? false;
+              const isGrayWeekend = Array.isArray(monthData.highlightedDays?.gray)
+                ? monthData.highlightedDays.gray.includes(d)
+                : metrics.weekendDays[idx];
+              const headerStyle = isRedHoliday
+                ? { backgroundColor: '#FFC7CE', color: '#9C0006' }
+                : isGrayWeekend
+                  ? { backgroundColor: '#D9D9D9' }
+                  : undefined;
               return (
                 <th
                   key={d}
                   className={`sp-th sp-thick-bottom text-[7.5pt] font-bold ${
                     idx === 0 ? 'sp-thick-left' : ''
                   } ${idx === days.length - 1 ? 'sp-thick-right' : ''}`}
-                  style={isWknd ? { backgroundColor: '#D9D9D9' } : undefined}
+                  style={headerStyle}
                 >
                   {d}
                 </th>

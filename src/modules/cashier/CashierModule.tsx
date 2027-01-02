@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as XLSX from 'xlsx';
 import {
   Archive,
+  CalendarClock,
   Check,
   ChevronDown,
   ChevronRight,
+  CloudDownload,
   Download,
   Pencil,
   Plus,
@@ -30,10 +32,12 @@ import {
 } from './cashierEngine';
 import { CashierReceiptSheet } from './CashierReceiptSheet';
 import {
+  CashierReconcileResult,
   createCashierReceipt,
   deleteCashierReceipt,
   loadCashierArchive,
   markCashierReceiptPrinted,
+  reconcileCashierWithStation,
   updateCashierReceipt,
 } from './storageClient';
 import {
@@ -48,6 +52,8 @@ interface CashierModuleProps {
   activeSubView: CashierSubView;
   onSelectSubView: (sub: CashierSubView) => void;
   userRole: UserRole;
+  liveRefreshTick?: number;
+  onReceiptsSync?: (receipts: CashierReceiptRecord[]) => void;
   onMetaChange?: (meta: {
     archiveCount: number;
     todayTotal: number;
@@ -71,6 +77,8 @@ export const CashierModule: React.FC<CashierModuleProps> = ({
   activeSubView,
   onSelectSubView,
   userRole,
+  liveRefreshTick,
+  onReceiptsSync,
   onMetaChange,
 }) => {
   const [receipts, setReceipts] = useState<CashierReceiptRecord[]>([]);
@@ -94,6 +102,11 @@ export const CashierModule: React.FC<CashierModuleProps> = ({
   const [filterDateTo, setFilterDateTo] = useState<string>('');
   const [selectedArchiveId, setSelectedArchiveId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [summaryMonth, setSummaryMonth] = useState<string>(() => getTodayIsoLocal().slice(0, 7));
+
+  // Cross-module reconciliation (Equipment Journal + Shift Schedule + Shelf cash)
+  const [reconcileData, setReconcileData] = useState<CashierReconcileResult | null>(null);
+  const [reconcileLoadingShelf, setReconcileLoadingShelf] = useState(false);
 
   // Target receipt currently rendered in the print-only sheet
   const [printTarget, setPrintTarget] = useState<CashierReceiptDraft | null>(null);
@@ -130,7 +143,94 @@ export const CashierModule: React.FC<CashierModuleProps> = ({
     void refreshArchive();
   }, [refreshArchive]);
 
+  // Silent reload on LAN SSE updates from other workstations
+  const prevLiveTickRef = useRef<number>(liveRefreshTick ?? 0);
   useEffect(() => {
+    const tick = liveRefreshTick ?? 0;
+    if (tick === prevLiveTickRef.current) return;
+    prevLiveTickRef.current = tick;
+    void refreshArchive();
+  }, [liveRefreshTick, refreshArchive]);
+
+  // Lightweight local reconciliation against Equipment Journal + Shift Schedule on handoverDate change
+  useEffect(() => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(draft.handoverDate)) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await reconcileCashierWithStation({
+          handoverDate: draft.handoverDate,
+          shiftKind: 'all',
+          fetchShelf: false,
+        });
+        if (!cancelled) setReconcileData(res);
+      } catch {
+        // Non-blocking
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [draft.handoverDate]);
+
+  const handleFetchShelfCash = useCallback(async () => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(draft.handoverDate)) return;
+    setReconcileLoadingShelf(true);
+    try {
+      const res = await reconcileCashierWithStation({
+        handoverDate: draft.handoverDate,
+        shiftKind: 'all',
+        fetchShelf: true,
+      });
+      setReconcileData(res);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Ошибка запроса наличных из Shelf.');
+    } finally {
+      setReconcileLoadingShelf(false);
+    }
+  }, [draft.handoverDate]);
+
+  const availableMonths = useMemo(() => {
+    const set = new Set<string>([getTodayIsoLocal().slice(0, 7)]);
+    for (const r of receipts) {
+      if (r.handoverDate && r.handoverDate.length >= 7) {
+        set.add(r.handoverDate.slice(0, 7));
+      }
+    }
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [receipts]);
+
+  const monthlySummary = useMemo(() => {
+    const items = receipts.filter((r) => r.handoverDate.startsWith(summaryMonth));
+    let total = 0;
+    let banknotes = 0;
+    let coins = 0;
+    let zDiffTotal = 0;
+    let zCheckedCount = 0;
+    for (const r of items) {
+      total += r.totalAmount;
+      banknotes += r.banknotesTotal;
+      coins += r.coinsTotal;
+      if (r.zReports && r.zReports.length > 0) {
+        const z = computeZReportsSummary(r.zReports, r.totalAmount);
+        if (z.activeRows.length > 0) {
+          zDiffTotal += z.discrepancy;
+          zCheckedCount += 1;
+        }
+      }
+    }
+    return {
+      count: items.length,
+      total,
+      banknotes,
+      coins,
+      zDiffTotal: Math.round(zDiffTotal * 100) / 100,
+      zCheckedCount,
+    };
+  }, [receipts, summaryMonth]);
+
+  useEffect(() => {
+    onReceiptsSync?.(receipts);
     const todayIso = getTodayIsoLocal();
     const todayTotal = receipts
       .filter((r) => r.handoverDate === todayIso)
@@ -140,7 +240,7 @@ export const CashierModule: React.FC<CashierModuleProps> = ({
       todayTotal,
       storageMode,
     });
-  }, [receipts, storageMode, onMetaChange]);
+  }, [receipts, storageMode, onMetaChange, onReceiptsSync]);
 
   // Clear print target after printing completes
   useEffect(() => {
@@ -728,6 +828,84 @@ export const CashierModule: React.FC<CashierModuleProps> = ({
                         </button>
                       );
                     })}
+                    {reconcileData?.plannedFiller && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            cashierName: reconcileData.plannedFiller || prev.cashierName,
+                          }))
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md bg-[#FDF8D6] dark:bg-[#2E2B14] text-[#92400E] dark:text-[#E6C800] border border-[#E6C800]/50 hover:bg-[#E6C800] hover:text-[#121417] transition-colors whitespace-nowrap"
+                        title="Подставить наполнителя из Графика смен"
+                      >
+                        <CalendarClock className="w-3 h-3" />
+                        По графику: {reconcileData.plannedFiller}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Cross-Module Reconciliation Strip (Equipment Journal + Shelf Cash) */}
+                {reconcileData && (
+                  <div className="pt-1.5 border-t border-[#ECEFF2] dark:border-[#262C36] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[#5B6470] dark:text-[#A7B0BA] font-mono tabular-nums">
+                      <span>
+                        Журнал ({isoDateToRu(reconcileData.handoverDate)}):{' '}
+                        <strong className="text-[#121417] dark:text-[#F3F5F7]">
+                          {reconcileData.journalCashM3 !== null
+                            ? `${formatRuDecimal2(reconcileData.journalCashM3)} м³ нал.`
+                            : 'нет данных'}
+                        </strong>
+                      </span>
+                      {reconcileData.shelfCashRub !== null && (
+                        <>
+                          <span>
+                            Shelf нал.:{' '}
+                            <strong className="text-[#121417] dark:text-[#F3F5F7]">
+                              {formatRuDecimal2(reconcileData.shelfCashRub)} ₽
+                            </strong>
+                            {reconcileData.shelfCashM3 !== null
+                              ? ` (${formatRuDecimal2(reconcileData.shelfCashM3)} м³)`
+                              : ''}
+                          </span>
+                          {totals.totalAmount > 0 && (() => {
+                            const delta = Math.round((totals.totalAmount - reconcileData.shelfCashRub) * 100) / 100;
+                            const isOk = Math.abs(delta) <= 50;
+                            return (
+                              <span
+                                className={`font-semibold ${
+                                  isOk
+                                    ? 'text-[#2E8B3C] dark:text-[#46B958]'
+                                    : 'text-[#DC2626] dark:text-[#F87171]'
+                                }`}
+                              >
+                                {delta > 0 ? '+' : ''}
+                                {formatRuDecimal2(delta)} ₽ к Shelf
+                              </span>
+                            );
+                          })()}
+                        </>
+                      )}
+                      {reconcileData.shelfError && (
+                        <span className="text-[#DC2626] dark:text-[#FCA5A5] font-sans">
+                          {reconcileData.shelfError}
+                        </span>
+                      )}
+                    </div>
+
+                    {reconcileData.shelfConfigured && (
+                      <button
+                        type="button"
+                        disabled={reconcileLoadingShelf}
+                        onClick={() => void handleFetchShelfCash()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#121417] dark:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#23282F] hover:bg-[#E6C800] hover:text-[#121417] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg disabled:opacity-50 transition-colors whitespace-nowrap"
+                      >
+                        <CloudDownload className="w-3 h-3" />
+                        {reconcileLoadingShelf ? 'Запрос Shelf...' : 'Сверить нал. с Shelf'}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -1061,6 +1239,55 @@ export const CashierModule: React.FC<CashierModuleProps> = ({
            ==================================================================== */}
         {activeSubView === 'archive' && (
           <div className="space-y-4">
+            {/* Monthly Encashment Registry Summary */}
+            <div className="glass-card rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                  Реестр инкассаций за месяц:
+                </span>
+                <select
+                  aria-label="Месяц реестра инкассаций"
+                  value={summaryMonth}
+                  onChange={(e) => setSummaryMonth(e.target.value)}
+                  className="px-2.5 py-1 text-xs font-mono tabular-nums bg-white dark:bg-[#121417] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg text-[#121417] dark:text-[#F3F5F7]"
+                >
+                  {availableMonths.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs font-mono tabular-nums">
+                <span className="text-[#5B6470] dark:text-[#A7B0BA]">
+                  Сейфпакетов:{' '}
+                  <strong className="text-[#121417] dark:text-[#F3F5F7]">{monthlySummary.count}</strong>
+                </span>
+                <span className="text-[#5B6470] dark:text-[#A7B0BA]">
+                  Итого:{' '}
+                  <strong className="text-[#2E8B3C] dark:text-[#46B958]">
+                    {formatRuMoneyInt(monthlySummary.total)} ₽
+                  </strong>
+                </span>
+                <span className="text-[#5B6470] dark:text-[#A7B0BA]">
+                  Купюры: {formatRuMoneyInt(monthlySummary.banknotes)} ₽ · Монеты:{' '}
+                  {formatRuMoneyInt(monthlySummary.coins)} ₽
+                </span>
+                {monthlySummary.zCheckedCount > 0 && (
+                  <span
+                    className={
+                      Math.abs(monthlySummary.zDiffTotal) < 0.01
+                        ? 'text-[#2E8B3C] dark:text-[#46B958] font-medium'
+                        : 'text-[#DC2626] dark:text-[#F87171] font-semibold'
+                    }
+                  >
+                    Σ расх. Z: {monthlySummary.zDiffTotal > 0 ? '+' : ''}
+                    {formatRuDecimal2(monthlySummary.zDiffTotal)} ₽
+                  </span>
+                )}
+              </div>
+            </div>
+
             {/* Search & Filters Bar */}
             <div className="glass-card-dense rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">

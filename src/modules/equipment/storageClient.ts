@@ -210,6 +210,27 @@ export function mergeWithEquipmentDefaults(
         ...DEFAULT_EQUIPMENT_SETTINGS.backupConfig,
         ...(raw.settings?.backupConfig || {}),
       },
+      maintenanceConfig: {
+        enabled:
+          typeof raw.settings?.maintenanceConfig?.enabled === 'boolean'
+            ? raw.settings.maintenanceConfig.enabled
+            : true,
+        intervalHours:
+          typeof raw.settings?.maintenanceConfig?.intervalHours === 'number' &&
+          Number.isFinite(raw.settings.maintenanceConfig.intervalHours) &&
+          raw.settings.maintenanceConfig.intervalHours >= 50
+            ? Math.round(raw.settings.maintenanceConfig.intervalHours)
+            : 500,
+        warnBeforeHours:
+          typeof raw.settings?.maintenanceConfig?.warnBeforeHours === 'number' &&
+          Number.isFinite(raw.settings.maintenanceConfig.warnBeforeHours) &&
+          raw.settings.maintenanceConfig.warnBeforeHours >= 10
+            ? Math.round(raw.settings.maintenanceConfig.warnBeforeHours)
+            : 60,
+        lastToOverrideHours: {
+          ...(raw.settings?.maintenanceConfig?.lastToOverrideHours || {}),
+        },
+      },
     },
     entries: Array.isArray(raw.entries) ? raw.entries : [],
     densityControl: normalizedDensityControl,
@@ -234,9 +255,22 @@ export function loadEquipmentFromLocalStorage(): EquipmentJournalDocument | null
   }
 }
 
+const MAX_LOCAL_STORAGE_CHARS = 2_400_000;
+
 export function saveEquipmentToLocalStorage(doc: EquipmentJournalDocument): void {
   try {
-    window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(doc));
+    const serialized = JSON.stringify(doc);
+    if (serialized.length > MAX_LOCAL_STORAGE_CHARS) {
+      // Trim offline mirror to most recent 180 shifts so browser quota is never exhausted;
+      // full multi-year journal lives safely on server disk.
+      const leanDoc: EquipmentJournalDocument = {
+        ...doc,
+        entries: doc.entries.slice(-180),
+      };
+      window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(leanDoc));
+      return;
+    }
+    window.localStorage.setItem(LOCAL_STORAGE_KEY, serialized);
   } catch {
     // Storage quota exceeded or unavailable (multi-year journals safely live on server JSON)
   }
@@ -517,6 +551,74 @@ export async function downloadEquipmentBackup(fileName: string): Promise<void> {
   const a = document.createElement('a');
   a.href = url;
   a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export interface StationSnapshotMeta {
+  fileName: string;
+  createdAt: string;
+  sizeBytes: number;
+  modulesIncluded: string[];
+}
+
+export async function fetchStationSnapshots(): Promise<StationSnapshotMeta[]> {
+  try {
+    const res = await authFetch('/api/equipment/station-backups', {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    if (!res.ok) return [];
+    const json = await res.json();
+    return Array.isArray(json.snapshots) ? (json.snapshots as StationSnapshotMeta[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function createFullStationSnapshotOnServer(): Promise<{
+  snapshot: StationSnapshotMeta;
+  mirroredExternal: boolean;
+  snapshots: StationSnapshotMeta[];
+}> {
+  const res = await authFetch('/api/equipment/station-backups', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || !json?.snapshot) {
+    throw new Error(json?.error || 'Не удалось создать полный снимок станции.');
+  }
+  const snapshot = json.snapshot as StationSnapshotMeta;
+  const snapshots = Array.isArray(json.snapshots)
+    ? (json.snapshots as StationSnapshotMeta[])
+    : [snapshot];
+  return {
+    snapshot,
+    mirroredExternal: Boolean(json.mirroredExternal),
+    snapshots,
+  };
+}
+
+export async function downloadStationSnapshot(fileName?: string): Promise<void> {
+  const urlPath = fileName
+    ? `/api/equipment/station-backups/${encodeURIComponent(fileName)}/download`
+    : '/api/equipment/station-backups/download-live';
+  const res = await authFetch(urlPath, { method: 'GET', cache: 'no-store' });
+  if (!res.ok) {
+    const json = await res.json().catch(() => ({}));
+    throw new Error(json?.error || 'Не удалось скачать полный снимок станции.');
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  const cd = res.headers.get('Content-Disposition') || '';
+  const m = /filename="([^"]+)"/i.exec(cd);
+  a.download = fileName || (m ? m[1] : `limon-station-snapshot_${new Date().toISOString().slice(0, 10)}.json`);
   document.body.appendChild(a);
   a.click();
   a.remove();

@@ -41,6 +41,12 @@ export const DEFAULT_EQUIPMENT_SETTINGS: EquipmentSettings = {
     minIntervalMinutes: 30,
     maxBackups: 30,
   },
+  maintenanceConfig: {
+    enabled: true,
+    intervalHours: 500,
+    warnBeforeHours: 60,
+    lastToOverrideHours: {},
+  },
 };
 
 export function createEmptyEquipmentJournal(): EquipmentJournalDocument {
@@ -66,6 +72,12 @@ export function createEmptyEquipmentJournal(): EquipmentJournalDocument {
       },
       backupConfig: {
         ...DEFAULT_EQUIPMENT_SETTINGS.backupConfig,
+      },
+      maintenanceConfig: {
+        enabled: true,
+        intervalHours: 500,
+        warnBeforeHours: 60,
+        lastToOverrideHours: {},
       },
     },
     entries: [],
