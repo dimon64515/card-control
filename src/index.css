@@ -423,6 +423,7 @@
   font-family: "Times New Roman", Times, Georgia, serif;
   color: #000000;
   background: #ffffff;
+  font-variant-numeric: tabular-nums;
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
 }
@@ -430,63 +431,69 @@
 .schedule-print-table {
   border-collapse: collapse;
   color: #000000;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
 }
 
 .schedule-print-table .sp-th,
 .schedule-print-table .sp-td {
-  border: 0.6px solid #222222;
-  padding: 1px 1px;
+  border: 0.75px solid #1f1f1f;
+  padding: 1.5px 1px;
   vertical-align: middle;
 }
 
 .schedule-print-table .sp-thick-top {
-  border-top: 1.8px solid #000000;
+  border-top: 1.6px solid #000000;
 }
 
 .schedule-print-table .sp-thick-bottom {
-  border-bottom: 1.8px solid #000000;
+  border-bottom: 1.6px solid #000000;
 }
 
 .schedule-print-table .sp-thick-left {
-  border-left: 1.5px solid #000000;
+  border-left: 1.6px solid #000000;
 }
 
 .schedule-print-table .sp-thick-right {
-  border-right: 1.5px solid #000000;
+  border-right: 1.6px solid #000000;
 }
 
 .schedule-print-table .sp-emp-top td {
-  height: 15px;
+  height: 15.5px;
 }
 
 .schedule-print-table .sp-emp-bottom td {
-  height: 14px;
+  height: 14.5px;
 }
 
 .schedule-print-table .sp-control-inline td,
 .schedule-print-table .sp-control-bottom td {
-  height: 14px;
+  height: 15.5px;
 }
 
 .schedule-print-table .sp-vertical-cell {
-  height: 36px;
+  height: 44px;
+  text-align: center;
+  vertical-align: middle;
+  padding: 2px 0;
 }
 
 .schedule-print-table .sp-vertical {
+  display: inline-block;
   writing-mode: vertical-rl;
   transform: rotate(180deg);
-  margin: 0 auto;
   white-space: nowrap;
-  line-height: 1;
+  line-height: 1.05;
+  vertical-align: middle;
 }
 
 .vacation-print-table .vp-emp-top td,
 .vacation-print-table .vp-emp-bottom td {
-  height: 22px;
+  height: 21px;
 }
 
 .vacation-print-table .sp-vertical-cell {
-  height: 52px;
+  height: 54px;
 }
 
 @page {
@@ -494,21 +501,12 @@
   margin: 6mm 7mm;
 }
 
-@page vacation-portrait {
-  size: A4 portrait;
-  margin: 10mm 10mm;
-}
-
-@page cashier-receipt {
-  size: A4 portrait;
-  margin: 10mm 12mm;
-}
-
 /* Cashier Shift Handover Receipt Form (matches station Excel print template) */
 .cashier-receipt-sheet {
   font-family: Arial, Calibri, "Helvetica Neue", sans-serif;
   color: #000000;
   background: #ffffff;
+  font-variant-numeric: tabular-nums;
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
 }
@@ -521,7 +519,7 @@
 
 .cashier-receipt-table td,
 .cashier-receipt-table th {
-  padding: 2px 6px;
+  padding: 2.5px 5px;
   vertical-align: middle;
   line-height: 1.25;
 }
@@ -549,12 +547,16 @@
 @media print {
   html,
   body,
+  #root,
   html.dark,
   html.dark body {
     background: #ffffff !important;
     color: #000000 !important;
     margin: 0 !important;
     padding: 0 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    letter-spacing: normal !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
@@ -563,20 +565,60 @@
     width: 100% !important;
     margin: 0 !important;
     padding: 0 !important;
+    break-inside: avoid;
     page-break-inside: avoid;
   }
 
-  .vacation-print-sheet {
-    page: vacation-portrait;
+  .schedule-print-table .sp-th,
+  .schedule-print-table .sp-td {
+    border-width: 0.6pt;
+    border-color: #000000;
+  }
+
+  .schedule-print-table .sp-thick-top {
+    border-top-width: 1.4pt;
+  }
+
+  .schedule-print-table .sp-thick-bottom {
+    border-bottom-width: 1.4pt;
+  }
+
+  .schedule-print-table .sp-thick-left {
+    border-left-width: 1.4pt;
+  }
+
+  .schedule-print-table .sp-thick-right {
+    border-right-width: 1.4pt;
   }
 
   .cashier-print-sheet {
-    page: cashier-receipt;
     width: 100% !important;
     margin: 0 !important;
     padding: 0 !important;
+    break-inside: avoid;
     page-break-inside: avoid;
   }
+
+  .cashier-print-sheet .cr-cell {
+    border-width: 0.75pt;
+  }
+
+  .cashier-print-sheet .cr-outer-top {
+    border-top-width: 1.6pt !important;
+  }
+
+  .cashier-print-sheet .cr-outer-bottom {
+    border-bottom-width: 1.6pt !important;
+  }
+
+  .cashier-print-sheet .cr-outer-left {
+    border-left-width: 1.6pt !important;
+  }
+
+  .cashier-print-sheet .cr-outer-right {
+    border-right-width: 1.6pt !important;
+  }
 }
+
 
 

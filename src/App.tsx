@@ -2331,7 +2331,7 @@ export default function App() {
   const isVisualSidebarCompact = sidebarCollapsed && !sidebarHoverExpanded;
 
   return (
-    <div className="min-h-screen glass-canvas text-[#121417] dark:text-[#F3F5F7] flex print:block print:bg-white">
+    <div className="min-h-screen glass-canvas text-[#121417] dark:text-[#F3F5F7] flex print:block print:min-h-0 print:h-auto print:overflow-visible print:bg-white">
 
       {/* Desktop Collapsible Sidebar (256px expanded / 56px icon-only rail + >1s hover overlay) */}
       <aside
@@ -2560,7 +2560,7 @@ export default function App() {
 
           {/* Global Toast for Sync notifications outside Settings screen */}
           {activeModule === 'audit' && activeView !== 'rules' && (uploadError || uploadSuccess) && (
-            <div className="px-4 sm:px-6 pt-3">
+            <div className="print:hidden px-4 sm:px-6 pt-3">
               {uploadError && (
                 <div className="bg-white dark:bg-[#23181B] border border-[#DC2626] dark:border-[#F87171]/60 rounded-lg px-4 py-2.5 text-xs text-[#DC2626] dark:text-[#FCA5A5] font-medium">
                   {uploadError}

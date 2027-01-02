@@ -21,6 +21,8 @@ import { AuthStore } from './server/authStore.ts';
 import { ActivityLogStore } from './server/activityLog.ts';
 import { CardsAuditStore } from './server/cardsStore.ts';
 import { createCardsAndDigestRouter } from './server/cardsRouter.ts';
+import { createSkuRouter } from './server/skuRouter.ts';
+import { SkuTelemetryStore } from './server/skuStore.ts';
 import { startStationBackgroundScheduler } from './server/stationScheduler.ts';
 import {
   AuthenticatedRequest,
@@ -52,7 +54,11 @@ async function createApp() {
   const authStore = new AuthStore(ROOT_DIR);
   const activityLog = new ActivityLogStore(ROOT_DIR);
   const cardsStore = new CardsAuditStore(ROOT_DIR);
+  const skuStore = new SkuTelemetryStore(ROOT_DIR);
   const { resolveActorOrOperator, requireRole } = createAuthMiddleware(authStore);
+
+  // Mount SKU Compressor TCP :1966 & CSV import router before equipment router
+  app.use('/api/equipment/sku', createSkuRouter(ROOT_DIR, authStore, activityLog, skuStore));
 
   // Mount isolated Equipment Production Metrics module router before the 64kb parser
   // so multi-year JSON journals (up to 20 MB) save cleanly to disk.
@@ -78,8 +84,8 @@ async function createApp() {
     stationLiveHub.subscribe(req, res, actor.role);
   });
 
-  // Start server-side background scheduler (Shelf auto-sync + optional Telegram shift digest)
-  startStationBackgroundScheduler(ROOT_DIR, cardsStore, activityLog);
+  // Start server-side background scheduler (Shelf auto-sync + optional Telegram shift digest + optional SKU auto-poll)
+  startStationBackgroundScheduler(ROOT_DIR, cardsStore, activityLog, skuStore);
 
   // Status endpoint — used by CLI health probe and UI; never returns credentials, cookies, or full filesystem paths
   app.get('/api/shelf/status', (_req: Request, res: Response) => {

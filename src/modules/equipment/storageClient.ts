@@ -9,6 +9,11 @@ import {
   EquipmentShiftEntry,
   EquipmentShiftKind,
   OperatorEditWindow,
+  SkuIntegrationConfig,
+  SkuParsedShiftImport,
+  SkuServerStatusResponse,
+  SkuTelemetrySnapshot,
+  SkuUnitId,
 } from './types';
 import {
   ComputedDensityMetrics,
@@ -19,6 +24,7 @@ import {
   sortDispenserHistory,
 } from './densityEngine';
 import { createInitialDowntimeRecords, sortDowntimeEntries } from './downtimeEngine';
+import { DEFAULT_SKU_CONFIG, DEFAULT_SKU_UNITS } from './skuEngine';
 import { createEmptyEquipmentJournal, DEFAULT_EQUIPMENT_SETTINGS } from './seedData';
 import { authFetch } from '../../lib/authClient';
 
@@ -231,6 +237,7 @@ export function mergeWithEquipmentDefaults(
           ...(raw.settings?.maintenanceConfig?.lastToOverrideHours || {}),
         },
       },
+      skuConfig: normalizeSkuConfigClient(raw.settings?.skuConfig),
     },
     entries: Array.isArray(raw.entries) ? raw.entries : [],
     densityControl: normalizedDensityControl,
@@ -1053,3 +1060,216 @@ export async function deleteDowntimeOnServer(id: string): Promise<DowntimeMutati
     return { ok: false, error: 'Нет связи с сервером при удалении записи о простое.' };
   }
 }
+
+export function normalizeSkuConfigClient(
+  raw: Partial<SkuIntegrationConfig> | undefined
+): SkuIntegrationConfig {
+  const byId = new Map(
+    (Array.isArray(raw?.units) ? raw!.units : []).map((u) => [u.unitId, u])
+  );
+  const units = DEFAULT_SKU_UNITS.map((def) => {
+    const cur = byId.get(def.unitId);
+    return {
+      unitId: def.unitId,
+      label: typeof cur?.label === 'string' && cur.label.trim() ? cur.label.trim() : def.label,
+      ip: typeof cur?.ip === 'string' && cur.ip.trim() ? cur.ip.trim() : def.ip,
+      port:
+        typeof cur?.port === 'number' && Number.isFinite(cur.port) && cur.port >= 1024 && cur.port <= 65535
+          ? Math.round(cur.port)
+          : def.port,
+      expectedName:
+        typeof cur?.expectedName === 'string' && cur.expectedName.trim()
+          ? cur.expectedName.trim()
+          : def.expectedName,
+      enabled: typeof cur?.enabled === 'boolean' ? cur.enabled : def.enabled,
+    };
+  });
+
+  const timeoutRaw = Number(raw?.timeoutMs);
+  const retriesRaw = Number(raw?.retries);
+  const retryGapRaw = Number(raw?.retryGapMs);
+  const intervalRaw = Number(raw?.autoPollIntervalMin);
+
+  return {
+    enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : DEFAULT_SKU_CONFIG.enabled,
+    port:
+      typeof raw?.port === 'number' && Number.isFinite(raw.port) && raw.port >= 1024 && raw.port <= 65535
+        ? Math.round(raw.port)
+        : DEFAULT_SKU_CONFIG.port,
+    timeoutMs:
+      Number.isFinite(timeoutRaw) && timeoutRaw >= 1000 && timeoutRaw <= 20000
+        ? Math.round(timeoutRaw)
+        : DEFAULT_SKU_CONFIG.timeoutMs,
+    retries:
+      Number.isFinite(retriesRaw) && retriesRaw >= 1 && retriesRaw <= 5
+        ? Math.round(retriesRaw)
+        : DEFAULT_SKU_CONFIG.retries,
+    retryGapMs:
+      Number.isFinite(retryGapRaw) && retryGapRaw >= 200 && retryGapRaw <= 10000
+        ? Math.round(retryGapRaw)
+        : DEFAULT_SKU_CONFIG.retryGapMs,
+    autoPollEnabled:
+      typeof raw?.autoPollEnabled === 'boolean'
+        ? raw.autoPollEnabled
+        : DEFAULT_SKU_CONFIG.autoPollEnabled,
+    autoPollIntervalMin:
+      Number.isFinite(intervalRaw) && intervalRaw >= 1 && intervalRaw <= 120
+        ? Math.round(intervalRaw)
+        : DEFAULT_SKU_CONFIG.autoPollIntervalMin,
+    units,
+    calibrationText: typeof raw?.calibrationText === 'string' ? raw.calibrationText : undefined,
+    calibrationFileName:
+      typeof raw?.calibrationFileName === 'string' ? raw.calibrationFileName : undefined,
+  };
+}
+
+export async function fetchSkuStatus(): Promise<SkuServerStatusResponse> {
+  const res = await authFetch('/api/equipment/sku/status', {
+    method: 'GET',
+    cache: 'no-store',
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(typeof json?.error === 'string' ? json.error : 'Не удалось получить статус СКУ.');
+  }
+  return json as SkuServerStatusResponse;
+}
+
+export async function pollSkuCompressorsOnServer(options?: {
+  unitIds?: SkuUnitId[];
+}): Promise<{
+  polledAt: string;
+  results: SkuTelemetrySnapshot[];
+  latestByUnit: Partial<Record<SkuUnitId, SkuTelemetrySnapshot>>;
+  calibration: SkuServerStatusResponse['calibration'];
+}> {
+  const res = await authFetch('/api/equipment/sku/poll', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(options || {}),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(
+      typeof json?.error === 'string' ? json.error : `Ошибка опроса СКУ (HTTP ${res.status}).`
+    );
+  }
+  return json as {
+    polledAt: string;
+    results: SkuTelemetrySnapshot[];
+    latestByUnit: Partial<Record<SkuUnitId, SkuTelemetrySnapshot>>;
+    calibration: SkuServerStatusResponse['calibration'];
+  };
+}
+
+export async function importSkuCsvOnServer(payload: {
+  source: 'upload' | 'server_file' | 'console';
+  text?: string;
+  fileName?: string;
+}): Promise<{
+  fileName: string;
+  totalRows: number;
+  skippedRows: number;
+  warnings: string[];
+  shifts: SkuParsedShiftImport[];
+  latestByUnit: Partial<Record<SkuUnitId, SkuTelemetrySnapshot>>;
+  historyCount: number;
+}> {
+  const res = await authFetch('/api/equipment/sku/import-csv', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(
+      typeof json?.error === 'string' ? json.error : `Ошибка импорта CSV СКУ (HTTP ${res.status}).`
+    );
+  }
+  return json as {
+    fileName: string;
+    totalRows: number;
+    skippedRows: number;
+    warnings: string[];
+    shifts: SkuParsedShiftImport[];
+    latestByUnit: Partial<Record<SkuUnitId, SkuTelemetrySnapshot>>;
+    historyCount: number;
+  };
+}
+
+export async function fetchSkuHistoryOnServer(options?: {
+  unitId?: SkuUnitId;
+  limit?: number;
+}): Promise<{
+  snapshots: SkuTelemetrySnapshot[];
+  shifts: SkuParsedShiftImport[];
+}> {
+  const params = new URLSearchParams();
+  if (options?.unitId) params.set('unitId', options.unitId);
+  if (options?.limit) params.set('limit', String(options.limit));
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  const res = await authFetch(`/api/equipment/sku/history${qs}`, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(
+      typeof json?.error === 'string' ? json.error : 'Не удалось загрузить историю снимков СКУ.'
+    );
+  }
+  return json as {
+    snapshots: SkuTelemetrySnapshot[];
+    shifts: SkuParsedShiftImport[];
+  };
+}
+
+export async function applySkuShiftUpdatesOnServer(payload: {
+  source: 'sku_live' | 'sku_csv';
+  updates: {
+    isoDate: string;
+    shiftKind: EquipmentShiftKind;
+    ku1ReadingMin?: number | null;
+    ku2ReadingMin?: number | null;
+    ku3ReadingMin?: number | null;
+  }[];
+}): Promise<{
+  ok: boolean;
+  appliedCount?: number;
+  doc?: EquipmentJournalDocument;
+  updatedAt?: string;
+  operatorWindow?: OperatorEditWindow;
+  error?: string;
+  forbidden?: boolean;
+}> {
+  try {
+    const res = await authFetch('/api/equipment/sku/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (res.ok && json?.data) {
+      const merged = mergeWithEquipmentDefaults(json.data);
+      saveEquipmentToLocalStorage(merged);
+      return {
+        ok: true,
+        appliedCount: typeof json.appliedCount === 'number' ? json.appliedCount : payload.updates.length,
+        doc: merged,
+        updatedAt: typeof json.updatedAt === 'string' ? json.updatedAt : merged.updatedAt,
+        operatorWindow: json.operatorWindow as OperatorEditWindow | undefined,
+      };
+    }
+    return {
+      ok: false,
+      forbidden: res.status === 403 || res.status === 401,
+      error:
+        typeof json?.error === 'string'
+          ? json.error
+          : `Ошибка записи показаний КУ (HTTP ${res.status}).`,
+    };
+  } catch {
+    return { ok: false, error: 'Нет связи с сервером при записи показаний КУ.' };
+  }
+}
+

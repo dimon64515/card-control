@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { UserRole } from '../../lib/authClient';
 import { HeaderPortal } from '../../lib/headerPortal';
+import { usePrintPageStyle } from '../../lib/printPageStyle';
 import {
   computeReceiptTotals,
   computeZReportsSummary,
@@ -110,6 +111,8 @@ export const CashierModule: React.FC<CashierModuleProps> = ({
 
   // Target receipt currently rendered in the print-only sheet
   const [printTarget, setPrintTarget] = useState<CashierReceiptDraft | null>(null);
+
+  usePrintPageStyle('portrait', '10mm 12mm');
 
   // Input refs for smooth Enter / ArrowUp / ArrowDown numpad navigation
   const safeBagInputRef = useRef<HTMLInputElement>(null);
@@ -577,7 +580,15 @@ export const CashierModule: React.FC<CashierModuleProps> = ({
     <>
       {/* Dedicated Print-Only Receipt Output (A4 Portrait, exact Excel format) */}
       <div className="hidden print:block bg-white text-black">
-        <CashierReceiptSheet receipt={printTarget ?? draft} forPrint />
+        <CashierReceiptSheet
+          receipt={
+            printTarget ??
+            (activeSubView === 'archive' && selectedArchivedReceipt
+              ? selectedArchivedReceipt
+              : draft)
+          }
+          forPrint
+        />
       </div>
 
       {/* Screen Workspace (hidden during print) */}
@@ -698,7 +709,7 @@ export const CashierModule: React.FC<CashierModuleProps> = ({
             VIEW 1: CASHIER SHIFT HANDOVER ENTRY (Compact Single-Screen Layout)
            ==================================================================== */}
         {activeSubView === 'entry' && (
-          <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_360px] gap-3.5 items-start">
+          <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_384px] gap-4 items-start">
             {/* Left: Compact Data Entry Form */}
             <section className="glass-card-dense rounded-2xl p-3.5 space-y-3">
               {/* Edit Mode Notice */}

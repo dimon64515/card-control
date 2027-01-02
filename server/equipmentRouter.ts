@@ -43,6 +43,7 @@ import {
   extractShelfReportPeriodLine,
   parseShelfRealizationCsvText,
 } from '../src/modules/equipment/shelfRealization.ts';
+import { normalizeSkuConfigServer } from './skuClient.ts';
 import {
   computeDowntimeDurationMin,
   createInitialDowntimeRecords,
@@ -103,6 +104,8 @@ interface RawShiftEntry {
   uzgDirectM3?: number | null;
   realizationSource?: string;
   realizationSyncedAt?: string;
+  kuSource?: string;
+  kuSyncedAt?: string;
 }
 
 const TRACKED_SHIFT_FIELDS: { key: keyof RawShiftEntry; label: string; isMeter?: boolean }[] = [
@@ -414,6 +417,7 @@ function coreSettingsComparable(settings: unknown): string {
     shelfConfig: normalizeLegacyShelfConfigServer(s.shelfConfig),
     backupConfig: s.backupConfig,
     maintenanceConfig: s.maintenanceConfig,
+    skuConfig: normalizeSkuConfigServer(s.skuConfig),
   });
 }
 
@@ -919,7 +923,7 @@ function normalizeDensityControlServer(raw: unknown): EquipmentDensityControlSta
  * For operators: computes recommendedDensity & trafficLight on the server for all measurements
  * and shift rows, then REDACTS `targetCoeff` so operators never see the target coefficient setting.
  */
-function prepareJournalDocForActor(
+export function prepareJournalDocForActor(
   rawDoc: Record<string, unknown>,
   role: string
 ): Record<string, unknown> {
@@ -1273,6 +1277,16 @@ export function createEquipmentRouter(
       realizationSyncedAt:
         typeof rawEntry.realizationSyncedAt === 'string'
           ? rawEntry.realizationSyncedAt.slice(0, 40)
+          : undefined,
+      kuSource:
+        rawEntry.kuSource === 'sku_live' || rawEntry.kuSource === 'sku_csv'
+          ? rawEntry.kuSource
+          : rawEntry.kuSource === 'manual'
+            ? 'manual'
+            : undefined,
+      kuSyncedAt:
+        typeof rawEntry.kuSyncedAt === 'string'
+          ? rawEntry.kuSyncedAt.slice(0, 40)
           : undefined,
     };
 

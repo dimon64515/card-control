@@ -38,6 +38,9 @@ export interface EquipmentShiftEntry {
   // Optional metadata when auto-filled from Shelf
   realizationSource?: 'manual' | 'shelf';
   realizationSyncedAt?: string;
+  // Optional metadata when KU moto-hours are imported from SKU compressors
+  kuSource?: 'manual' | 'sku_live' | 'sku_csv';
+  kuSyncedAt?: string;
 }
 
 /**
@@ -113,6 +116,7 @@ export interface EquipmentSettings {
   shelfConfig: ShelfRealizationConfig;
   backupConfig: EquipmentBackupConfig;
   maintenanceConfig?: EquipmentMaintenanceConfig;
+  skuConfig?: SkuIntegrationConfig;
 }
 
 export type DensityTrafficLight = 'green' | 'yellow' | 'red' | 'neutral';
@@ -330,4 +334,126 @@ export interface OperatorEditWindow {
   prevNightUntilHour: number;
   serverHour: number;
 }
+
+export type SkuUnitId = 'ku1' | 'ku2' | 'ku3';
+
+export type SkuChannelKey =
+  | 'Pinput'
+  | 'Pres'
+  | 'Pdiff_oil'
+  | 'Pcooling'
+  | 'Ppnevmo'
+  | 'Tgas_out'
+  | 'Toil'
+  | 'Tcooling'
+  | 'Prec_1'
+  | 'Prec_2'
+  | 'Prec_3'
+  | 'Prec_4'
+  | 'Prec_5'
+  | 'Tres_1'
+  | 'Tres_2'
+  | 'Tres_3'
+  | 'Tres_4'
+  | 'Tres_5'
+  | 'Tres_6'
+  | 'Tres_7'
+  | 'Tres_8'
+  | 'Vibra_1'
+  | 'Vibra_2'
+  | 'Poil_1'
+  | 'Poil_2';
+
+export interface SkuChannelDef {
+  key: SkuChannelKey;
+  shortLabel: string;
+  label: string;
+  group: 'pressure' | 'temperature' | 'vibration';
+  uncalibrated?: boolean;
+}
+
+export interface SkuUnitConfig {
+  unitId: SkuUnitId;
+  label: string;
+  ip: string;
+  port: number;
+  expectedName: string;
+  enabled: boolean;
+}
+
+export interface SkuIntegrationConfig {
+  enabled: boolean;
+  port: number;
+  timeoutMs: number;
+  retries: number;
+  retryGapMs: number;
+  autoPollEnabled: boolean;
+  autoPollIntervalMin: number;
+  units: SkuUnitConfig[];
+  calibrationText?: string;
+  calibrationFileName?: string;
+}
+
+export interface SkuCalibrationCoefficients {
+  channels: Record<SkuChannelKey, { k: number; b: number }>;
+  isIdentity: boolean;
+  parsedNumbers: number;
+}
+
+export interface SkuTelemetrySnapshot {
+  id: string;
+  unitId: SkuUnitId;
+  ip: string;
+  port: number;
+  capturedAt: string; // ISO timestamp
+  localDateTime?: string; // "YYYY-MM-DD HH:MM"
+  source: 'tcp' | 'csv' | 'console' | 'ingest';
+  online: boolean;
+  error?: string;
+  latencyMs?: number;
+  tipPaket?: number | string;
+  name: string;
+  verPlk?: string | number;
+  versiya?: string;
+  pusk: boolean;
+  xm3: string;
+  xm4: string;
+  x9: string;
+  readingMin: number | null;
+  toRemainingMin: number | null;
+  flags: number[]; // B1..B18
+  values: Partial<Record<SkuChannelKey, number>>;
+  rawValues?: Partial<Record<SkuChannelKey, number>>;
+  calibrated: boolean;
+}
+
+export interface SkuParsedShiftImport {
+  isoDate: string;
+  shiftKind: EquipmentShiftKind;
+  ku1ReadingMin: number | null;
+  ku2ReadingMin: number | null;
+  ku3ReadingMin: number | null;
+  ku1Xm3?: string;
+  ku2Xm3?: string;
+  ku3Xm3?: string;
+  capturedTimeLabel?: string;
+}
+
+export interface SkuServerStatusResponse {
+  config: SkuIntegrationConfig;
+  latestByUnit: Partial<Record<SkuUnitId, SkuTelemetrySnapshot>>;
+  historyCount: number;
+  lastPollAt: string | null;
+  calibration: {
+    active: boolean;
+    source: 'settings' | 'env_file' | 'identity';
+    fileName: string | null;
+    isIdentity: boolean;
+  };
+  watchCsvConfigured: boolean;
+  watchCsvExists: boolean;
+  watchCsvFileName: string | null;
+  watchCsvMtime: string | null;
+}
+
 

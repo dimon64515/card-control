@@ -4,6 +4,7 @@ import {
   CalendarCheck2,
   Check,
   Eye,
+  Printer,
   Table2,
   X,
 } from 'lucide-react';
@@ -182,11 +183,19 @@ export function VacationScheduleView({
 
       {subMode === 'preview' ? (
         <div className="flex flex-col items-center gap-3">
-          <div className="w-full max-w-[820px] flex items-center justify-between text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+          <div className="w-full max-w-[794px] flex items-center justify-between gap-3 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
             <span>Предпросмотр бланка «Коллективный график отпусков» (А4, книжная ориентация)</span>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-md whitespace-nowrap shrink-0"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              Распечатать бланк
+            </button>
           </div>
-          <div className="w-full max-w-[820px] bg-white border border-[#D4DAE1] dark:border-[#3A414B] shadow-md rounded-md p-6 overflow-x-auto">
-            <div className="min-w-[680px]">
+          <div className="w-full max-w-[794px] bg-white border border-[#D4DAE1] dark:border-[#3A414B] shadow-md rounded-md p-7 overflow-x-auto">
+            <div className="min-w-[660px]">
               <VacationSchedulePrintForm
                 year={year}
                 header={header}
@@ -428,24 +437,24 @@ export function VacationSchedulePrintForm({
   return (
     <div className="schedule-print-sheet vacation-print-sheet bg-white text-black w-full">
       {/* Centered Header Block */}
-      <div className="text-center leading-snug mb-2">
-        <div className="text-[16px] font-bold tracking-tight">
+      <div className="text-center leading-[1.25] mb-2.5">
+        <div className="text-[14pt] font-bold tracking-tight">
           Коллективный график отпусков
         </div>
-        <div className="text-[15px] font-bold">на {year} года</div>
-        <div className="text-[15px] font-bold">{header.organization}</div>
+        <div className="text-[12pt] font-bold">на {year} год</div>
+        <div className="text-[12pt] font-bold">{header.organization}</div>
       </div>
 
       {/* Main Vacation Schedule Table */}
       <table className="schedule-print-table vacation-print-table w-full border-collapse table-fixed">
         <colgroup>
-          <col style={{ width: '3.8%' }} />
-          <col style={{ width: '19.5%' }} />
-          <col style={{ width: '4.7%' }} />
-          <col style={{ width: '17%' }} />
-          <col style={{ width: '18.5%' }} />
-          <col style={{ width: '18.5%' }} />
-          <col style={{ width: '18%' }} />
+          <col style={{ width: '4.5%' }} />
+          <col style={{ width: '24.0%' }} />
+          <col style={{ width: '5.0%' }} />
+          <col style={{ width: '20.5%' }} />
+          <col style={{ width: '16.0%' }} />
+          <col style={{ width: '16.0%' }} />
+          <col style={{ width: '14.0%' }} />
         </colgroup>
 
         <thead>
@@ -454,11 +463,11 @@ export function VacationSchedulePrintForm({
               rowSpan={2}
               className="sp-th sp-thick-top sp-thick-left sp-thick-bottom sp-vertical-cell"
             >
-              <div className="sp-vertical text-[9px] font-bold">№п/п</div>
+              <span className="sp-vertical text-[8pt] font-bold">№ п/п</span>
             </th>
             <th
               rowSpan={2}
-              className="sp-th sp-thick-top sp-thick-bottom text-left pl-1.5 text-[11px] font-bold"
+              className="sp-th sp-thick-top sp-thick-bottom text-center text-[9.5pt] font-bold"
             >
               ФИО
             </th>
@@ -466,30 +475,30 @@ export function VacationSchedulePrintForm({
               rowSpan={2}
               className="sp-th sp-thick-top sp-thick-bottom sp-vertical-cell"
             >
-              <div className="sp-vertical text-[8.5px] font-normal">таб номер</div>
+              <span className="sp-vertical text-[7.5pt] font-bold">таб. номер</span>
             </th>
             <th
               rowSpan={2}
-              className="sp-th sp-thick-top sp-thick-bottom text-center text-[9.5px] font-bold"
+              className="sp-th sp-thick-top sp-thick-bottom text-center text-[9pt] font-bold"
             >
               Должность
             </th>
             <th
               colSpan={3}
-              className="sp-th sp-thick-top sp-thick-left sp-thick-right text-center py-2 text-[14px] font-bold"
+              className="sp-th sp-thick-top sp-thick-left sp-thick-right text-center py-1.5 text-[10.5pt] font-bold"
             >
-              количество дней /ДАТА
+              Количество дней / Дата
             </th>
           </tr>
           <tr>
-            <th className="sp-th sp-thick-left sp-thick-bottom text-center py-1 text-[8.5px] font-bold">
+            <th className="sp-th sp-thick-left sp-thick-bottom text-center py-1 px-1 text-[7.5pt] font-bold leading-tight">
               первая часть отпуска
             </th>
-            <th className="sp-th sp-thick-bottom text-center py-1 text-[8.5px] font-bold">
+            <th className="sp-th sp-thick-bottom text-center py-1 px-1 text-[7.5pt] font-bold leading-tight">
               вторая часть отпуска
             </th>
-            <th className="sp-th sp-thick-right sp-thick-bottom text-center py-1 text-[8.5px] font-bold">
-              общее количество 28 дней
+            <th className="sp-th sp-thick-right sp-thick-bottom text-center py-1 px-1 text-[7.5pt] font-bold leading-tight">
+              общее количество (28 дн.)
             </th>
           </tr>
         </thead>
@@ -504,7 +513,7 @@ export function VacationSchedulePrintForm({
                     <td
                       colSpan={7}
                       className="sp-td sp-thick-top sp-thick-bottom sp-thick-left sp-thick-right"
-                      style={{ backgroundColor: '#D9D9D9', height: '14px' }}
+                      style={{ backgroundColor: '#E5E5E5', height: '10px' }}
                     />
                   </tr>
                 )}
@@ -520,46 +529,46 @@ export function VacationSchedulePrintForm({
                       <tr className="vp-emp-top">
                         <td
                           rowSpan={2}
-                          className="sp-td sp-thick-top sp-thick-bottom sp-thick-left text-center text-[10px] font-bold"
+                          className="sp-td sp-thick-top sp-thick-bottom sp-thick-left text-center text-[8.5pt] font-bold"
                         >
                           {rowNumber}
                         </td>
                         <td
                           rowSpan={2}
-                          className="sp-td sp-thick-top sp-thick-bottom text-left pl-1.5 pr-1 text-[10.5px] font-bold leading-[1.15]"
+                          className="sp-td sp-thick-top sp-thick-bottom text-left pl-1.5 pr-1 text-[8.5pt] font-bold leading-[1.15]"
                         >
                           {emp.fullName}
                         </td>
                         <td
                           rowSpan={2}
-                          className="sp-td sp-thick-top sp-thick-bottom text-center text-[9.5px]"
+                          className="sp-td sp-thick-top sp-thick-bottom text-center text-[8.5pt]"
                         >
                           {emp.tabNumber}
                         </td>
                         <td
                           rowSpan={2}
-                          className="sp-td sp-thick-top sp-thick-bottom text-center px-1 text-[8px] font-bold leading-[1.12]"
+                          className="sp-td sp-thick-top sp-thick-bottom text-center px-1 text-[7.5pt] font-bold leading-[1.15]"
                         >
                           {emp.position}
                         </td>
-                        <td className="sp-td sp-thick-top sp-thick-left text-center text-[11px] leading-none">
+                        <td className="sp-td sp-thick-top sp-thick-left text-center text-[9pt] leading-none">
                           {p1Date}
                         </td>
-                        <td className="sp-td sp-thick-top text-center text-[11px] leading-none">
+                        <td className="sp-td sp-thick-top text-center text-[9pt] leading-none">
                           {p2Date}
                         </td>
                         <td
                           rowSpan={2}
-                          className="sp-td sp-thick-top sp-thick-bottom sp-thick-right text-center text-[12px] font-normal"
+                          className="sp-td sp-thick-top sp-thick-bottom sp-thick-right text-center text-[10pt] font-bold"
                         >
                           {totalDays}
                         </td>
                       </tr>
                       <tr className="vp-emp-bottom">
-                        <td className="sp-td sp-thick-bottom sp-thick-left text-center text-[11px] leading-none">
+                        <td className="sp-td sp-thick-bottom sp-thick-left text-center text-[9pt] leading-none">
                           {rec.part1.days > 0 ? rec.part1.days : ''}
                         </td>
-                        <td className="sp-td sp-thick-bottom text-center text-[11px] leading-none">
+                        <td className="sp-td sp-thick-bottom text-center text-[9pt] leading-none">
                           {rec.part2.days > 0 ? rec.part2.days : ''}
                         </td>
                       </tr>
@@ -573,13 +582,10 @@ export function VacationSchedulePrintForm({
       </table>
 
       {/* Official Director Signature Footer */}
-      <div className="mt-5 flex items-end justify-between text-[11px] font-bold px-1">
+      <div className="mt-6 flex items-end justify-between text-[10pt] font-bold px-1 break-inside-avoid">
         <span>{header.directorTitle}</span>
-        <span
-          className="inline-block border-b border-black"
-          style={{ width: '160px', height: '14px' }}
-        />
-        <span className="pr-12">{header.directorName}</span>
+        <span className="inline-block w-48 border-b border-black translate-y-[-2px]" />
+        <span>{header.directorName}</span>
       </div>
     </div>
   );

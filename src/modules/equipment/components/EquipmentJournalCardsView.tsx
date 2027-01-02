@@ -8,6 +8,7 @@ import {
   ClipboardCheck,
   Clock,
   CloudDownload,
+  Cpu,
   Download,
   Fuel,
   Gauge,
@@ -103,6 +104,10 @@ export interface EquipmentJournalCardsViewProps {
   onAddToday: () => void;
   onExportExcel: () => void;
   onOpenShelfModal: (preset?: {
+    isoDate: string;
+    shiftKind?: EquipmentShiftEntry['shiftKind'];
+  }) => void;
+  onOpenSkuModal: (preset?: {
     isoDate: string;
     shiftKind?: EquipmentShiftEntry['shiftKind'];
   }) => void;
@@ -363,6 +368,7 @@ export const EquipmentJournalCardsView: React.FC<EquipmentJournalCardsViewProps>
   onAddToday,
   onExportExcel,
   onOpenShelfModal,
+  onOpenSkuModal,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [shiftFilter, setShiftFilter] = useState<ShiftFilter>('all');
@@ -634,7 +640,7 @@ export const EquipmentJournalCardsView: React.FC<EquipmentJournalCardsViewProps>
     }
     if (field === 'ku1ReadingMin' || field === 'ku2ReadingMin' || field === 'ku3ReadingMin') {
       const parsed = parseHoursMinutes(raw);
-      onUpdateEntry(entryId, { [field]: parsed });
+      onUpdateEntry(entryId, { [field]: parsed, kuSource: 'manual' });
       return;
     }
     if (field === 'vehiclesCount') {
@@ -1028,6 +1034,24 @@ export const EquipmentJournalCardsView: React.FC<EquipmentJournalCardsViewProps>
               Shelf
             </button>
 
+            <button
+              type="button"
+              onClick={() =>
+                onOpenSkuModal(
+                  canEditAllDays
+                    ? undefined
+                    : operatorWindow.allowPrevNight
+                      ? { isoDate: operatorWindow.yesterdayIso, shiftKind: 'night' }
+                      : { isoDate: todayIso }
+                )
+              }
+              title="Опрос компрессоров СКУ (TCP :1966) и импорт kompressor_watch.csv"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] hover:bg-[#F4F5F7] dark:hover:bg-[#2B313A] rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Cpu className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" />
+              СКУ
+            </button>
+
             {canEditAllDays ? (
               <button
                 type="button"
@@ -1321,9 +1345,28 @@ export const EquipmentJournalCardsView: React.FC<EquipmentJournalCardsViewProps>
                             <Gauge className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" />
                             Показания КУ
                           </span>
-                          <span className="text-[11.5px] text-[#0369A1] dark:text-[#7DD3FC]">
-                            ч:мин
-                          </span>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenSkuModal(
+                                  canEditAllDays
+                                    ? undefined
+                                    : operatorWindow.allowPrevNight
+                                      ? { isoDate: operatorWindow.yesterdayIso, shiftKind: 'night' }
+                                      : { isoDate: todayIso }
+                                )
+                              }
+                              title="Снять показания компрессоров СКУ или загрузить CSV"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/80 dark:bg-[#1E3A5F]/80 hover:bg-white dark:hover:bg-[#254A78] text-[10.5px] font-semibold text-[#0369A1] dark:text-[#7DD3FC] border border-[#93C5FD]/80 dark:border-[#2C5587] transition-colors"
+                            >
+                              <Cpu className="w-2.5 h-2.5" />
+                              СКУ
+                            </button>
+                            <span className="text-[11px] text-[#0369A1] dark:text-[#7DD3FC]">
+                              ч:мин
+                            </span>
+                          </div>
                         </div>
                       </th>
                     </tr>
@@ -1405,9 +1448,22 @@ export const EquipmentJournalCardsView: React.FC<EquipmentJournalCardsViewProps>
                               displayValue={formatMeterHM(s.entry.ku1ReadingMin, true)}
                               placeholder="0000:00"
                               warningMessage={warnMap.get('ku1ReadingMin')}
+                              isShelfFilled={
+                                s.entry.kuSource === 'sku_live' || s.entry.kuSource === 'sku_csv'
+                              }
                               readOnly={!isRowEditable}
                               readOnlyHint={operatorLockHint}
                               focusRingClass="focus:ring-[#0284C7]"
+                              onCloudImport={
+                                isRowEditable
+                                  ? () =>
+                                      onOpenSkuModal({
+                                        isoDate: s.isoDate,
+                                        shiftKind: s.entry.shiftKind,
+                                      })
+                                  : undefined
+                              }
+                              cloudTitle={`Снять показания КУ с СКУ за ${s.dateRu} (${s.shiftLabel})`}
                               onCommit={(raw) => commitField(s.id, 'ku1ReadingMin', raw)}
                               onNavigate={navigateCell}
                             />
@@ -1419,6 +1475,9 @@ export const EquipmentJournalCardsView: React.FC<EquipmentJournalCardsViewProps>
                               displayValue={formatMeterHM(s.entry.ku2ReadingMin, true)}
                               placeholder="0000:00"
                               warningMessage={warnMap.get('ku2ReadingMin')}
+                              isShelfFilled={
+                                s.entry.kuSource === 'sku_live' || s.entry.kuSource === 'sku_csv'
+                              }
                               readOnly={!isRowEditable}
                               readOnlyHint={operatorLockHint}
                               focusRingClass="focus:ring-[#0284C7]"
@@ -1433,6 +1492,9 @@ export const EquipmentJournalCardsView: React.FC<EquipmentJournalCardsViewProps>
                               displayValue={formatMeterHM(s.entry.ku3ReadingMin, true)}
                               placeholder="0000:00"
                               warningMessage={warnMap.get('ku3ReadingMin')}
+                              isShelfFilled={
+                                s.entry.kuSource === 'sku_live' || s.entry.kuSource === 'sku_csv'
+                              }
                               readOnly={!isRowEditable}
                               readOnlyHint={operatorLockHint}
                               focusRingClass="focus:ring-[#0284C7]"

@@ -24,6 +24,8 @@ import {
   validateShelfReportRequest,
 } from './shelfSession.ts';
 import { ActivityLogStore } from './activityLog.ts';
+import { normalizeSkuConfigServer, pollConfiguredSkuUnits } from './skuClient.ts';
+import { SkuTelemetryStore } from './skuStore.ts';
 
 const TELEGRAM_API_ORIGIN = 'https://api.telegram.org';
 
@@ -758,11 +760,14 @@ export async function runServerShelfCardsSync(
 export function startStationBackgroundScheduler(
   rootDir: string,
   cardsStore: CardsAuditStore,
-  activityLog: ActivityLogStore
+  activityLog: ActivityLogStore,
+  skuStore?: SkuTelemetryStore
 ): () => void {
   let syncInProgress = false;
+  let skuPollInProgress = false;
   let lastShiftSyncSlot = '';
   let lastIntervalSyncMs = 0;
+  let lastSkuPollMs = 0;
 
   const tick = async () => {
     const now = new Date();
@@ -821,6 +826,33 @@ export function startStationBackgroundScheduler(
             });
           }
         }
+      }
+    }
+
+    // 3. Optional background SKU Compressor Polling (TCP :1966)
+    if (skuStore && !skuPollInProgress) {
+      try {
+        const journal = readEquipmentJournalFromDisk(rootDir);
+        const settingsObj =
+          journal?.settings && typeof journal.settings === 'object'
+            ? (journal.settings as Record<string, unknown>)
+            : {};
+        const skuCfg = normalizeSkuConfigServer(settingsObj.skuConfig);
+        if (skuCfg.enabled && skuCfg.autoPollEnabled) {
+          const intervalMs = Math.max(1, skuCfg.autoPollIntervalMin) * 60_000;
+          if (Date.now() - lastSkuPollMs >= intervalMs) {
+            skuPollInProgress = true;
+            lastSkuPollMs = Date.now();
+            try {
+              const { results } = await pollConfiguredSkuUnits(skuCfg);
+              skuStore.recordSnapshots(results, { markPoll: true });
+            } finally {
+              skuPollInProgress = false;
+            }
+          }
+        }
+      } catch {
+        skuPollInProgress = false;
       }
     }
   };

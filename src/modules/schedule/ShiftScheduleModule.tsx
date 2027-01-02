@@ -42,6 +42,7 @@ import {
 import { loadScheduleDocument, saveScheduleDocument } from './storageClient';
 import { syncEquipmentPersonnelFromSchedule } from '../equipment/storageClient';
 import { HeaderPortal } from '../../lib/headerPortal';
+import { usePrintPageStyle } from '../../lib/printPageStyle';
 import { ShiftCellPopover } from './ShiftCellPopover';
 import { RosterDrawer } from './RosterDrawer';
 import { ScheduleHistoryDrawer } from './ScheduleHistoryDrawer';
@@ -216,6 +217,11 @@ export function ShiftScheduleModule({
 
   const saveTimerRef = useRef<number | null>(null);
   const skipNextSaveRef = useRef<boolean>(true);
+
+  usePrintPageStyle(
+    activeSubView === 'vacations' ? 'portrait' : 'landscape',
+    activeSubView === 'vacations' ? '10mm 10mm' : '6mm 7mm'
+  );
 
   // Hydrate from server/local storage on mount
   useEffect(() => {
@@ -890,7 +896,7 @@ export function ShiftScheduleModule({
   let rowSeq = 0;
 
   return (
-    <div className="flex-1 flex flex-col min-w-0">
+    <div className="flex-1 flex flex-col min-w-0 print:block">
       {/* Compact Uncluttered Workspace Toolbar mounted in top header */}
       <HeaderPortal>
         {/* Left: Period Navigator (Month or Year) + Quiet Status Text */}
@@ -1158,19 +1164,19 @@ export function ShiftScheduleModule({
         ) : activeSubView === 'print' ? (
           /* On-screen exact A4 Landscape Preview */
           <div className="flex flex-col items-center gap-3">
-            <div className="w-full max-w-[1160px] flex items-center justify-between text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+            <div className="w-full max-w-[1122px] flex items-center justify-between gap-3 text-xs text-[#5B6470] dark:text-[#A7B0BA]">
               <span>Предпросмотр печатного бланка (формат А4, альбомная ориентация)</span>
               <button
                 type="button"
                 onClick={handlePrint}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-md"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#E6C800] hover:bg-[#F2D829] text-[#121417] rounded-md whitespace-nowrap shrink-0"
               >
                 <Printer className="w-3.5 h-3.5" />
                 Распечатать бланк
               </button>
             </div>
-            <div className="w-full max-w-[1160px] bg-white border border-[#D4DAE1] dark:border-[#3A414B] shadow-md rounded-md p-5 overflow-x-auto">
-              <div className="min-w-[1060px]">
+            <div className="w-full max-w-[1122px] bg-white border border-[#D4DAE1] dark:border-[#3A414B] shadow-md rounded-md p-6 overflow-x-auto">
+              <div className="min-w-[1040px]">
                 <ShiftSchedulePrintForm
                   header={doc.header}
                   monthData={currentMonthData}

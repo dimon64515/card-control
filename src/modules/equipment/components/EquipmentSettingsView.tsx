@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Archive,
+  Cpu,
   Database,
   Download,
   History,
@@ -9,6 +10,8 @@ import {
   RotateCcw,
   Trash2,
   Upload,
+  Wifi,
+  WifiOff,
   Wrench,
   X,
 } from 'lucide-react';
@@ -18,6 +21,9 @@ import {
   EquipmentSettings,
   PaymentBucketKey,
   ShelfSelectOption,
+  SkuTelemetrySnapshot,
+  SkuUnitConfig,
+  SkuUnitId,
 } from '../types';
 import { discoverShelfReportsFromServer } from '../shelfRealization';
 import {
@@ -28,10 +34,14 @@ import {
   downloadStationSnapshot,
   fetchEquipmentBackups,
   fetchStationSnapshots,
+  normalizeSkuConfigClient,
+  pollSkuCompressorsOnServer,
   restoreEquipmentBackup,
   StationSnapshotMeta,
 } from '../storageClient';
 import { DEFAULT_MAINTENANCE_CONFIG } from '../maintenanceEngine';
+import { parseCalibrationFileText } from '../skuEngine';
+import { formatMeterHM } from '../formulaEngine';
 import { UserRole } from '../../../lib/authClient';
 import { EquipmentImportMode } from '../excelAdapter';
 
@@ -122,7 +132,18 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
     text: string;
   } | null>(null);
 
+  // SKU compressors integration state
+  const [isTestingSku, setIsTestingSku] = useState(false);
+  const [skuTestSnapshots, setSkuTestSnapshots] = useState<SkuTelemetrySnapshot[] | null>(null);
+  const [skuTestNotice, setSkuTestNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+  const [skuCalibNotice, setSkuCalibNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+
   const excelInputRef = useRef<HTMLInputElement>(null);
+  const skuCalibInputRef = useRef<HTMLInputElement>(null);
 
   const loadBackups = useCallback(async () => {
     setIsLoadingBackups(true);
@@ -902,6 +923,382 @@ export const EquipmentSettingsView: React.FC<EquipmentSettingsViewProps> = ({
                 </label>
               ))}
             </div>
+          </section>
+        );
+      })()}
+
+      {/* Compressor SKU TCP :1966 & Calibration Integration */}
+      {(() => {
+        const skuCfg = normalizeSkuConfigClient(settings.skuConfig);
+        const parsedCalib = skuCfg.calibrationText
+          ? parseCalibrationFileText(skuCfg.calibrationText)
+          : null;
+        const hasActiveCalibration = Boolean(
+          parsedCalib && parsedCalib.parsedNumbers >= 48 && !parsedCalib.isIdentity
+        );
+
+        const updateSku = (patch: Partial<typeof skuCfg>) =>
+          onUpdateSettings({
+            ...settings,
+            skuConfig: { ...skuCfg, ...patch },
+          });
+
+        const updateSkuUnit = (unitId: SkuUnitId, patch: Partial<SkuUnitConfig>) => {
+          const nextUnits = skuCfg.units.map((u) =>
+            u.unitId === unitId ? { ...u, ...patch } : u
+          );
+          updateSku({ units: nextUnits });
+        };
+
+        const handleTestSkuConnection = async () => {
+          setIsTestingSku(true);
+          setSkuTestNotice(null);
+          try {
+            const res = await pollSkuCompressorsOnServer();
+            setSkuTestSnapshots(res.results);
+            const okCount = res.results.filter((s) => s.online).length;
+            setSkuTestNotice({
+              type: okCount > 0 ? 'ok' : 'err',
+              text:
+                okCount > 0
+                  ? `Опрос завершён: на связи ${okCount} из ${res.results.length} КУ.`
+                  : 'Ни один компрессор СКУ не ответил по TCP :1966. Проверьте сеть 192.168.3.0/24 или маршрут Tailscale.',
+            });
+          } catch (err) {
+            setSkuTestNotice({
+              type: 'err',
+              text: err instanceof Error ? err.message : 'Ошибка проверки связи с СКУ.',
+            });
+          } finally {
+            setIsTestingSku(false);
+          }
+        };
+
+        const handleCalibrationUpload = async (file: File) => {
+          setSkuCalibNotice(null);
+          try {
+            const text = await file.text();
+            const parsed = parseCalibrationFileText(text);
+            if (parsed.parsedNumbers < 48) {
+              setSkuCalibNotice({
+                type: 'err',
+                text: `В файле «${file.name}» найдено только ${parsed.parsedNumbers} чисел (требуется 48: 24 k и 24 b).`,
+              });
+              return;
+            }
+            updateSku({
+              calibrationText: text,
+              calibrationFileName: file.name,
+            });
+            setSkuCalibNotice({
+              type: 'ok',
+              text: parsed.isIdentity
+                ? `Файл «${file.name}» загружен (48 чисел, k=1 / b=0 — сырые float).`
+                : `Калибровка из «${file.name}» применена (24 пары коэффициентов k/b).`,
+            });
+          } catch (err) {
+            setSkuCalibNotice({
+              type: 'err',
+              text:
+                err instanceof Error
+                  ? err.message
+                  : 'Не удалось прочитать файл калибровки (требуется 48 чисел).',
+            });
+          }
+        };
+
+        const snapMap = new Map<SkuUnitId, SkuTelemetrySnapshot>();
+        if (skuTestSnapshots) {
+          for (const snap of skuTestSnapshots) {
+            snapMap.set(snap.unitId, snap);
+          }
+        }
+
+        return (
+          <section className="bg-white dark:bg-[#1B1F24] border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Cpu className="w-4 h-4 text-[#0284C7] dark:text-[#38BDF8]" />
+                  <h2 className="text-sm font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                    Компрессоры СКУ (TCP :1966 и калибровка датчиков)
+                  </h2>
+                </div>
+                <p className="text-xs text-[#5B6470] dark:text-[#A7B0BA]">
+                  Одноразовый TCP-опрос по протоколу «Экран» (Qt_Kompressor v108) в сети 192.168.3.0/24 и пересчёт 25 аналоговых каналов
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isTestingSku}
+                onClick={() => void handleTestSkuConnection()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0369A1] dark:text-[#7DD3FC] bg-[#E0F2FE] dark:bg-[#162A40] border border-[#93C5FD] dark:border-[#264B73] rounded-md hover:bg-[#BAE6FD] dark:hover:bg-[#1E3A5F] disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isTestingSku ? 'animate-spin' : ''}`} />
+                {isTestingSku ? 'Проверка...' : 'Проверить связь с СКУ'}
+              </button>
+            </div>
+
+            {skuTestNotice && (
+              <div
+                className={`text-xs rounded-md px-3 py-2 border ${
+                  skuTestNotice.type === 'ok'
+                    ? 'bg-[#E0F2FE]/60 dark:bg-[#13263A] border-[#7DD3FC]/70 dark:border-[#1E446B] text-[#0C4A6E] dark:text-[#BAE6FD]'
+                    : 'bg-[#FFFBEB] dark:bg-[#2B2412] border-[#D97706]/45 text-[#92400E] dark:text-[#FCD34D]'
+                }`}
+              >
+                {skuTestNotice.text}
+              </div>
+            )}
+
+            {/* Units table */}
+            <div className="overflow-x-auto border border-[#D4DAE1] dark:border-[#3A414B] rounded-lg">
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="bg-[#F4F5F7] dark:bg-[#23282F] text-[#5B6470] dark:text-[#A7B0BA] border-b border-[#D4DAE1] dark:border-[#3A414B]">
+                    <th className="px-3 py-2 text-left font-medium w-24">Установка</th>
+                    <th className="px-3 py-2 text-left font-medium w-20">Вкл.</th>
+                    <th className="px-3 py-2 text-left font-medium w-40">IP-адрес (IPv4)</th>
+                    <th className="px-3 py-2 text-left font-medium w-24">Порт TCP</th>
+                    <th className="px-3 py-2 text-left font-medium">Имя установки в пакете</th>
+                    <th className="px-3 py-2 text-left font-medium w-56">Статус проверки</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E4E7EC] dark:divide-[#2B313A]">
+                  {skuCfg.units.map((unit) => {
+                    const snap = snapMap.get(unit.unitId);
+                    return (
+                      <tr key={unit.unitId} className="bg-white dark:bg-[#1B1F24]">
+                        <td className="px-3 py-2 font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                          {unit.label}
+                        </td>
+                        <td className="px-3 py-2">
+                          <input
+                            type="checkbox"
+                            aria-label={`Включить опрос ${unit.label}`}
+                            checked={unit.enabled}
+                            onChange={(e) =>
+                              updateSkuUnit(unit.unitId, { enabled: e.target.checked })
+                            }
+                            className="rounded border-[#BFC7D1] accent-[#0284C7]"
+                          />
+                        </td>
+                        <td className="px-3 py-2">
+                          <input
+                            type="text"
+                            value={unit.ip}
+                            onChange={(e) =>
+                              updateSkuUnit(unit.unitId, { ip: e.target.value.trim() })
+                            }
+                            placeholder="192.168.3.105"
+                            className="w-full px-2.5 py-1 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded font-mono text-xs"
+                          />
+                        </td>
+                        <td className="px-3 py-2">
+                          <input
+                            type="number"
+                            min={1024}
+                            max={65535}
+                            value={unit.port}
+                            onChange={(e) => {
+                              const p = Number(e.target.value);
+                              if (Number.isFinite(p) && p >= 1024 && p <= 65535) {
+                                updateSkuUnit(unit.unitId, { port: Math.round(p) });
+                              }
+                            }}
+                            className="w-full px-2.5 py-1 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded font-mono text-xs"
+                          />
+                        </td>
+                        <td className="px-3 py-2">
+                          <input
+                            type="text"
+                            value={unit.expectedName}
+                            onChange={(e) =>
+                              updateSkuUnit(unit.unitId, { expectedName: e.target.value })
+                            }
+                            placeholder="Shelf 720 Георгиевск №1"
+                            className="w-full px-2.5 py-1 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded text-xs"
+                          />
+                        </td>
+                        <td className="px-3 py-2 text-[11px]">
+                          {!snap ? (
+                            <span className="text-[#7A8491]">Не проверялось</span>
+                          ) : snap.online ? (
+                            <div className="flex items-center gap-1.5 text-[#15803D] dark:text-[#4ADE80]">
+                              <Wifi className="w-3.5 h-3.5 shrink-0" />
+                              <span className="font-mono tabular-nums truncate">
+                                {formatMeterHM(snap.readingMin)} · {snap.pusk ? 'ПУСК' : 'СТОП'}
+                                {snap.latencyMs !== undefined ? ` · ${snap.latencyMs}мс` : ''}
+                              </span>
+                            </div>
+                          ) : (
+                            <div
+                              className="flex items-center gap-1.5 text-[#B45309] dark:text-[#FBBF24]"
+                              title={snap.error || 'Нет ответа'}
+                            >
+                              <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate">{snap.error || 'Нет ответа'}</span>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Network & Auto-poll parameters */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">
+                  Таймаут TCP (мс)
+                </span>
+                <input
+                  type="number"
+                  min={1500}
+                  max={20000}
+                  step={500}
+                  value={skuCfg.timeoutMs}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v) && v >= 1500 && v <= 20000) {
+                      updateSku({ timeoutMs: Math.round(v) });
+                    }
+                  }}
+                  className="w-full px-3 py-1.5 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-xs"
+                />
+              </label>
+
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">
+                  Попыток при таймауте
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  max={5}
+                  step={1}
+                  value={skuCfg.retries}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v) && v >= 1 && v <= 5) {
+                      updateSku({ retries: Math.round(v) });
+                    }
+                  }}
+                  className="w-full px-3 py-1.5 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md font-mono tabular-nums text-xs"
+                />
+              </label>
+
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">
+                  Интервал фонового опроса
+                </span>
+                <select
+                  value={skuCfg.autoPollIntervalMin}
+                  disabled={!skuCfg.autoPollEnabled}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v) && v >= 1) {
+                      updateSku({ autoPollIntervalMin: Math.round(v) });
+                    }
+                  }}
+                  className="w-full px-2.5 py-1.5 bg-[#F4F5F7] dark:bg-[#23282F] text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md text-xs disabled:opacity-50"
+                >
+                  <option value={1}>Каждую 1 мин</option>
+                  <option value={5}>Каждые 5 мин</option>
+                  <option value={15}>Каждые 15 мин</option>
+                  <option value={60}>Каждый час (60 мин)</option>
+                </select>
+              </label>
+
+              <label className="inline-flex items-center gap-2 py-2 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={skuCfg.autoPollEnabled}
+                  onChange={(e) => updateSku({ autoPollEnabled: e.target.checked })}
+                  className="rounded border-[#BFC7D1] accent-[#0284C7]"
+                />
+                <span>Фоновый сбор истории СКУ</span>
+              </label>
+            </div>
+
+            {/* Calibration block */}
+            <div className="pt-3 border-t border-[#E4E7EC] dark:border-[#2B313A] flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5 text-xs">
+                <div className="font-medium text-[#121417] dark:text-[#F3F5F7]">
+                  Калибровка датчиков (Kompressor_Kalibrovka_config_prd.txt)
+                </div>
+                <div className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA]">
+                  {hasActiveCalibration ? (
+                    <>
+                      Активна калибровка из{' '}
+                      <span className="font-mono text-[#121417] dark:text-[#F3F5F7]">
+                        {skuCfg.calibrationFileName || 'Kompressor_Kalibrovka_config_prd.txt'}
+                      </span>{' '}
+                      (24 пары k/b).
+                    </>
+                  ) : (
+                    <>
+                      Сейчас используются единичные коэффициенты (k=1.0, b=0.0 — сырые float).
+                      Моточасы и флаги ПУСК точны без калибровки.
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={skuCalibInputRef}
+                  type="file"
+                  accept=".txt,.cfg,.conf,.csv,text/plain"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) {
+                      void handleCalibrationUpload(file);
+                    }
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => skuCalibInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#121417] dark:text-[#F3F5F7] bg-[#F4F5F7] dark:bg-[#23282F] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md hover:bg-[#ECEFF2] dark:hover:bg-[#2B313A]"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Загрузить калибровку (.txt)
+                </button>
+                {skuCfg.calibrationText && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateSku({ calibrationText: undefined, calibrationFileName: undefined });
+                      setSkuCalibNotice({
+                        type: 'ok',
+                        text: 'Калибровка сброшена на единичные коэффициенты (k=1.0, b=0.0).',
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] border border-[#D4DAE1] dark:border-[#3A414B] rounded-md"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Сбросить
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {skuCalibNotice && (
+              <div
+                className={`text-xs rounded-md px-3 py-2 border ${
+                  skuCalibNotice.type === 'ok'
+                    ? 'bg-[#E0F2FE]/60 dark:bg-[#13263A] border-[#7DD3FC]/70 dark:border-[#1E446B] text-[#0C4A6E] dark:text-[#BAE6FD]'
+                    : 'bg-[#FEF2F2] dark:bg-[#2A1519] border-[#FCA5A5]/60 text-[#B91C1C] dark:text-[#FCA5A5]'
+                }`}
+              >
+                {skuCalibNotice.text}
+              </div>
+            )}
           </section>
         );
       })()}

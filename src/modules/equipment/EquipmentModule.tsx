@@ -44,6 +44,7 @@ import { EquipmentSettingsView } from './components/EquipmentSettingsView';
 import { EquipmentDensityControlView } from './components/EquipmentDensityControlView';
 import { EquipmentDowntimesView } from './components/EquipmentDowntimesView';
 import { ShelfRealizationModal } from './components/ShelfRealizationModal';
+import { SkuImportModal } from './components/SkuImportModal';
 import { ShiftHandoffPanel } from './components/ShiftHandoffPanel';
 import {
   EquipmentPivotSheetsView,
@@ -101,6 +102,11 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [shelfModalOpen, setShelfModalOpen] = useState(false);
   const [shelfModalPreset, setShelfModalPreset] = useState<{
+    isoDate: string;
+    shiftKind?: EquipmentShiftKind;
+  } | null>(null);
+  const [skuModalOpen, setSkuModalOpen] = useState(false);
+  const [skuModalPreset, setSkuModalPreset] = useState<{
     isoDate: string;
     shiftKind?: EquipmentShiftKind;
   } | null>(null);
@@ -895,6 +901,10 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
                   setShelfModalPreset(preset);
                   setShelfModalOpen(true);
                 }}
+                onOpenFullSkuModal={(preset) => {
+                  setSkuModalPreset(preset);
+                  setSkuModalOpen(true);
+                }}
                 onClose={() => setHandoffOpen(false)}
               />
             )}
@@ -923,6 +933,10 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
             onOpenShelfModal={(preset) => {
               setShelfModalPreset(preset || null);
               setShelfModalOpen(true);
+            }}
+            onOpenSkuModal={(preset) => {
+              setSkuModalPreset(preset || null);
+              setSkuModalOpen(true);
             }}
           />
         )}
@@ -1040,6 +1054,20 @@ export const EquipmentModule: React.FC<EquipmentModuleProps> = ({
             }
           }}
           onApplyShifts={handleApplyShelfShifts}
+        />
+      )}
+
+      {skuModalOpen && (
+        <SkuImportModal
+          isOpen={skuModalOpen}
+          userRole={userRole}
+          todayIso={todayIso}
+          operatorWindow={operatorWindow}
+          entries={doc.entries}
+          preset={skuModalPreset}
+          onClose={() => setSkuModalOpen(false)}
+          onApplyServerDoc={handleApplyServerDoc}
+          onNotify={showNotice}
         />
       )}
     </div>

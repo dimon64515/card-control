@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   CloudDownload,
+  Cpu,
   RefreshCw,
   X,
 } from 'lucide-react';
@@ -32,7 +33,10 @@ import {
   parseShelfShiftBundles,
   summarizeShelfBundleDiagnostics,
 } from '../shelfRealization';
-import { getOperatorEditRangeClient } from '../storageClient';
+import {
+  getOperatorEditRangeClient,
+  pollSkuCompressorsOnServer,
+} from '../storageClient';
 import { authFetch, UserRole } from '../../../lib/authClient';
 import { PersonnelCombobox } from './PersonnelCombobox';
 
@@ -43,6 +47,7 @@ interface ShiftHandoffPanelProps {
   shelfConfigured: boolean;
   onSaveShift: (entry: EquipmentShiftEntry) => Promise<boolean>;
   onOpenFullShelfModal: (preset: { isoDate: string; shiftKind: EquipmentShiftKind }) => void;
+  onOpenFullSkuModal: (preset: { isoDate: string; shiftKind: EquipmentShiftKind }) => void;
   onClose: () => void;
 }
 
@@ -75,6 +80,7 @@ export const ShiftHandoffPanel: React.FC<ShiftHandoffPanelProps> = ({
   shelfConfigured,
   onSaveShift,
   onOpenFullShelfModal,
+  onOpenFullSkuModal,
   onClose,
 }) => {
   const canEditAllDays = userRole === 'admin' || userRole === 'manager';
@@ -98,9 +104,13 @@ export const ShiftHandoffPanel: React.FC<ShiftHandoffPanelProps> = ({
   const [stmtRaw, setStmtRaw] = useState('');
   const [realizationSource, setRealizationSource] = useState<'manual' | 'shelf'>('manual');
   const [realizationSyncedAt, setRealizationSyncedAt] = useState<string | undefined>(undefined);
+  const [kuSource, setKuSource] = useState<'manual' | 'sku_live' | 'sku_csv'>('manual');
+  const [kuSyncedAt, setKuSyncedAt] = useState<string | undefined>(undefined);
 
   const [isSyncingShelf, setIsSyncingShelf] = useState(false);
   const [shelfMsg, setShelfMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [isSyncingSku, setIsSyncingSku] = useState(false);
+  const [skuMsg, setSkuMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [plannedCrew, setPlannedCrew] = useState<{
     hasSchedule: boolean;
@@ -189,6 +199,7 @@ export const ShiftHandoffPanel: React.FC<ShiftHandoffPanelProps> = ({
   // Populate form whenever target shift changes
   useEffect(() => {
     setShelfMsg(null);
+    setSkuMsg(null);
     if (existingEntry) {
       setMachinist(existingEntry.machinist || '');
       setFiller(existingEntry.filler || '');
@@ -222,6 +233,8 @@ export const ShiftHandoffPanel: React.FC<ShiftHandoffPanelProps> = ({
       );
       setRealizationSource(existingEntry.realizationSource || 'manual');
       setRealizationSyncedAt(existingEntry.realizationSyncedAt);
+      setKuSource(existingEntry.kuSource || 'manual');
+      setKuSyncedAt(existingEntry.kuSyncedAt);
     } else {
       setMachinist('');
       setFiller('');
@@ -237,6 +250,8 @@ export const ShiftHandoffPanel: React.FC<ShiftHandoffPanelProps> = ({
       setStmtRaw('');
       setRealizationSource('manual');
       setRealizationSyncedAt(undefined);
+      setKuSource('manual');
+      setKuSyncedAt(undefined);
     }
   }, [existingEntry, isoDate, shiftKind]);
 
@@ -450,6 +465,53 @@ export const ShiftHandoffPanel: React.FC<ShiftHandoffPanelProps> = ({
     }
   };
 
+  const handleOneClickSkuSync = async () => {
+    setIsSyncingSku(true);
+    setSkuMsg(null);
+    try {
+      const res = await pollSkuCompressorsOnServer();
+      const onlineParts: string[] = [];
+      const offlineParts: string[] = [];
+
+      for (const snap of res.results) {
+        const label = snap.unitId === 'ku1' ? 'КУ 1' : snap.unitId === 'ku2' ? 'КУ 2' : 'КУ 3';
+        if (snap.online && snap.readingMin !== null) {
+          const formatted = formatMeterHM(snap.readingMin);
+          if (snap.unitId === 'ku1') setKu1Raw(formatted);
+          if (snap.unitId === 'ku2') setKu2Raw(formatted);
+          if (snap.unitId === 'ku3') setKu3Raw(formatted);
+          onlineParts.push(`${label}: ${formatted}`);
+        } else {
+          offlineParts.push(`${label} (${snap.error || 'нет ответа'})`);
+        }
+      }
+
+      if (onlineParts.length > 0) {
+        setKuSource('sku_live');
+        setKuSyncedAt(res.polledAt || new Date().toISOString());
+        setSkuMsg({
+          type: offlineParts.length > 0 ? 'err' : 'ok',
+          text:
+            offlineParts.length > 0
+              ? `Снято: ${onlineParts.join(', ')}. Без ответа: ${offlineParts.join('; ')}.`
+              : `Снято с СКУ: ${onlineParts.join(' · ')}. Нажмите «Сохранить смену».`,
+        });
+      } else {
+        setSkuMsg({
+          type: 'err',
+          text: `СКУ не ответили по TCP :1966 (${offlineParts.join('; ') || 'проверьте сеть 192.168.3.0/24'}). Можно загрузить kompressor_watch.csv через «Окно СКУ».`,
+        });
+      }
+    } catch (err) {
+      setSkuMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Ошибка опроса компрессоров СКУ.',
+      });
+    } finally {
+      setIsSyncingSku(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSaving(true);
@@ -474,6 +536,8 @@ export const ShiftHandoffPanel: React.FC<ShiftHandoffPanelProps> = ({
         uzgDirectM3: live.uzg,
         realizationSource,
         realizationSyncedAt,
+        kuSource,
+        kuSyncedAt,
       };
       const ok = await onSaveShift(entry);
       if (ok) {
@@ -643,49 +707,108 @@ export const ShiftHandoffPanel: React.FC<ShiftHandoffPanelProps> = ({
             </div>
 
             {/* Compressor meters KU 1, 2, 3 */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {[
-                {
-                  label: 'КУ 1 (ЧЧЧЧЧ:ММ)',
-                  val: ku1Raw,
-                  setVal: setKu1Raw,
-                  prev: prevMeters.ku1,
-                  delta: live.ku1Delta,
-                },
-                {
-                  label: 'КУ 2 (ЧЧЧЧЧ:ММ)',
-                  val: ku2Raw,
-                  setVal: setKu2Raw,
-                  prev: prevMeters.ku2,
-                  delta: live.ku2Delta,
-                },
-                {
-                  label: 'КУ 3 (ЧЧЧЧЧ:ММ)',
-                  val: ku3Raw,
-                  setVal: setKu3Raw,
-                  prev: prevMeters.ku3,
-                  delta: live.ku3Delta,
-                },
-              ].map((ku) => (
-                <label key={ku.label} className="space-y-1 text-xs">
-                  <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">{ku.label}</span>
-                  <input
-                    type="text"
-                    value={ku.val}
-                    onChange={(e) => ku.setVal(e.target.value)}
-                    placeholder={ku.prev !== null ? formatMeterHM(ku.prev) : '0:00'}
-                    className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-[#FDF8D6]/60 dark:bg-[#2E2B14]/70 text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md outline-none focus:border-[#E6C800]"
-                  />
-                  <span className="flex items-center justify-between text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
-                    <span>Пред: {ku.prev !== null ? formatMeterHM(ku.prev) : '—'}</span>
-                    {ku.delta !== null && (
-                      <span className="text-[#2E8B3C] dark:text-[#46B958] font-medium">
-                        +{formatDurationHMS(ku.delta)}
-                      </span>
-                    )}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                    Счётчики компрессоров (КУ)
                   </span>
-                </label>
-              ))}
+                  {(kuSource === 'sku_live' || kuSource === 'sku_csv') && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0369A1] dark:text-[#38BDF8]">
+                      <CheckCircle2 className="w-3 h-3" />
+                      {kuSource === 'sku_live' ? 'из СКУ' : 'из CSV СКУ'}
+                    </span>
+                  )}
+                </div>
+                <div className="inline-flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isSyncingSku}
+                    onClick={() => void handleOneClickSkuSync()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold bg-[#E0F2FE] dark:bg-[#162A40] text-[#0369A1] dark:text-[#7DD3FC] border border-[#93C5FD] dark:border-[#264B73] hover:bg-[#BAE6FD] dark:hover:bg-[#1E3A5F] rounded-md transition-colors disabled:opacity-50"
+                  >
+                    {isSyncingSku ? (
+                      <RefreshCw className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Cpu className="w-3 h-3" />
+                    )}
+                    {isSyncingSku ? 'Опрос СКУ...' : 'Снять с СКУ'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenFullSkuModal({ isoDate, shiftKind })}
+                    className="text-[11px] font-medium text-[#5B6470] dark:text-[#A7B0BA] hover:text-[#121417] dark:hover:text-[#F3F5F7] underline-offset-2 hover:underline"
+                  >
+                    Окно СКУ / CSV
+                  </button>
+                </div>
+              </div>
+
+              {skuMsg && (
+                <div
+                  className={`rounded-md px-2.5 py-1.5 text-[11px] border ${
+                    skuMsg.type === 'ok'
+                      ? 'bg-[#E0F2FE]/70 dark:bg-[#13263A] border-[#7DD3FC]/70 dark:border-[#1E446B] text-[#0C4A6E] dark:text-[#BAE6FD]'
+                      : 'bg-[#FFFBEB] dark:bg-[#2B2412] border-[#D97706]/45 text-[#92400E] dark:text-[#FCD34D]'
+                  }`}
+                >
+                  {skuMsg.text}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {[
+                  {
+                    label: 'КУ 1 (ЧЧЧЧЧ:ММ)',
+                    val: ku1Raw,
+                    setVal: (v: string) => {
+                      setKu1Raw(v);
+                      setKuSource('manual');
+                    },
+                    prev: prevMeters.ku1,
+                    delta: live.ku1Delta,
+                  },
+                  {
+                    label: 'КУ 2 (ЧЧЧЧЧ:ММ)',
+                    val: ku2Raw,
+                    setVal: (v: string) => {
+                      setKu2Raw(v);
+                      setKuSource('manual');
+                    },
+                    prev: prevMeters.ku2,
+                    delta: live.ku2Delta,
+                  },
+                  {
+                    label: 'КУ 3 (ЧЧЧЧЧ:ММ)',
+                    val: ku3Raw,
+                    setVal: (v: string) => {
+                      setKu3Raw(v);
+                      setKuSource('manual');
+                    },
+                    prev: prevMeters.ku3,
+                    delta: live.ku3Delta,
+                  },
+                ].map((ku) => (
+                  <label key={ku.label} className="space-y-1 text-xs">
+                    <span className="font-medium text-[#5B6470] dark:text-[#A7B0BA]">{ku.label}</span>
+                    <input
+                      type="text"
+                      value={ku.val}
+                      onChange={(e) => ku.setVal(e.target.value)}
+                      placeholder={ku.prev !== null ? formatMeterHM(ku.prev) : '0:00'}
+                      className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-[#FDF8D6]/60 dark:bg-[#2E2B14]/70 text-[#121417] dark:text-[#F3F5F7] border border-[#BFC7D1] dark:border-[#3A414B] rounded-md outline-none focus:border-[#E6C800]"
+                    />
+                    <span className="flex items-center justify-between text-[11px] font-mono tabular-nums text-[#5B6470] dark:text-[#A7B0BA]">
+                      <span>Пред: {ku.prev !== null ? formatMeterHM(ku.prev) : '—'}</span>
+                      {ku.delta !== null && (
+                        <span className="text-[#2E8B3C] dark:text-[#46B958] font-medium">
+                          +{formatDurationHMS(ku.delta)}
+                        </span>
+                      )}
+                    </span>
+                  </label>
+                ))}
+              </div>
             </div>
 
             {/* Electricity & UZG */}

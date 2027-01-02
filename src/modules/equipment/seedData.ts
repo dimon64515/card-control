@@ -1,6 +1,7 @@
 import { EquipmentJournalDocument, EquipmentSettings } from './types';
 import { createDefaultDensityControlState } from './densityEngine';
 import { createInitialDowntimeRecords } from './downtimeEngine';
+import { DEFAULT_SKU_CONFIG } from './skuEngine';
 
 export const DEFAULT_EQUIPMENT_SETTINGS: EquipmentSettings = {
   elecMultiplier: 200,
@@ -47,6 +48,10 @@ export const DEFAULT_EQUIPMENT_SETTINGS: EquipmentSettings = {
     warnBeforeHours: 60,
     lastToOverrideHours: {},
   },
+  skuConfig: {
+    ...DEFAULT_SKU_CONFIG,
+    units: DEFAULT_SKU_CONFIG.units.map((u) => ({ ...u })),
+  },
 };
 
 export function createEmptyEquipmentJournal(): EquipmentJournalDocument {
@@ -78,6 +83,10 @@ export function createEmptyEquipmentJournal(): EquipmentJournalDocument {
         intervalHours: 500,
         warnBeforeHours: 60,
         lastToOverrideHours: {},
+      },
+      skuConfig: {
+        ...DEFAULT_SKU_CONFIG,
+        units: DEFAULT_SKU_CONFIG.units.map((u) => ({ ...u })),
       },
     },
     entries: [],

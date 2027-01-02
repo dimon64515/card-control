@@ -328,12 +328,15 @@ export function AnnualSchedulePrintForm({
 }: AnnualSchedulePrintFormProps) {
   const { year, annualNormHours, monthlyNorms, filledMonthsCount, rows } = metrics;
   const allFilled = filledMonthsCount === 12;
+  const visibleGroups = groups.filter((group) =>
+    rows.some((r) => r.employee.groupId === group.id)
+  );
   let seq = 0;
 
   return (
-    <div className="schedule-print-sheet bg-white text-black">
-      <div className="text-center mb-2 leading-tight">
-        <div className="text-[13pt] font-bold">
+    <div className="schedule-print-sheet bg-white text-black w-full">
+      <div className="text-center mb-2 leading-[1.2]">
+        <div className="text-[13pt] font-bold tracking-tight">
           Годовой контроль нормы рабочего времени
         </div>
         <div className="text-[11pt] font-bold">
@@ -342,88 +345,102 @@ export function AnnualSchedulePrintForm({
         <div className="text-[11pt] font-bold">{header.organization}</div>
       </div>
 
-      <table className="schedule-print-table w-full border-collapse">
+      <table className="schedule-print-table w-full border-collapse table-fixed">
+        <colgroup>
+          <col style={{ width: '2.4%' }} />
+          <col style={{ width: '16.0%' }} />
+          <col style={{ width: '13.0%' }} />
+          {SHORT_MONTHS_RU.map((label) => (
+            <col key={label} style={{ width: '4.2%' }} />
+          ))}
+          <col style={{ width: '4.7%' }} />
+          <col style={{ width: '4.3%' }} />
+          <col style={{ width: '4.6%' }} />
+          <col style={{ width: '4.6%' }} />
+        </colgroup>
         <thead>
           <tr>
-            <th className="sp-th sp-thick-top sp-thick-left sp-thick-bottom text-[7.5pt] font-bold w-6">
+            <th className="sp-th sp-thick-top sp-thick-left sp-thick-bottom text-center text-[7.5pt] font-bold">
               №
             </th>
-            <th className="sp-th sp-thick-top sp-thick-bottom text-[7.5pt] font-bold text-left pl-1">
+            <th className="sp-th sp-thick-top sp-thick-bottom text-left pl-1.5 text-[7.5pt] font-bold">
               ФИО
             </th>
-            <th className="sp-th sp-thick-top sp-thick-bottom text-[7.5pt] font-bold">
+            <th className="sp-th sp-thick-top sp-thick-bottom text-left pl-1.5 text-[7.5pt] font-bold">
               Должность
             </th>
             {SHORT_MONTHS_RU.map((label, i) => (
               <th
                 key={label}
-                className="sp-th sp-thick-top sp-thick-bottom text-[7pt] font-bold text-center w-9"
+                className="sp-th sp-thick-top sp-thick-bottom text-[7pt] font-bold text-center py-0.5"
               >
                 <div>{label}</div>
                 <div className="text-[6pt] font-normal">({monthlyNorms[i]})</div>
               </th>
             ))}
-            <th className="sp-th sp-thick-top sp-thick-bottom sp-thick-left text-[7.5pt] font-bold w-11">
+            <th className="sp-th sp-thick-top sp-thick-bottom sp-thick-left text-center text-[7.5pt] font-bold">
               Факт
             </th>
-            <th className="sp-th sp-thick-top sp-thick-bottom text-[7.5pt] font-bold w-10">
+            <th className="sp-th sp-thick-top sp-thick-bottom text-center text-[7.5pt] font-bold">
               Ночн.
             </th>
-            <th className="sp-th sp-thick-top sp-thick-bottom text-[7.5pt] font-bold w-11">
+            <th className="sp-th sp-thick-top sp-thick-bottom text-center text-[7pt] font-bold leading-tight">
               {allFilled ? 'Норма' : `Норма (${filledMonthsCount}м)`}
             </th>
-            <th className="sp-th sp-thick-top sp-thick-right sp-thick-bottom text-[7.5pt] font-bold w-12">
+            <th className="sp-th sp-thick-top sp-thick-right sp-thick-bottom text-center text-[7.5pt] font-bold">
               Баланс
             </th>
           </tr>
         </thead>
         <tbody>
-          {groups.map((group) => {
+          {visibleGroups.map((group, gIdx) => {
             const groupRows = rows.filter((r) => r.employee.groupId === group.id);
-            if (groupRows.length === 0) return null;
+            const isLastGroup = gIdx === visibleGroups.length - 1;
             return (
               <Fragment key={group.id}>
                 <tr>
                   <td
                     colSpan={19}
-                    className="sp-td sp-thick-left sp-thick-right font-bold text-[7.5pt] pl-1.5"
+                    className="sp-td sp-thick-left sp-thick-right font-bold text-[7.5pt] pl-1.5 py-0.5"
                     style={{ backgroundColor: '#EFEFEF' }}
                   >
                     {group.name}
                   </td>
                 </tr>
-                {groupRows.map((row) => {
+                {groupRows.map((row, rIdx) => {
                   seq += 1;
+                  const isVeryLastRow = isLastGroup && rIdx === groupRows.length - 1;
+                  const bottomCls = isVeryLastRow ? 'sp-thick-bottom' : '';
                   return (
                     <tr key={row.employee.id}>
-                      <td className="sp-td sp-thick-left text-center text-[7.5pt] py-1">
+                      <td className={`sp-td sp-thick-left ${bottomCls} text-center text-[7.5pt] py-1`}>
                         {seq}
                       </td>
-                      <td className="sp-td font-bold text-[7.5pt] pl-1 py-1">
+                      <td className={`sp-td ${bottomCls} font-bold text-[7.5pt] pl-1.5 pr-1 py-1 leading-[1.15]`}>
                         {row.employee.fullName}
                       </td>
-                      <td className="sp-td text-[7pt] pl-1 py-1">
+                      <td className={`sp-td ${bottomCls} text-[7pt] pl-1.5 pr-1 py-1 leading-[1.15]`}>
                         {row.employee.position}
                       </td>
                       {row.months.map((mc) => (
                         <td
                           key={mc.monthKey}
-                          className="sp-td text-center text-[7.5pt] py-1"
+                          className={`sp-td ${bottomCls} text-center text-[7.5pt] py-1`}
                         >
                           {mc.filled ? mc.totalHours : '—'}
                         </td>
                       ))}
-                      <td className="sp-td sp-thick-left text-center font-bold text-[8pt] py-1">
+                      <td className={`sp-td sp-thick-left ${bottomCls} text-center font-bold text-[8pt] py-1`}>
                         {row.yearTotalHours}
                       </td>
-                      <td className="sp-td text-center text-[7.5pt] py-1">
+                      <td className={`sp-td ${bottomCls} text-center text-[7.5pt] py-1`}>
                         {row.yearNightHours}
                       </td>
-                      <td className="sp-td text-center text-[7.5pt] py-1">
+                      <td className={`sp-td ${bottomCls} text-center text-[7.5pt] py-1`}>
                         {row.effectiveNormHours}
                       </td>
                       <td
-                        className="sp-td sp-thick-right text-center font-bold text-[8pt] py-1"
+                        className={`sp-td sp-thick-right ${bottomCls} text-center font-bold text-[8pt] py-1`}
                         style={
                           Math.abs(row.deviationHours) > 40
                             ? { color: '#C00000' }
@@ -441,11 +458,12 @@ export function AnnualSchedulePrintForm({
         </tbody>
       </table>
 
-      <div className="mt-5 flex items-end gap-10 text-[9.5pt] font-bold pl-1">
+      <div className="mt-5 flex items-end gap-8 text-[9.5pt] font-bold pl-1 break-inside-avoid">
         <span>{header.directorTitle}</span>
-        <span className="inline-block w-40 border-b border-black translate-y-[-2px]" />
+        <span className="inline-block w-44 border-b border-black translate-y-[-2px]" />
         <span>{header.directorName}</span>
       </div>
     </div>
   );
 }
+
