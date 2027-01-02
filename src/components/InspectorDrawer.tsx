@@ -15,6 +15,7 @@ import {
   formatShortDateTimeFromUtcMs,
 } from '../lib/formatters';
 import { CardStatusText, RiskLevelText, shiftTypeRuLabel } from './StatusText';
+import { isBehaviorFlagCode } from '../lib/cardBehaviorAnalyzer';
 
 interface InspectorDrawerProps {
   target: InspectorTarget;
@@ -246,31 +247,78 @@ export function InspectorDrawer({
                     </div>
                   </div>
 
-                  {/* Triggered Flags */}
-                  {cardSummary.flags.length > 0 && (
+                  {/* Automatic Behavioral Profile & Anomalies */}
+                  {cardSummary.behavior && (
                     <div className="space-y-2 pb-5 border-b border-[#D4DAE1] dark:border-[#3A414B]">
-                      <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">Сработавшие правила</h3>
-                      <div className="space-y-1.5">
-                        {cardSummary.flags.map((f) => (
-                          <div
-                            key={f.code}
-                            className="flex items-baseline justify-between gap-3 text-xs py-1"
-                          >
-                            <span
-                              className={
-                                f.severity === 'high'
-                                  ? 'font-semibold text-[#DC2626] dark:text-[#F87171]'
-                                  : 'font-semibold text-[#9A7B00] dark:text-[#E6C800]'
-                              }
-                            >
-                              {f.label}
-                            </span>
-                            <span className="text-[#5B6470] dark:text-[#A7B0BA] text-right">{f.detail}</span>
-                          </div>
-                        ))}
+                      <div className="flex items-baseline justify-between gap-3">
+                        <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                          Поведение карты
+                        </h3>
+                        <span className="text-[11px] text-[#5B6470] dark:text-[#A7B0BA] text-right">
+                          {cardSummary.behavior.habitSummary}
+                        </span>
                       </div>
+                      {cardSummary.behavior.anomalies.length > 0 && (
+                        <div className="space-y-1.5 pt-0.5">
+                          {cardSummary.behavior.anomalies.map((a) => (
+                            <div
+                              key={a.code}
+                              className="flex items-baseline justify-between gap-3 text-xs py-1"
+                            >
+                              <span
+                                className={
+                                  a.severity === 'high'
+                                    ? 'font-semibold text-[#DC2626] dark:text-[#F87171] whitespace-nowrap'
+                                    : 'font-semibold text-[#9A7B00] dark:text-[#E6C800] whitespace-nowrap'
+                                }
+                              >
+                                {a.label}
+                              </span>
+                              <span className="text-[#5B6470] dark:text-[#A7B0BA] text-right">
+                                {a.detail}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
+
+                  {/* Triggered Threshold Rules (excluding behavioral flags already shown above) */}
+                  {(() => {
+                    const ruleFlags = cardSummary.flags.filter(
+                      (f) => !isBehaviorFlagCode(f.code)
+                    );
+                    if (ruleFlags.length === 0) return null;
+                    return (
+                      <div className="space-y-2 pb-5 border-b border-[#D4DAE1] dark:border-[#3A414B]">
+                        <h3 className="text-xs font-semibold text-[#121417] dark:text-[#F3F5F7]">
+                          Сработавшие правила
+                        </h3>
+                        <div className="space-y-1.5">
+                          {ruleFlags.map((f) => (
+                            <div
+                              key={f.code}
+                              className="flex items-baseline justify-between gap-3 text-xs py-1"
+                            >
+                              <span
+                                className={
+                                  f.severity === 'high'
+                                    ? 'font-semibold text-[#DC2626] dark:text-[#F87171]'
+                                    : 'font-semibold text-[#9A7B00] dark:text-[#E6C800]'
+                                }
+                              >
+                                {f.label}
+                              </span>
+                              <span className="text-[#5B6470] dark:text-[#A7B0BA] text-right">
+                                {f.detail}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Operator Concentration Breakdown */}
                   {cardSummary.fillerBreakdown.length > 0 && (
@@ -324,11 +372,30 @@ export function InspectorDrawer({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#D4DAE1] dark:divide-[#2B313A]">
-                          {cardReceipts.map((r) => (
-                            <tr key={r.id} className="hover:bg-[#F4F5F7] dark:hover:bg-[#23282F]">
+                          {cardReceipts.map((r) => {
+                            const behaviorFlags = r.flags.filter((f) => isBehaviorFlagCode(f.code));
+                            const hasHighBehavior = behaviorFlags.some((f) => f.severity === 'high');
+                            const rowBg = r.isBehaviorAnomaly
+                              ? hasHighBehavior
+                                ? 'bg-[#FEE2E2]/45 dark:bg-[#F87171]/[0.09] hover:bg-[#FEE2E2]/70 dark:hover:bg-[#F87171]/[0.14]'
+                                : 'bg-[#FEF3C7]/45 dark:bg-[#E6C800]/[0.08] hover:bg-[#FEF3C7]/70 dark:hover:bg-[#E6C800]/[0.13]'
+                              : 'hover:bg-[#F4F5F7] dark:hover:bg-[#23282F]';
+                            return (
+                            <tr key={r.id} className={rowBg}>
                               <td className="py-2 px-3 font-mono tabular-nums text-[#121417] dark:text-[#F3F5F7] whitespace-nowrap">
                                 {formatShortDateTimeFromUtcMs(r.timestampMs)}
                                 <div className="text-[10px] text-[#7A8491] dark:text-[#7B8591]">№ {r.docNumber}</div>
+                                {behaviorFlags.length > 0 && (
+                                  <div
+                                    className={`text-[10px] font-sans font-medium mt-0.5 ${
+                                      hasHighBehavior
+                                        ? 'text-[#DC2626] dark:text-[#F87171]'
+                                        : 'text-[#9A7B00] dark:text-[#E6C800]'
+                                    }`}
+                                  >
+                                    {behaviorFlags.map((f) => f.label).join(' · ')}
+                                  </div>
+                                )}
                               </td>
                               <td className="py-2 px-2 text-right font-mono tabular-nums whitespace-nowrap">
                                 {r.prevCardGapSec !== null ? (
@@ -373,7 +440,8 @@ export function InspectorDrawer({
                                 </div>
                               </td>
                             </tr>
-                          ))}
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>

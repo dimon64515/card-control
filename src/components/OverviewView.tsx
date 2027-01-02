@@ -62,6 +62,7 @@ interface ScopedCardRow {
   topFillerCount: number;
   uniqueFillersCount: number;
   flaggedCount: number;
+  behaviorAnomalyCount: number;
   globalCard: CardSummary | undefined;
   riskLevel: RiskLevel;
 }
@@ -333,6 +334,7 @@ export function OverviewView({
       let cashExactCount = 0;
       let rapidRepeatCount = 0;
       let flaggedCount = 0;
+      let behaviorAnomalyCount = 0;
       let minGapSec: number | null = null;
 
       for (let i = 0; i < list.length; i++) {
@@ -344,6 +346,7 @@ export function OverviewView({
         if (r.isCashExactDiscount) cashExactCount++;
         if (r.isRapidRepeat) rapidRepeatCount++;
         if (r.flags.length > 0) flaggedCount++;
+        if (r.isBehaviorAnomaly) behaviorAnomalyCount++;
         if (r.fillerName) {
           fillerCounts.set(r.fillerName, (fillerCounts.get(r.fillerName) ?? 0) + 1);
         }
@@ -384,6 +387,7 @@ export function OverviewView({
         topFillerCount,
         uniqueFillersCount: fillerCounts.size,
         flaggedCount,
+        behaviorAnomalyCount,
         globalCard,
         riskLevel,
       });
@@ -404,6 +408,16 @@ export function OverviewView({
         (c) => c.riskLevel === 'high' || c.riskLevel === 'medium'
       ).length,
     [scopedCards]
+  );
+
+  const behaviorCardsInScopeCount = useMemo(
+    () =>
+      scopedCards.filter(
+        (c) =>
+          c.globalCard?.status !== 'whitelist' &&
+          (c.behaviorAnomalyCount > 0 || (!activeShift && Boolean(c.globalCard?.behavior?.hasAnomaly)))
+      ).length,
+    [scopedCards, activeShift]
   );
 
   // Apply table search & visibility checkboxes
@@ -641,6 +655,14 @@ export function OverviewView({
               >
                 {formatInt(scopeStats.rapidRepeatCount)}
               </span>
+              {behaviorCardsInScopeCount > 0 && (
+                <>
+                  {' · '}Нетипичных:{' '}
+                  <span className="text-[#9A7B00] dark:text-[#E6C800] font-semibold">
+                    {formatInt(behaviorCardsInScopeCount)}
+                  </span>
+                </>
+              )}
             </p>
           </div>
 
@@ -954,10 +976,15 @@ export function OverviewView({
                   const hasFastGap = row.rapidRepeatCount > 0;
                   const topFlagText =
                     row.globalCard?.comment ||
-                    row.globalCard?.flags
-                      .slice(0, 2)
-                      .map((f) => f.label)
-                      .join(' · ') ||
+                    (row.globalCard?.behavior?.anomalies.length
+                      ? row.globalCard.behavior.anomalies
+                          .slice(0, 2)
+                          .map((a) => a.label)
+                          .join(' · ')
+                      : row.globalCard?.flags
+                          .slice(0, 2)
+                          .map((f) => f.label)
+                          .join(' · ')) ||
                     '';
 
                   return (

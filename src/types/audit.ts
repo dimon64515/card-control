@@ -6,6 +6,12 @@ export type CardStatus = 'normal' | 'whitelist' | 'watch' | 'abuse';
 
 export type RiskLevel = 'none' | 'low' | 'medium' | 'high' | 'whitelist';
 
+export type BehaviorFlagCode =
+  | 'behavior_time'
+  | 'behavior_frequency'
+  | 'behavior_cashier'
+  | 'behavior_payment';
+
 export type RiskFlagCode =
   | 'rapid_repeat'
   | 'shift_repeat'
@@ -13,6 +19,7 @@ export type RiskFlagCode =
   | 'cash_discount_change'
   | 'operator_concentration'
   | 'night_burst'
+  | BehaviorFlagCode
   | 'manual_watch'
   | 'manual_abuse';
 
@@ -117,6 +124,24 @@ export interface RiskFlag {
   severity: 'medium' | 'high';
 }
 
+export interface CardBehaviorAnomaly {
+  code: BehaviorFlagCode;
+  label: string;
+  detail: string;
+  severity: 'medium' | 'high';
+  receiptIds: string[];
+  suspectFillerName: string | null;
+}
+
+export interface CardBehaviorSummary {
+  habitSummary: string;
+  typicalHours: number[];
+  medianGapSec: number | null;
+  anomalies: CardBehaviorAnomaly[];
+  anomalyReceiptIds: string[];
+  hasAnomaly: boolean;
+}
+
 export interface EnrichedReceipt extends Receipt {
   shiftKey: string;
   shiftDateStr: string;
@@ -129,6 +154,7 @@ export interface EnrichedReceipt extends Receipt {
   isRapidRepeat: boolean;
   isCashExactDiscount: boolean;
   isDeepNight: boolean;
+  isBehaviorAnomaly: boolean;
   cardStatus: CardStatus;
   flags: RiskFlag[];
   riskLevel: RiskLevel;
@@ -163,6 +189,7 @@ export interface CardSummary {
   assignedFillersCount: number;
   fillerBreakdown: FillerCardShare[];
   flags: RiskFlag[];
+  behavior: CardBehaviorSummary | null;
   riskScore: number;
   riskLevel: RiskLevel;
   firstSeenMs: number;
@@ -249,6 +276,7 @@ export interface AuditKpis {
   flaggedReceiptsCount: number;
   flaggedCardsCount: number;
   highRiskCardsCount: number;
+  behaviorAnomalyCardsCount: number;
   rapidRepeatEventsCount: number;
   cashExactDiscountCount: number;
   riskDiscountSum: number;

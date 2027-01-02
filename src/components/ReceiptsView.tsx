@@ -19,7 +19,7 @@ const PAGE_SIZE = 50;
 
 export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
   const [search, setSearch] = useState('');
-  const [riskFilter, setRiskFilter] = useState<'all' | 'flagged' | 'rapid' | 'cash5'>('all');
+  const [riskFilter, setRiskFilter] = useState<'all' | 'flagged' | 'behavior' | 'rapid' | 'cash5'>('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'cash' | 'card'>('all');
   const [shiftFilter, setShiftFilter] = useState<'all' | 'day' | 'night'>('all');
   const [fillerFilter, setFillerFilter] = useState<string>('all');
@@ -37,6 +37,7 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
     const q = search.trim().toLowerCase();
     return analysis.receipts.filter((r) => {
       if (riskFilter === 'flagged' && r.riskLevel !== 'high' && r.riskLevel !== 'medium') return false;
+      if (riskFilter === 'behavior' && (!r.isBehaviorAnomaly || r.cardStatus === 'whitelist')) return false;
       if (riskFilter === 'rapid' && (!r.isRapidRepeat || r.cardStatus === 'whitelist')) return false;
       if (riskFilter === 'cash5' && !r.isCashExactDiscount) return false;
 
@@ -81,6 +82,7 @@ export function ReceiptsView({ analysis, onInspect }: ReceiptsViewProps) {
               [
                 ['all', 'Все чеки'],
                 ['flagged', 'С рисками'],
+                ['behavior', 'Нетипичные'],
                 ['rapid', 'Быстрые повторы'],
                 ['cash5', 'Наличные 5%'],
               ] as const

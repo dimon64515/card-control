@@ -23,6 +23,7 @@ import {
   toIsoDateFromUtcMs,
 } from './formatters';
 import { recalcShiftBoundaries } from './xlsmParser';
+import { runCardBehaviorAnalysis } from './cardBehaviorAnalyzer';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MIN_MS = 60 * 1000;
@@ -423,6 +424,7 @@ export function runAuditAnalysis(
       isRapidRepeat: item.isRapidRepeat,
       isCashExactDiscount: item.isCashExactDiscount,
       isDeepNight: item.isDeepNight,
+      isBehaviorAnomaly: false,
       cardStatus,
       flags,
       riskLevel,
@@ -444,6 +446,50 @@ export function runAuditAnalysis(
   }
 
   rapidRepeatPairs.sort((a, b) => a.gapSec - b.gapSec);
+
+  // Step 3b: Smart automatic behavioral analysis per card (atypical time, frequency, payment, cross-cashier)
+  const cardStatusByNumber = new Map<string, CardStatus>();
+  const concentratedFillerByCard = new Map<string, string | null>();
+  for (const r of enrichedReceipts) {
+    if (!cardStatusByNumber.has(r.cardNumber)) {
+      cardStatusByNumber.set(r.cardNumber, r.cardStatus);
+    }
+  }
+  for (const [cardNum, conc] of cardConcentrationMap.entries()) {
+    if (conc.isConcentrated && conc.topFillerName) {
+      concentratedFillerByCard.set(cardNum, conc.topFillerName);
+    }
+  }
+
+  const stationShiftsMeta = Array.from(shiftMetaMap.values()).map((m) => ({
+    shiftKey: m.shiftKey,
+    shiftType: m.shiftType,
+    fillerName: m.fillerName,
+  }));
+
+  const behaviorResult = runCardBehaviorAnalysis(
+    enrichedReceipts,
+    stationShiftsMeta,
+    cardStatusByNumber,
+    concentratedFillerByCard
+  );
+
+  for (const r of enrichedReceipts) {
+    const bFlags = behaviorResult.receiptFlags.get(r.id);
+    if (bFlags && bFlags.length > 0 && r.cardStatus !== 'whitelist') {
+      r.isBehaviorAnomaly = true;
+      for (const bf of bFlags) {
+        if (!r.flags.some((f) => f.code === bf.code)) {
+          r.flags.push(bf);
+        }
+      }
+      if (r.flags.some((f) => f.severity === 'high')) {
+        r.riskLevel = 'high';
+      } else if (r.riskLevel === 'none') {
+        r.riskLevel = 'medium';
+      }
+    }
+  }
 
   // Step 4: Aggregate Cards
   const cardReceiptsMap = new Map<string, EnrichedReceipt[]>();
@@ -524,6 +570,22 @@ export function runAuditAnalysis(
     const topFillerName = fillerBreakdown[0]?.fillerName ?? null;
     const topFillerSharePct = fillerBreakdown[0]?.sharePct ?? 0;
 
+    const behavior = behaviorResult.byCard.get(cardNumber) ?? null;
+    if (behavior && behavior.anomalies.length > 0 && status !== 'whitelist') {
+      for (const anom of behavior.anomalies) {
+        const flag: RiskFlag = {
+          code: anom.code,
+          label: anom.label,
+          detail: anom.detail,
+          severity: anom.severity,
+        };
+        const existing = uniqueFlagsMap.get(flag.code);
+        if (!existing || (flag.severity === 'high' && existing.severity !== 'high')) {
+          uniqueFlagsMap.set(flag.code, flag);
+        }
+      }
+    }
+
     const flags = Array.from(uniqueFlagsMap.values());
 
     let riskScore = 0;
@@ -547,6 +609,15 @@ export function runAuditAnalysis(
         riskScore += 15 + Math.min(cashExactDiscountCount * 2, 20);
       }
       if (flags.some((f) => f.code === 'night_burst')) riskScore += 12;
+
+      const bTime = flags.find((f) => f.code === 'behavior_time');
+      if (bTime) riskScore += 18;
+      const bFreq = flags.find((f) => f.code === 'behavior_frequency');
+      if (bFreq) riskScore += bFreq.severity === 'high' ? 32 : 20;
+      const bPay = flags.find((f) => f.code === 'behavior_payment');
+      if (bPay) riskScore += bPay.severity === 'high' ? 28 : 18;
+      const bCashier = flags.find((f) => f.code === 'behavior_cashier');
+      if (bCashier) riskScore += 32;
 
       if (flags.some((f) => f.severity === 'high') || riskScore >= 55) {
         riskLevel = 'high';
@@ -578,6 +649,7 @@ export function runAuditAnalysis(
       assignedFillersCount: fillerCounts.size,
       fillerBreakdown,
       flags,
+      behavior,
       riskScore,
       riskLevel,
       firstSeenMs: list[0].timestampMs,
@@ -854,6 +926,7 @@ export function runAuditAnalysis(
     (c) => c.riskLevel === 'high' || c.riskLevel === 'medium'
   ).length;
   const highRiskCardsCount = cards.filter((c) => c.riskLevel === 'high').length;
+  const behaviorAnomalyCardsCount = cards.filter((c) => c.behavior?.hasAnomaly).length;
   const whitelistedCardsCount = cards.filter((c) => c.status === 'whitelist').length;
 
   return {
@@ -869,6 +942,7 @@ export function runAuditAnalysis(
       flaggedReceiptsCount,
       flaggedCardsCount,
       highRiskCardsCount,
+      behaviorAnomalyCardsCount,
       rapidRepeatEventsCount: rapidRepeatPairs.length,
       cashExactDiscountCount,
       riskDiscountSum,

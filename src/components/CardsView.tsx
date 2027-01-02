@@ -15,7 +15,7 @@ interface CardsViewProps {
   onQuickSetCardStatus: (cardNumber: string, status: CardStatus) => void;
 }
 
-type CardFilter = 'all' | 'high' | 'medium' | 'watch' | 'abuse' | 'whitelist';
+type CardFilter = 'all' | 'high' | 'medium' | 'behavior' | 'watch' | 'abuse' | 'whitelist';
 type SortKey = 'risk' | 'swipes' | 'minGap' | 'discount' | 'cash5' | 'concentration';
 
 export function CardsView({
@@ -32,6 +32,7 @@ export function CardsView({
     const list = analysis.cards.filter((c) => {
       if (filter === 'high' && c.riskLevel !== 'high') return false;
       if (filter === 'medium' && c.riskLevel !== 'medium') return false;
+      if (filter === 'behavior' && !c.behavior?.hasAnomaly) return false;
       if (filter === 'watch' && c.status !== 'watch') return false;
       if (filter === 'abuse' && c.status !== 'abuse') return false;
       if (filter === 'whitelist' && c.status !== 'whitelist') return false;
@@ -40,7 +41,10 @@ export function CardsView({
       return (
         c.cardNumber.toLowerCase().includes(q) ||
         c.comment.toLowerCase().includes(q) ||
-        (c.topFillerName || '').toLowerCase().includes(q)
+        (c.topFillerName || '').toLowerCase().includes(q) ||
+        c.flags.some(
+          (f) => f.label.toLowerCase().includes(q) || f.detail.toLowerCase().includes(q)
+        )
       );
     });
 
@@ -71,6 +75,7 @@ export function CardsView({
       all: analysis.cards.length,
       high: analysis.cards.filter((c) => c.riskLevel === 'high').length,
       medium: analysis.cards.filter((c) => c.riskLevel === 'medium').length,
+      behavior: analysis.cards.filter((c) => c.behavior?.hasAnomaly).length,
       whitelist: analysis.cards.filter((c) => c.status === 'whitelist').length,
       watch: analysis.cards.filter((c) => c.status === 'watch').length,
       abuse: analysis.cards.filter((c) => c.status === 'abuse').length,
@@ -87,6 +92,7 @@ export function CardsView({
               ['all', `Все (${counts.all})`],
               ['high', `Высокий риск (${counts.high})`],
               ['medium', `Внимание (${counts.medium})`],
+              ['behavior', `Нетипичные (${counts.behavior})`],
               ['watch', `На контроле (${counts.watch})`],
               ['abuse', `Нарушения (${counts.abuse})`],
               ['whitelist', `Белый список (${counts.whitelist})`],
